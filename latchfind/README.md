@@ -58,8 +58,11 @@ Pipeline (see module docs in `src/circuit.rs`, `src/analysis.rs`):
    (an inverter-driven EN/ENB pair stays complementary). An output is clock-like when it is
    driven to different values at root 0 and 1 for some input setting: a tri-state driver with
    CK as data and a separate enable is a gated clock (phase known); a mux with CK as select is
-   clock-like with unknown phase. A node whose floating depends on the clock (precharge /
-   domino) is dynamic, not a clock; oscillators reachable from a TOP clock
+   clock-like with unknown phase. Rule: a clock-like input that gives a clock-like
+   output makes the output clock-like, through any logic up to storage (the latch is the
+   boundary). Precharged / domino nodes pulse with the clock, so they are clock-like too and
+   are flagged `dynamic` (as are tri-state clock drivers) since they float and are
+   margin-critical; oscillators reachable from a TOP clock
    become generated roots (PLL); autonomous clocked state loops become divider roots.
 7. Storage SCCs are split into latch cores by clock-phase conditioning and classified:
    TransparentLatch (with transparent phase), ClockedRegenerative, Keeper, UnclockedBistable.
