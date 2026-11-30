@@ -199,3 +199,19 @@ fn blackboxed_macros_pass_reachability_but_not_clocks() {
     let rd = c.flat.net("rd").unwrap();
     assert!(!r.clocks.contains_key(&rd), "array output must not become clock-like");
 }
+
+#[test]
+fn real_netlist_dialect() {
+    // bus ports, `$` comments, Rt straps (short / open / EM selector), MOS caps,
+    // and caps on storage nodes (restored nets stay logic)
+    let (c, r) = run("t_dialect", &["CK"]);
+    let f = &c.flat;
+    assert_eq!(f.net("ckbuf"), f.net("ckb_m"), "closed strap merges nets");
+    assert_eq!(f.net("ckb_x"), f.net("ckb"), "EM selector keeps lowest closed Rt");
+    assert_ne!(f.net("unused"), f.net("ckb"), "EM selector drops the other strap");
+    assert_ne!(f.net("dd_open"), f.net("DIN<1>"), "Rt >= 10T is open");
+    assert!(f.net("DIN<0>").is_some() && f.net("Q<1>").is_some(), "bus ports expanded");
+    assert!(f.devices.iter().any(|d| d.kind == cdl::DevKind::Cap && d.name == "XR/MC0"), "MOS cap");
+    assert_eq!(latch(&c, &r, "XR/XL0/n1"), ("CK".into(), true));
+    assert_eq!(latch(&c, &r, "XR/XL1/n1"), ("CK".into(), true));
+}

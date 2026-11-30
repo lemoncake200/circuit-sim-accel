@@ -4,9 +4,22 @@
 //! `config::Config` interpret (supply nets, MOS model -> N/P, standard cells).
 //! No other name is ever looked at by the analysis.
 //!
-//! Supported: `.SUBCKT/.ENDS`, `.GLOBAL`, `+` continuation, `*` comments,
-//! `M` (d g s b model params), `R`, `C`, `X` (with or without `/`).
-//! Ignored: `D`, other elements, `$...` tokens, other dot-directives.
+//! Supported: `.SUBCKT/.ENDS`, `.GLOBAL`, `+` continuation, `*` full-line and
+//! `$` inline comments (everything from `$` to end of line), `M` (d g s b model
+//! params), `R`, `C`, `X` (with or without `/`), bus ports `A<3:0>` (expanded to
+//! ordered bits `A<3>..A<0>`, also in instance node lists).
+//!
+//! Metal straps / EM resistors: an `X` line carrying an `Rt=` parameter is a
+//! resistor, not an instance. `Rt >= 10T` is an open (dropped); a smaller value
+//! is a short, and its two nets are merged into one (the lowest net id, i.e. the
+//! highest-level spelling, names the merged net; the other spellings still
+//! resolve through `Flat::net`). A subckt made only of `Rt` resistors (an EM
+//! selector cell) keeps only its single lowest-`Rt` closed resistor.
+//! An unparseable `Rt` becomes an ordinary finite resistor.
+//!
+//! A MOS with drain == source is a MOS capacitor and is recorded as a `Cap`
+//! between gate and drain.
+//! Ignored: `D`, `Q`, `L`, `I`, `V`, other dot-directives.
 
 use crate::config::Config;
 use crate::fx::FxHashMap;
@@ -44,7 +57,12 @@ pub struct Flat {
     pub blackboxes: Vec<(u32, usize)>,
     /// Instances of subckts matching `std_cell` patterns: (instance path, master, gate type).
     pub std_cells: Vec<(String, String, String)>,
+    /// Names of nets merged away by `Rt` shorts -> the surviving net id.
+    pub aliases: FxHashMap<String, u32>,
 }
+
+/// `Rt` at or above this is an open strap (same threshold as circuit-kb).
+pub const RT_OPEN: f64 = 1e13;
 
 #[derive(Debug, Clone)]
 pub struct Instance {
@@ -57,7 +75,11 @@ pub struct Instance {
 
 impl Flat {
     pub fn net(&self, name: &str) -> Option<u32> {
-        self.net_names.iter().position(|n| n == name).map(|i| i as u32)
+        self.net_names
+            .iter()
+            .position(|n| n == name)
+            .map(|i| i as u32)
+            .or_else(|| self.aliases.get(name).copied())
     }
     pub fn name(&self, n: u32) -> &str {
         &self.net_names[n as usize]
@@ -69,6 +91,33 @@ impl Flat {
 enum Elem {
     Dev { name: String, kind: DevKind, nodes: Vec<String>, w: f64, l: f64, model: String },
     Inst { name: String, nodes: Vec<String>, master: String },
+    /// `X` with `Rt=`: a strap, closed (short) when rt < RT_OPEN.
+    Strap { a: String, b: String, rt: f64 },
+}
+
+/// `A<3:0>` -> A<3>, A<2>, A<1>, A<0>; anything else unchanged.
+pub fn expand_bus(tok: &str) -> Vec<String> {
+    let parsed = (|| {
+        let (base, rest) = tok.split_once('<')?;
+        let (a, b) = rest.strip_suffix('>')?.split_once(':')?;
+        Some((base, a.trim().parse::<i64>().ok()?, b.trim().parse::<i64>().ok()?))
+    })();
+    match parsed {
+        Some((base, a, b)) if (a - b).abs() < 1 << 20 => {
+            let step = if a <= b { 1 } else { -1 };
+            let mut v = vec![];
+            let mut i = a;
+            loop {
+                v.push(format!("{base}<{i}>"));
+                if i == b {
+                    break;
+                }
+                i += step;
+            }
+            v
+        }
+        _ => vec![tok.to_string()],
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -106,6 +155,7 @@ pub fn parse_eng(s: &str) -> Option<f64> {
             Some('m') => 1e-3,
             Some('k') => 1e3,
             Some('g') => 1e9,
+            Some('t') => 1e12,
             _ => 1.0,
         }
     };
@@ -116,7 +166,7 @@ impl Library {
     pub fn parse(&mut self, text: &str) -> Result<(), String> {
         let mut lines: Vec<String> = Vec::new();
         for raw in text.lines() {
-            let ts = raw.trim();
+            let ts = raw.split('$').next().unwrap_or("").trim();
             if ts.is_empty() || ts.starts_with('*') {
                 continue;
             }
@@ -141,7 +191,7 @@ impl Library {
             let head = toks[0].to_ascii_lowercase();
             if head == ".subckt" {
                 let name = toks.get(1).ok_or("SUBCKT without name")?.to_string();
-                let ports = toks[2..].iter().filter(|t| !t.contains('=')).map(|s| s.to_string()).collect();
+                let ports = toks[2..].iter().filter(|t| !t.contains('=')).flat_map(|s| expand_bus(s)).collect();
                 cur = Some((name, Subckt { ports, elems: vec![] }));
                 continue;
             }
@@ -174,6 +224,17 @@ impl Library {
                 (w, l)
             };
             let elem = match first {
+                'm' if toks.len() >= 5 && toks[1] == toks[3] => {
+                    // MOS capacitor (d == s): gate-to-channel capacitance only
+                    Some(Elem::Dev {
+                        name: toks[0].into(),
+                        kind: DevKind::Cap,
+                        nodes: vec![toks[2].to_string(), toks[1].to_string()],
+                        w: 1.0,
+                        l: 1.0,
+                        model: String::new(),
+                    })
+                }
                 'm' => {
                     if toks.len() < 5 {
                         return Err(format!("bad MOS line: {line}"));
@@ -196,6 +257,27 @@ impl Library {
                     l: 1.0,
                     model: String::new(),
                 }),
+                'x' if toks[1..].iter().any(|t| t.split_once('=').is_some_and(|(k, _)| k.eq_ignore_ascii_case("rt"))) => {
+                    let nodes: Vec<&str> = toks[1..].iter().copied().filter(|t| !t.contains('=')).collect();
+                    if nodes.len() < 2 || nodes.len() > 3 {
+                        return Err(format!("bad Rt resistor line: {line}"));
+                    }
+                    let rt = toks[1..]
+                        .iter()
+                        .find_map(|t| t.split_once('=').filter(|(k, _)| k.eq_ignore_ascii_case("rt")).map(|(_, v)| v))
+                        .and_then(parse_eng);
+                    Some(match rt {
+                        Some(rt) => Elem::Strap { a: nodes[0].into(), b: nodes[1].into(), rt },
+                        None => Elem::Dev {
+                            name: toks[0].into(),
+                            kind: DevKind::Res,
+                            nodes: vec![nodes[0].into(), nodes[1].into()],
+                            w: 1.0,
+                            l: 1.0,
+                            model: String::new(),
+                        },
+                    })
+                }
                 'x' => {
                     let body: Vec<&str> = toks[1..].iter().copied().filter(|t| !t.contains('=')).collect();
                     let (nodes, master) = if let Some(p) = body.iter().position(|t| *t == "/") {
@@ -206,7 +288,7 @@ impl Library {
                     };
                     Some(Elem::Inst {
                         name: toks[0].into(),
-                        nodes: nodes.iter().map(|s| s.to_string()).collect(),
+                        nodes: nodes.iter().flat_map(|s| expand_bus(s)).collect(),
                         master,
                     })
                 }
@@ -263,7 +345,9 @@ impl Library {
             }
             None => top_sub = Subckt { ports: vec![], elems: self.top_elems.clone() },
         }
-        self.inst(&mut f, &mut names, &top_sub, "", &map, 0, cfg)?;
+        let mut shorts = vec![];
+        self.inst(&mut f, &mut names, &top_sub, "", &map, 0, cfg, &mut shorts)?;
+        merge_shorts(&mut f, &shorts);
         Ok(f)
     }
 
@@ -276,6 +360,7 @@ impl Library {
         map: &HashMap<String, u32>,
         depth: usize,
         cfg: &Config,
+        shorts: &mut Vec<(u32, u32)>,
     ) -> Result<(), String> {
         if depth > 200 {
             return Err("hierarchy too deep / recursive".into());
@@ -293,8 +378,27 @@ impl Library {
             }
             id
         };
-        for e in &sub.elems {
+        // EM selector cell: only Rt straps -> keep the single lowest closed one
+        let strap_only = sub.elems.len() >= 2 && sub.elems.iter().all(|e| matches!(e, Elem::Strap { .. }));
+        let best = if strap_only {
+            sub.elems
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| if let Elem::Strap { rt, .. } = e { (*rt < RT_OPEN).then_some((i, *rt)) } else { None })
+                .min_by(|x, y| x.1.total_cmp(&y.1))
+                .map(|(i, _)| i)
+        } else {
+            None
+        };
+        for (ei, e) in sub.elems.iter().enumerate() {
             match e {
+                Elem::Strap { a, b, rt } => {
+                    if *rt >= RT_OPEN || (strap_only && best != Some(ei)) {
+                        continue;
+                    }
+                    let (x, y) = (get(f, names, a), get(f, names, b));
+                    shorts.push((x, y));
+                }
                 Elem::Dev { name, kind, nodes, w, l, model } => {
                     let pins = nodes.iter().map(|n| get(f, names, n)).collect();
                     f.devices.push(Device {
@@ -332,12 +436,68 @@ impl Library {
                         f.blackboxes.push((hub, f.instances.len() - 1));
                         continue;
                     }
-                    self.inst(f, names, m, &format!("{prefix}{name}/"), &sub_map, depth + 1, cfg)?;
+                    self.inst(f, names, m, &format!("{prefix}{name}/"), &sub_map, depth + 1, cfg, shorts)?;
                 }
             }
         }
         Ok(())
     }
+}
+
+/// Merge nets joined by closed straps and renumber densely.
+fn merge_shorts(f: &mut Flat, shorts: &[(u32, u32)]) {
+    if shorts.is_empty() {
+        return;
+    }
+    let n = f.net_names.len();
+    let mut p: Vec<u32> = (0..n as u32).collect();
+    fn find(p: &mut [u32], mut x: u32) -> u32 {
+        while p[x as usize] != x {
+            p[x as usize] = p[p[x as usize] as usize];
+            x = p[x as usize];
+        }
+        x
+    }
+    for &(a, b) in shorts {
+        let (ra, rb) = (find(&mut p, a), find(&mut p, b));
+        if ra != rb {
+            // lowest id survives: it is the highest-level spelling
+            let (lo, hi) = if ra < rb { (ra, rb) } else { (rb, ra) };
+            p[hi as usize] = lo;
+        }
+    }
+    let mut new_id = vec![u32::MAX; n];
+    let mut names = vec![];
+    let mut sup = vec![];
+    for i in 0..n {
+        if find(&mut p, i as u32) == i as u32 {
+            new_id[i] = names.len() as u32;
+            names.push(std::mem::take(&mut f.net_names[i]));
+            sup.push(false);
+        }
+    }
+    let mut map = vec![0u32; n];
+    for i in 0..n {
+        let r = find(&mut p, i as u32) as usize;
+        map[i] = new_id[r];
+        sup[new_id[r] as usize] |= f.is_supply[i];
+        if r != i {
+            f.aliases.insert(std::mem::take(&mut f.net_names[i]), new_id[r]);
+        }
+    }
+    let m = |x: &mut u32| *x = map[*x as usize];
+    for d in &mut f.devices {
+        d.pins.iter_mut().for_each(m);
+    }
+    f.top_ports.iter_mut().for_each(m);
+    for inst in &mut f.instances {
+        inst.ports.iter_mut().for_each(|(_, x)| m(x));
+    }
+    for (hub, _) in &mut f.blackboxes {
+        m(hub);
+    }
+    f.net_names = names;
+    f.is_supply = sup;
 }
 
 fn new_net(f: &mut Flat, names: &mut FxHashMap<String, u32>, full: &str) -> u32 {
