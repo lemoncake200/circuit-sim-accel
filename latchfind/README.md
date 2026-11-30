@@ -27,3 +27,18 @@ Pipeline (see module docs in `src/circuit.rs`, `src/analysis.rs`):
 
 Limits of the prototype: flat only (no hierarchical summaries / cache yet), CCC tables are
 exhaustive (<= 14 inputs), window check <= 12 inputs / 10 loop nets. MSRV 1.88, std only.
+
+## Performance (flat, release build, this container)
+
+Generated shift register (`benches/gen_shiftreg.py N`: N x (DFF + INV + NAND2), 30 MOS per block):
+
+| N blocks | MOS | time | latches found |
+| --- | --- | --- | --- |
+| 1,000 | 30k | 0.22 s | 1,999 |
+| 10,000 | 300k | 2.3 s | 19,999 |
+| 50,000 | 1.5M | 13.4 s | 99,999 |
+
+Roughly linear. (The one "missing" latch per run is the first master, whose `d0` input is
+undriven in the generator, so it has no data input and is reported as ClockedOther.)
+Full chip will not be run flat: the plan is per-master summaries keyed by content hash, so cost
+scales with the number of *unique* subckts and changed cells only.

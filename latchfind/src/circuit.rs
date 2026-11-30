@@ -486,8 +486,8 @@ impl Circuit {
             }
             let outs: Vec<usize> = cc.outputs.iter().map(|o| cc.local[o]).collect();
             let mut vals = Vec::with_capacity((1 << k) * outs.len());
+            let idx: HashMap<u32, usize> = cc.inputs.iter().enumerate().map(|(i, &n)| (n, i)).collect();
             for row in 0..(1usize << k) {
-                let idx: HashMap<u32, usize> = cc.inputs.iter().enumerate().map(|(i, &n)| (n, i)).collect();
                 let r = self.eval(c, &|net| idx.get(&net).map(|&i| row >> i & 1 == 1));
                 for &o in &outs {
                     vals.push(r[o]);
