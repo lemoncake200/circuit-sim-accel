@@ -1,0 +1,27 @@
+* Charge pump / loop filter as an analog macro and a memory array, both black-boxed.
+* The PLL must still be reached through ANA_CP; the array output must not become a clock.
+.SUBCKT ANA_CP up ctl VDD VSS
+MP1 ctl up VDD VDD m0 W=2u L=1u
+MN1 ctl up VSS VSS m0 W=1u L=1u
+C1 ctl VSS 1p
+.ENDS
+.SUBCKT ARRAY_X wl bl VDD VSS
+MA bl wl cell VSS m0 W=1u L=0.1u
+C1 cell VSS 10f
+.ENDS
+.SUBCKT TOP CK DIN DIN2 Q3 VDD VSS
+XB1 CK ckb VDD VSS INV
+XB2 ckb ckbuf VDD VSS INV
+XD DIN dd VDD VSS INV
+XP dd up ckbuf ckb VDD VSS TGLAT
+XCP up ctl VDD VSS ANA_CP
+XV1 s3 s1 ctl VDD VSS CSINV
+XV2 s1 s2 ctl VDD VSS CSINV
+XV3 s2 s3 ctl VDD VSS CSINV
+XO1 s3 ocb VDD VSS INV
+XO2 ocb oc VDD VSS INV
+XD2 DIN2 dd2 VDD VSS INV
+XL dd2 Q3 oc ocb VDD VSS TGLAT
+XA ckbuf bl VDD VSS ARRAY_X
+XR bl rd VDD VSS INV
+.ENDS

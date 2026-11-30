@@ -186,3 +186,16 @@ fn broadcast_driver_does_not_merge_latches() {
     assert_eq!(recs.len(), 8);
     assert!(recs.iter().all(|x| rec_names(&c, &x.data) == ["dd"]));
 }
+
+#[test]
+fn blackboxed_macros_pass_reachability_but_not_clocks() {
+    let cfg = Config::parse("blackbox = ANA_.*|ARRAY_.*\n").unwrap();
+    let (c, r) = run_cfg("t_blackbox", &["CK"], &cfg);
+    assert_eq!(c.flat.blackboxes.len(), 2);
+    assert!(c.flat.net("XA/cell").is_none(), "array internals not flattened");
+    let (osc, _) = r.core_of(&c, "s1").unwrap();
+    assert!(osc.oscillator && osc.osc_from_top, "PLL reached through the black-boxed charge pump");
+    assert!(latch(&c, &r, "XL/n1").0.starts_with("OSC"));
+    let rd = c.flat.net("rd").unwrap();
+    assert!(!r.clocks.contains_key(&rd), "array output must not become clock-like");
+}

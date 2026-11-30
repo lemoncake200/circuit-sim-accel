@@ -72,6 +72,9 @@ pub struct Circuit {
     pub tables: Vec<Option<Arc<Table>>>,
     pub can_be_z: Vec<bool>,
     pub edges: Vec<Edge>,
+    /// Parallel to `edges`: true for black-box hub edges (reachability only,
+    /// never loops, never clock propagation).
+    pub influence_only: Vec<bool>,
     pub out_adj: Vec<Vec<usize>>,
     pub in_adj: Vec<Vec<usize>>,
     /// Nets with a gate tied to its own CCC output (diode-connected): analog hint.
@@ -508,6 +511,12 @@ impl Circuit {
         for s in cut.iter().flatten() {
             src_used[*s as usize] = true;
         }
+        // black-box ports are observed by the macro: treat them as used outputs
+        for &(_, inst) in &flat.blackboxes {
+            for &(_, p) in &flat.instances[inst].ports {
+                src_used[p as usize] = true;
+            }
+        }
         for c in cccs.iter_mut() {
             // first-appearance order (gates, then driver sources): identical
             // instances get identical input order, which the CCC cache relies on
@@ -545,6 +554,7 @@ impl Circuit {
             tables: vec![],
             can_be_z: vec![false; nn],
             edges: vec![],
+            influence_only: vec![],
             out_adj: vec![vec![]; nn],
             in_adj: vec![vec![]; nn],
             self_loops: HashSet::new(),
@@ -815,6 +825,17 @@ impl Circuit {
             }
             tables.push(shape.table.clone());
         }
+        let n_logic = edges.len();
+        for &(hub, inst) in &self.flat.blackboxes {
+            for &(_, p) in &self.flat.instances[inst].ports {
+                if self.flat.is_supply[p as usize] {
+                    continue;
+                }
+                edges.push(Edge { from: p, to: hub, pol: Pol::Unk, weak: false });
+                edges.push(Edge { from: hub, to: p, pol: Pol::Unk, weak: false });
+            }
+        }
+        self.influence_only = (0..edges.len()).map(|i| i >= n_logic).collect();
         for (e_i, e) in edges.iter().enumerate() {
             self.out_adj[e.from as usize].push(e_i);
             self.in_adj[e.to as usize].push(e_i);

@@ -40,6 +40,8 @@ pub struct Flat {
     pub top_ports: Vec<u32>,
     /// Every subckt instance in the flattened hierarchy (depth-first order).
     pub instances: Vec<Instance>,
+    /// Black-boxed instances (not flattened): hub net id + the instance index in `instances`.
+    pub blackboxes: Vec<(u32, usize)>,
     /// Instances of subckts matching `std_cell` patterns: (instance path, master, gate type).
     pub std_cells: Vec<(String, String, String)>,
 }
@@ -324,6 +326,11 @@ impl Library {
                     });
                     if let Some(t) = cfg.std_cell_type(master) {
                         f.std_cells.push((format!("{prefix}{name}"), master.clone(), t.to_string()));
+                    }
+                    if cfg.is_blackbox(master) {
+                        let hub = new_net(f, names, &format!("{prefix}{name}/__blackbox__"));
+                        f.blackboxes.push((hub, f.instances.len() - 1));
+                        continue;
                     }
                     self.inst(f, names, m, &format!("{prefix}{name}/"), &sub_map, depth + 1, cfg)?;
                 }

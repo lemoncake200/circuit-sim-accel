@@ -164,7 +164,8 @@ pub fn analyze(ckt: &Circuit, top_clocks: &[String]) -> Result<Report, String> {
             if analog[n] {
                 return vec![];
             }
-            let mut v: Vec<u32> = ckt.out_adj[n].iter().map(|&e| ckt.edges[e].to).collect();
+            let mut v: Vec<u32> =
+                ckt.out_adj[n].iter().filter(|&&e| !ckt.influence_only[e]).map(|&e| ckt.edges[e].to).collect();
             v.sort();
             v.dedup();
             v
@@ -641,6 +642,9 @@ fn propagate(ckt: &Circuit, rep: &mut Report) {
         let ci = rep.clocks[&i];
         let mut outs: Vec<(u32, Pol)> = vec![];
         for &e in &ckt.out_adj[i as usize] {
+            if ckt.influence_only[e] {
+                continue;
+            }
             let ed = &ckt.edges[e];
             // inside a false (combinational) loop use the window function instead
             if comb_loop[ed.to as usize] && rep.loop_of[ed.to as usize] == rep.loop_of[i as usize] {
