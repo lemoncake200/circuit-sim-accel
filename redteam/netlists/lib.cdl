@@ -1,0 +1,78 @@
+* Red-team cell library. Models: nch / pch (given by rules.cfg). Subckt and net
+* names are never read by the analysis (only the rules file is).
+.SUBCKT INV A Y VDD VSS
+MP Y A VDD VDD pch W=2u L=0.1u
+MN Y A VSS VSS nch W=1u L=0.1u
+.ENDS
+* slow delay inverter (long L)
+.SUBCKT DINV A Y VDD VSS
+MP Y A VDD VDD pch W=1u L=0.5u
+MN Y A VSS VSS nch W=0.5u L=0.5u
+.ENDS
+.SUBCKT NAND2 A B Y VDD VSS
+MP1 Y A VDD VDD pch W=2u L=0.1u
+MP2 Y B VDD VDD pch W=2u L=0.1u
+MN1 Y A X VSS nch W=2u L=0.1u
+MN2 X B VSS VSS nch W=2u L=0.1u
+.ENDS
+.SUBCKT NAND3 A B C Y VDD VSS
+MP1 Y A VDD VDD pch W=2u L=0.1u
+MP2 Y B VDD VDD pch W=2u L=0.1u
+MP3 Y C VDD VDD pch W=2u L=0.1u
+MN1 Y A X1 VSS nch W=3u L=0.1u
+MN2 X1 B X2 VSS nch W=3u L=0.1u
+MN3 X2 C VSS VSS nch W=3u L=0.1u
+.ENDS
+.SUBCKT NOR2 A B Y VDD VSS
+MP1 Y A X VDD pch W=4u L=0.1u
+MP2 X B VDD VDD pch W=4u L=0.1u
+MN1 Y A VSS VSS nch W=1u L=0.1u
+MN2 Y B VSS VSS nch W=1u L=0.1u
+.ENDS
+* transmission gate, on when EN=1 (ENB = !EN)
+.SUBCKT TG A Y EN ENB VDD VSS
+MN A EN Y VSS nch W=1u L=0.1u
+MP A ENB Y VDD pch W=2u L=0.1u
+.ENDS
+* tri-state inverter, drives when EN=1
+.SUBCKT TINV A Y EN ENB VDD VSS
+MP1 P A VDD VDD pch W=2u L=0.1u
+MP2 Y ENB P VDD pch W=2u L=0.1u
+MN2 Y EN N VSS nch W=1u L=0.1u
+MN1 N A VSS VSS nch W=1u L=0.1u
+.ENDS
+* TG latch, transparent when CK=1
+.SUBCKT TGLAT D Q CK CKB VDD VSS
+XT D N1 CK CKB VDD VSS TG
+XI N1 N2 VDD VSS INV
+XF N2 N1 CKB CK VDD VSS TINV
+XO N2 Q VDD VSS INV
+.ENDS
+* rising-edge master-slave DFF with local clock buffers
+.SUBCKT DFF D Q CK VDD VSS
+XC1 CK CKB VDD VSS INV
+XC2 CKB CKI VDD VSS INV
+XM D QM CKB CKI VDD VSS TGLAT
+XS QM Q CKI CKB VDD VSS TGLAT
+.ENDS
+* DFF with active-low async reset (NAND in master and slave loops), Q=0 on reset
+.SUBCKT DFFR D Q CK RB VDD VSS
+XC1 CK CKB VDD VSS INV
+XC2 CKB CKI VDD VSS INV
+XT1 D M1 CKB CKI VDD VSS TG
+XN1 M1 RB M2 VDD VSS NAND2
+XF1 M2 M1 CKI CKB VDD VSS TINV
+XT2 M2 S1 CKI CKB VDD VSS TG
+XN2 S1 RB S2 VDD VSS NAND2
+XF2 S2 S1 CKB CKI VDD VSS TINV
+XO S1 Q VDD VSS INV
+.ENDS
+* Schmitt trigger inverter (6T)
+.SUBCKT SCHMITT A Y VDD VSS
+MP1 P1 A VDD VDD pch W=2u L=0.1u
+MP2 Y A P1 VDD pch W=2u L=0.1u
+MP3 P1 Y VSS VDD pch W=1u L=0.1u
+MN1 N1 A VSS VSS nch W=1u L=0.1u
+MN2 Y A N1 VSS nch W=1u L=0.1u
+MN3 N1 Y VDD VSS nch W=0.5u L=0.1u
+.ENDS

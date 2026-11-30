@@ -1,0 +1,160 @@
+* ---------------------------------------------------------------- clock tree tracing / pulses (round 2)
+* T1. Programmable clock polarity: XOR(CK, POL) (static POL) -> latch.
+.SUBCKT XOR2 A B Y VDD VSS
+XIA A AB VDD VSS INV
+XIB B BB VDD VSS INV
+MP0 N1 A VDD VDD pch W=2u L=0.1u
+MP1 N1 B VDD VDD pch W=2u L=0.1u
+MP2 Y AB N1 VDD pch W=2u L=0.1u
+MP3 Y BB N1 VDD pch W=2u L=0.1u
+MN0 Y A N2 VSS nch W=1u L=0.1u
+MN1 N2 B VSS VSS nch W=1u L=0.1u
+MN2 Y AB N3 VSS nch W=1u L=0.1u
+MN3 N3 BB VSS VSS nch W=1u L=0.1u
+.ENDS
+.SUBCKT T_XORPOL CK POL D Q VDD VSS
+XX CK POL xck VDD VSS XOR2
+XB xck xckb VDD VSS INV
+XL D Q xck xckb VDD VSS TGLAT
+.ENDS
+
+* T2. TSPC divide-by-2 (high-speed WCK divider): TSPC FF with QB fed back.
+.SUBCKT TSPCFF CK D QB VDD VSS
+MP1 p1 D VDD VDD pch W=2u L=0.1u
+MP2 x CK p1 VDD pch W=2u L=0.1u
+MN1 x D VSS VSS nch W=1u L=0.1u
+MP3 y CK VDD VDD pch W=2u L=0.1u
+MN2 y x n2 VSS nch W=1u L=0.1u
+MN3 n2 CK VSS VSS nch W=1u L=0.1u
+MP4 QB y VDD VDD pch W=2u L=0.1u
+MN4 QB CK n3 VSS nch W=1u L=0.1u
+MN5 n3 y VSS VSS nch W=1u L=0.1u
+.ENDS
+.SUBCKT T_TSPCDIV CK D Q VDD VSS
+XF CK qb qb VDD VSS TSPCFF
+XB qb ckd VDD VSS INV
+XC ckd ckdb VDD VSS INV
+XL D Q ckd ckdb VDD VSS TGLAT
+.ENDS
+
+* T3. Frequency doubler: XOR of CK and CK delayed by a quarter period.
+.SUBCKT T_DOUBLER CK D Q VDD VSS
+XD0 CK d1 VDD VSS DINV
+XD1 d1 d2 VDD VSS DINV
+XX CK d2 x2 VDD VSS XOR2
+XB x2 x2b VDD VSS INV
+XL D Q x2 x2b VDD VSS TGLAT
+.ENDS
+
+* T4. Clock mux between CK and test clock TCK (both TOP clocks) -> latch.
+.SUBCKT T_CKMUX CK TCK TM D Q VDD VSS
+XI TM TMB VDD VSS INV
+XA CK TMB a VDD VSS NAND2
+XB TCK TM b VDD VSS NAND2
+XO a b mck VDD VSS NAND2
+XC mck mckb VDD VSS INV
+XL D Q mck mckb VDD VSS TGLAT
+.ENDS
+
+* T5. Series ESD resistor on the clock pad, then the input buffer.
+.SUBCKT T_ESDR CK D Q VDD VSS
+R1 CK cki 200
+XB cki ib VDD VSS INV
+XF D Q ib VDD VSS DFF
+.ENDS
+
+* T6. Grounded-gate ESD clamps on the clock pad (GGNMOS / GDPMOS).
+.SUBCKT T_ESDCLAMP CK D Q VDD VSS
+MC1 CK VSS VSS VSS nch W=20u L=0.2u
+MC2 CK VDD VDD VDD pch W=40u L=0.2u
+XB CK ib VDD VSS INV
+XF D Q ib VDD VSS DFF
+.ENDS
+
+* T7. Glitch-free clock switch (Mahmud): CK or CK/2 selected by SEL, two
+*     negative-edge sync flops cross-coupled through NOR enables.
+.SUBCKT DFFN D Q CK VDD VSS
+XI CK CKN VDD VSS INV
+XF D Q CKN VDD VSS DFF
+.ENDS
+.SUBCKT T_CKSWITCH CK RB SEL D Q VDD VSS
+XDV QDB QD CK RB VDD VSS DFFR
+XDI QD QDB VDD VSS INV
+XSI SEL SELB VDD VSS INV
+XN0 SELB e1b s0 VDD VSS NOR2
+XN1 SEL e0b s1 VDD VSS NOR2
+XS0 s0 e0 CK VDD VSS DFFN
+XS1 s1 e1 QD VDD VSS DFFN
+XE0 e0 e0b VDD VSS INV
+XE1 e1 e1b VDD VSS INV
+XA0 CK e0 g0b VDD VSS NAND2
+XA1 QD e1 g1b VDD VSS NAND2
+XO g0b g1b gck VDD VSS NAND2
+XF D Q gck VDD VSS DFF
+.ENDS
+
+* T8. Quadrature-divider pulse: P = J0 & !J1 from a Johnson divider (25% duty).
+.SUBCKT T_QPULSE CK RB D Q VDD VSS
+XF0 J1B J0 CK RB VDD VSS DFFR
+XF1 J0 J1 CK RB VDD VSS DFFR
+XI J1 J1B VDD VSS INV
+XN J0 J1B PB VDD VSS NAND2
+XO PB P VDD VSS INV
+XL D Q P PB VDD VSS TGLAT
+.ENDS
+
+* T9. RC differentiator pulse: CK -> coupling cap -> node held by a resistor
+*     to VDD -> inverter (AC-coupled edge detector).
+.SUBCKT T_RCDIFF CK D Q VDD VSS
+XI CK ckb VDD VSS INV
+C1 ckb n 50f
+R1 VDD n 20k
+XB n pb VDD VSS INV
+XO pb P VDD VSS INV
+XL D Q P pb VDD VSS TGLAT
+.ENDS
+
+* T10. PI with weights from a code register (Q and QB from separate inverters).
+.SUBCKT REGQ D Q QB CK VDD VSS
+XF D q0 CK VDD VSS DFF
+XQ q0 Q VDD VSS INV
+XQ2 Q qi VDD VSS INV
+XQB q0 qbx VDD VSS INV
+XQB2 qbx QB2 VDD VSS INV
+XQB3 QB2 QB VDD VSS INV
+.ENDS
+.SUBCKT T_PIREG CK UCK W0 W1 D Q VDD VSS
+XR0 W0 w0 w0b UCK VDD VSS REGQ
+XR1 W1 w1 w1b UCK VDD VSS REGQ
+XD0 CK d1 VDD VSS DINV
+XD1 d1 d2 VDD VSS DINV
+XT0 CK pi w0 w0b VDD VSS TINV
+XT1 d2 pi w1 w1b VDD VSS TINV
+XB pi pck VDD VSS INV
+XC pck pckb VDD VSS INV
+XL D Q pck pckb VDD VSS TGLAT
+.ENDS
+
+* T11. Long clock spine: 64 inverters, then a latch (stage / phase bookkeeping).
+.SUBCKT INV8 A Y VDD VSS
+X1 A a1 VDD VSS INV
+X2 a1 a2 VDD VSS INV
+X3 a2 a3 VDD VSS INV
+X4 a3 a4 VDD VSS INV
+X5 a4 a5 VDD VSS INV
+X6 a5 a6 VDD VSS INV
+X7 a6 a7 VDD VSS INV
+X8 a7 Y VDD VSS INV
+.ENDS
+.SUBCKT T_SPINE CK D Q VDD VSS
+X1 CK s1 VDD VSS INV8
+X2 s1 s2 VDD VSS INV8
+X3 s2 s3 VDD VSS INV8
+X4 s3 s4 VDD VSS INV8
+X5 s4 s5 VDD VSS INV8
+X6 s5 s6 VDD VSS INV8
+X7 s6 s7 VDD VSS INV8
+X8 s7 s8 VDD VSS INV8
+XB s8 s8b VDD VSS INV
+XL D Q s8 s8b VDD VSS TGLAT
+.ENDS
