@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>MLS partition setup</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>MLS partition setup</h1>
+    <span id="env" class="muted"></span>
+  </header>
+
+  <main>
+    <section id="load">
+      <h2>1. Netlist</h2>
+      <label>CDL files (one path per line, cells first)
+        <textarea id="netlists" rows="4" spellcheck="false"></textarea></label>
+      <div class="row">
+        <label>Top subckt <input id="top" placeholder="(top-level elements)"></label>
+        <label>TOP clocks <input id="clocks" placeholder="CK, WCK"></label>
+      </div>
+      <label>Rules file (optional) <input id="rules" placeholder="latchfind rules: supply / nmos / pmos / std_cell"></label>
+      <button id="analyze">Analyze</button>
+      <span id="status" class="muted"></span>
+    </section>
+
+    <section id="pick" hidden>
+      <h2>2. Target cell and boundary latches</h2>
+      <p id="stats" class="muted"></p>
+      <div class="cols">
+        <div>
+          <h3>Target cell (instance)</h3>
+          <input id="instFilter" placeholder="filter">
+          <select id="instances" size="16"></select>
+          <p>Target: <code id="target">(none)</code></p>
+        </div>
+        <div class="grow">
+          <h3>Latches <small class="muted">B = before target, A = after target</small></h3>
+          <input id="latchFilter" placeholder="filter by instance / net / class">
+          <div class="tablewrap">
+            <table>
+              <thead><tr><th>B</th><th>A</th><th>id</th><th>instance</th><th>class</th><th>clocks</th><th>nets</th></tr></thead>
+              <tbody id="latches"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <details><summary>Backend report</summary><pre id="report"></pre></details>
+    </section>
+
+    <section id="gen" hidden>
+      <h2>3. Generate AMS setup</h2>
+      <label>Output directory <input id="outDir" placeholder="/path/to/run_dir"></label>
+      <button id="generate">Generate</button>
+      <ul id="written"></ul>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
