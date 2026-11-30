@@ -244,3 +244,12 @@ fn wide_window_latch_found_by_sampling() {
     assert!(!l.sampled);
     assert!(!core.unwrap().clock_inputs.is_empty());
 }
+
+#[test]
+fn diff_receiver_with_mirror_load_passes_clock() {
+    // the mirror gate node is an output of the same CCC: relaxed, not enumerated freely
+    let (c, r) = run("t_diffrx", &["CK"]);
+    let clk = |n: &str| r.clocks.get(&c.flat.net(n).unwrap()).map(|k| (r.roots[k.root].clone(), k.phase));
+    assert_eq!(clk("out"), Some(("CK".into(), Some(false))));
+    assert_eq!(clk("CKO"), Some(("CK".into(), Some(true))));
+}
