@@ -197,6 +197,8 @@ fn tri_state_in_the_delay_line() {
 #[test]
 fn clock_through_tri_state_then_pulsed_latch() {
     let (c, o) = paths("TRICLK");
+    // The stem is the tri-state output, which latchfind marks as clock.
+    assert!(only(&o, Kind::PulseGen).from_clock);
     assert_eq!(o.latches.len(), 1);
     let l = &o.latches[0];
     assert!(l.root.starts_with("PULSE"), "{}", l.root);
