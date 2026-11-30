@@ -871,6 +871,14 @@ impl Circuit {
         a
     }
 
+    /// CCC `c` has one input and output `o` is its full-swing inverse.
+    pub fn is_static_inverter(&self, c: usize, o: u32) -> bool {
+        let cc = &self.cccs[c];
+        let (Some(t), Some(oi)) = (&self.tables[c], cc.outputs.iter().position(|&x| x == o)) else { return false };
+        let no = cc.outputs.len();
+        cc.inputs.len() == 1 && t.vals[oi] == Val::One && t.vals[no + oi] == Val::Zero
+    }
+
     /// Does output `o` of CCC `c` change when input `i` flips, with some inputs fixed?
     pub fn sens(&self, c: usize, o: u32, i: u32, fixed: &[(u32, bool)]) -> bool {
         let cc = &self.cccs[c];
