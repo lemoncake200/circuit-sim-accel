@@ -74,10 +74,12 @@ XC CKD CKDB VDD VSS INV
 XL D Q CKD CKDB VDD VSS TGLAT
 .ENDS
 
-* C7. Phase interpolator: two tri-state inverter banks (weights W0/W1, static
-*     codes) summing on one node; inputs CK and CK delayed. (Sidiropoulos &
+* C7. Phase interpolator: two tri-state inverter banks (weights W0/W1 with local
+*     complements, static codes) summing on one node; inputs CK and CK delayed. (Sidiropoulos &
 *     Horowitz, JSSC 1997; DDR DLL/DCC fine delay)
-.SUBCKT C_PI CK W0 W0B W1 W1B D Q VDD VSS
+.SUBCKT C_PI CK W0 W1 D Q VDD VSS
+XW0 W0 W0B VDD VSS INV
+XW1 W1 W1B VDD VSS INV
 XD0 CK d1 VDD VSS DINV
 XD1 d1 d2 VDD VSS DINV
 XT0 CK pi W0 W0B VDD VSS TINV

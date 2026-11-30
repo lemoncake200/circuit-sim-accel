@@ -494,7 +494,13 @@ impl Circuit {
                     && !ch_adj[x as usize].is_empty()
                     && ch_adj[x as usize].iter().all(|&d| {
                         let y = other(d, x);
-                        devs[d].kind == DevKind::Mos && y != x && !sup[y as usize] && !driver[y as usize]
+                        // the far net must not itself sit on a pull network (an
+                        // XOR / AOI output port reaches its rails through such nets)
+                        devs[d].kind == DevKind::Mos
+                            && y != x
+                            && !sup[y as usize]
+                            && !driver[y as usize]
+                            && !ch_adj[y as usize].iter().any(|&e| sup[other(e, y) as usize])
                     })
             })
             .collect();
@@ -922,8 +928,20 @@ impl Circuit {
         let mut bad_ccc = vec![false; self.cccs.len()];
         for (c, cc) in self.cccs.iter().enumerate() {
             bad_ccc[c] = self.tables[c].is_none()
-                || cc.devs.iter().any(|&d| self.flat.devices[d].kind == DevKind::Res)
-                || cc.nets.iter().any(|n| self.self_loops.contains(n));
+                // a series resistor (both ends signals: RC filter / delay node);
+                // a load resistor from a rail (CML, resistive pull-up) is logic
+                || cc.devs.iter().any(|&d| {
+                    let dv = &self.flat.devices[d];
+                    dv.kind == DevKind::Res && !self.flat.is_supply[dv.pins[0] as usize] && !self.flat.is_supply[dv.pins[1] as usize]
+                })
+                || cc.devs.iter().any(|&d| {
+                    // a literally diode-connected MOS (gate on its own drain/source).
+                    // A table-level self-dependence (`self_loops`) is not used: a
+                    // cross-coupled pair sharing a non-rail source node (CML latch,
+                    // BLSA on LA/LAB, StrongARM) has it too, and is logic storage.
+                    let dv = &self.flat.devices[d];
+                    dv.kind == DevKind::Mos && (dv.pins[1] == dv.pins[0] || dv.pins[1] == dv.pins[2])
+                });
         }
         for d in &self.flat.devices {
             if d.kind == DevKind::Cap {

@@ -24,7 +24,8 @@ XI2 san sanb VDD VSS INV
 XI3 sanb sapb VDD VSS INV
 MPD LA sapb VDD VDD pch W=4u L=0.1u
 MND LAB sanb VSS VSS nch W=4u L=0.1u
-XE san EQ VDD VSS INV
+XE san eqb VDD VSS INV
+XE2 eqb EQ VDD VSS INV
 MQ4 LA EQ LAB VSS nch W=0.5u L=0.1u
 MQ5 LA EQ VBLP VSS nch W=0.5u L=0.1u
 .ENDS

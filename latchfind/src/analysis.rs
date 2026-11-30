@@ -220,7 +220,7 @@ pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -
     // identical loops (same window shape) share one simulation
     let mut memo: crate::fx::FxHashMap<Vec<u8>, WindowResult> = Default::default();
     for li in 0..loops.len() {
-        let (v, ins, synth) = window_check(ckt, &loops[li].nets, &loop_of, li, &mut memo);
+        let (v, ins, synth) = window_check(ckt, &loops[li].nets, &loop_of, li, &analog, &mut memo);
         let l = &mut loops[li];
         l.verdict = v;
         l.window_inputs = ins;
@@ -472,9 +472,13 @@ fn toggles_autonomously(ckt: &Circuit, rep: &Report, li: usize) -> bool {
                     val[ext.len() + k] = Some(r ^ p);
                 }
                 let mut settled = false;
+                let mut start = 0usize;
+                let mut last: (usize, u32) = (usize::MAX, 0);
                 for _ in 0..64 * (nslots - first_state + 1) {
                     let mut commit: Option<(usize, Option<bool>)> = None;
-                    'scan: for &c in &w {
+                    'scan: for k in 0..w.len() {
+                        let wi = (start + k) % w.len();
+                        let c = w[wi];
                         let cc = &ckt.cccs[c];
                         let get = |n: u32| -> Option<bool> {
                             if ckt.flat.is_supply[n as usize] {
@@ -494,6 +498,8 @@ fn toggles_autonomously(ckt: &Circuit, rep: &Report, li: usize) -> bool {
                             let k = slot[&o];
                             if val[k] != nv {
                                 commit = Some((k, nv));
+                                last = if last.0 == k { (k, last.1 + 1) } else { (k, 1) };
+                                start = if last.1 >= 3 { wi + 1 } else { 0 };
                                 break 'scan;
                             }
                         }
@@ -597,6 +603,7 @@ fn window_check(
     nets: &[u32],
     loop_of: &[Option<usize>],
     me: usize,
+    analog: &[bool],
     memo: &mut crate::fx::FxHashMap<Vec<u8>, WindowResult>,
 ) -> (Verdict, Vec<u32>, Vec<(u32, u32, Pol)>) {
     let und = (Verdict::Undetermined, vec![], vec![]);
@@ -617,7 +624,7 @@ fn window_check(
                 if cand.contains(&c)
                     || ckt.tables[c].is_none()
                     || cc.inputs.len() > 8
-                    || cc.nets.iter().any(|&x| loop_of[x as usize].is_some_and(|l| l != me))
+                    || cc.nets.iter().any(|&x| loop_of[x as usize].is_some_and(|l| l != me) || analog[x as usize])
                 {
                     continue;
                 }
@@ -734,9 +741,16 @@ fn simulate_window(
                 val[sl] = Some(s >> b & 1 == 1);
             }
             let mut converged = false;
+            // round-robin start: a net that keeps flipping on an inconsistent
+            // transient (e.g. both inputs of a differential stage high) must not
+            // starve the CCC that would remove the inconsistency
+            let mut start = 0usize;
+            let mut last: (usize, u32) = (usize::MAX, 0);
             for _ in 0..64 * (nstate + 1) {
                 let mut commit: Option<(usize, Option<bool>)> = None;
-                'scan: for (c, ins, outs) in wc {
+                'scan: for k in 0..wc.len() {
+                    let wi = (start + k) % wc.len();
+                    let (c, ins, outs) = &wc[wi];
                     let cc = &ckt.cccs[*c];
                     // fast path: table lookup when every input is known
                     let mut row = 0usize;
@@ -777,6 +791,9 @@ fn simulate_window(
                         };
                         if val[sl] != nv {
                             commit = Some((sl, nv));
+                            // fan-in order first; rotate only when one net keeps flipping
+                            last = if last.0 == sl { (sl, last.1 + 1) } else { (sl, 1) };
+                            start = if last.1 >= 3 { wi + 1 } else { 0 };
                             break 'scan;
                         }
                     }
