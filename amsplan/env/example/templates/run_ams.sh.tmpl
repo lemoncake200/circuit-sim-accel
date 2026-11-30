@@ -1,0 +1,15 @@
+#!/bin/sh
+# AMS run for target {{TARGET}} -- EXAMPLE ONLY ({{ENV_NAME}}).
+# VERIFY every command and option against the company flow
+# (VCS elaboration + PrimeSim AMS with FAS cosim).
+set -e
+cd "$(dirname "$0")"
+
+# 1. compile the MLS Verilog models and the testbench
+{{VLOGAN}} {{VLOGAN_OPTS}} -f {{MLS_FILELIST}}
+
+# 2. elaborate with the AMS init (analog instances, interface elements)
+{{VCS}} {{VCS_OPTS}} {{COSIM_OPTS}} -ad=vcsAD.init {{TB_TOP}} -o simv
+
+# 3. run
+./simv {{SIMV_OPTS}}
