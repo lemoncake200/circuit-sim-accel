@@ -253,3 +253,13 @@ fn diff_receiver_with_mirror_load_passes_clock() {
     assert_eq!(clk("out"), Some(("CK".into(), Some(false))));
     assert_eq!(clk("CKO"), Some(("CK".into(), Some(true))));
 }
+
+#[test]
+fn polarity_xor_in_self_reset_loop_is_a_one_shot() {
+    // POL=0 turns the loop into a dynamic latch (memory), POL=1 into a one-shot;
+    // POL is a static pin, so the loop is a possible clock root and XL is clocked
+    let (c, r) = run("t_xorsrc", &["CK"]);
+    let li = r.loop_of[c.flat.net("dn").unwrap() as usize].unwrap();
+    assert!(r.loops[li].config_osc && r.loops[li].oscillator && !r.loops[li].storage());
+    assert!(latch(&c, &r, "XL/n1").0.starts_with("OSC"));
+}
