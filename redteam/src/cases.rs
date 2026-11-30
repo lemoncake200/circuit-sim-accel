@@ -54,7 +54,7 @@ pub fn all() -> Vec<Case> {
             top: "C_DIFFRX",
             clocks: &["CK_t:CK_c"],
             rules: None,
-            status: Known("clock stops at a diff-pair receiver: the mirror node (a net of the same CCC that is also a gate) is enumerated as a free input, so the output looks dynamic"),
+            status: Pass,
             check: |c| vec![c.clock("ICLK", "CK_t"), c.latch("XF/XM/N1", Some("CK_t"), None), c.latch("XF/XS/N1", Some("CK_t"), None)],
         },
         Case {
