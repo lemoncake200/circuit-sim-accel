@@ -847,20 +847,46 @@ fn clocked_response(ckt: &Circuit, rep: &Report, c: usize, root: usize) -> Vec<(
             }
         }
     }
+    // inputs that are also outputs of this CCC (current-mirror gate, diode node)
+    // are not free: they are relaxed to self-consistent values per row
+    let selfs: Vec<(usize, usize)> = cc
+        .inputs
+        .iter()
+        .enumerate()
+        .filter(|(jj, _)| mask >> jj & 1 == 0)
+        .filter_map(|(jj, i)| cc.outputs.iter().position(|o| o == i).map(|om| (jj, om)))
+        .collect();
+    let smask = selfs.iter().fold(0usize, |a, &(jj, _)| a | 1 << jj);
+    let subsets: Vec<usize> = (0..1usize << selfs.len())
+        .map(|b| selfs.iter().enumerate().fold(0, |a, (x, &(jj, _))| if b >> x & 1 == 1 { a | 1 << jj } else { a }))
+        .collect();
+    let consistent = |r: usize| {
+        selfs.iter().all(|&(jj, om)| match t.vals[r * no + om] {
+            Val::Zero => r >> jj & 1 == 0,
+            Val::One => r >> jj & 1 == 1,
+            _ => true,
+        })
+    };
     let mut res = vec![];
     for oi in 0..no {
         let (mut p, mut n, mut dynamic) = (false, false, false);
         for row in 0..1usize << cc.inputs.len() {
-            if row & mask != 0 || ties.iter().any(|&(j, k)| (row >> j & 1) == (row >> k & 1)) {
+            if row & (mask | smask) != 0 || ties.iter().any(|&(j, k)| (row >> j & 1) == (row >> k & 1)) {
                 continue;
             }
-            let v0 = t.vals[(row | on0) * no + oi];
-            let v1 = t.vals[(row | on1) * no + oi];
-            match (v0, v1) {
-                (Val::Zero, Val::One) => p = true,
-                (Val::One, Val::Zero) => n = true,
-                (Val::Z, _) | (_, Val::Z) => dynamic = true,
-                _ => {}
+            let side = |on: usize| -> Vec<Val> {
+                subsets.iter().map(|&t| row | on | t).filter(|&r| consistent(r)).map(|r| t.vals[r * no + oi]).collect()
+            };
+            let (s0, s1) = (side(on0), side(on1));
+            for &v0 in &s0 {
+                for &v1 in &s1 {
+                    match (v0, v1) {
+                        (Val::Zero, Val::One) => p = true,
+                        (Val::One, Val::Zero) => n = true,
+                        (Val::Z, _) | (_, Val::Z) => dynamic = true,
+                        _ => {}
+                    }
+                }
             }
         }
         if !(p || n) {
