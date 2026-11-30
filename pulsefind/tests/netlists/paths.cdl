@@ -1,0 +1,70 @@
+* Clock / pulse paths through tri-states and muxes. Clock root CK.
+
+* M1. Pulse from a mux with the clock as select: Y = CK ? !CK_d3 : GND-side input
+*     (B driven low by an inverter of a tied-high net)
+.SUBCKT MUXCHOP CK P VDD VSS
+XT VDD ZERO VDD VSS INV
+XD0 CK D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XM D3 ZERO CK M VDD VSS TMUX
+XO M PB VDD VSS INV
+XO2 PB P VDD VSS INV
+.ENDS
+
+* M2. Mode-dependent: Y = CK ? !CK_d3 : EN  -> pulse when EN=0, inverted clock when EN=1
+.SUBCKT MUXMODE CK EN P VDD VSS
+XE EN ENI VDD VSS INV
+XE2 ENI END VDD VSS INV
+XD0 CK D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XM D3 END CK M VDD VSS TMUX
+XO M PB VDD VSS INV
+XO2 PB P VDD VSS INV
+.ENDS
+
+* M3. Chop whose delay line contains a tri-state inverter enabled by EN
+.SUBCKT TRIDELAY CK EN P VDD VSS
+XE EN ENB VDD VSS INV
+XD0 CK D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XT D2 D3 EN ENB VDD VSS TINV
+XN CK D3 PB VDD VSS NAND2
+XO PB P VDD VSS INV
+.ENDS
+
+* M4. Clock passed through a tri-state inverter (EN), then chopped, then a pulsed latch
+.SUBCKT TRICLK CK EN DIN Q VDD VSS
+XE EN ENB VDD VSS INV
+XT CK CT EN ENB VDD VSS TINV
+XD0 CT D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XN CT D3 PB VDD VSS NAND2
+XO PB P VDD VSS INV
+XI DIN DI VDD VSS INV
+XL DI Q P PB VDD VSS TGLAT
+.ENDS
+
+* M5. Clock as mux select driving a latch directly (ctrl = mux output)
+.SUBCKT MUXCLK CK A B DIN Q VDD VSS
+XM A B CK M VDD VSS TMUX
+XO M MB VDD VSS INV
+XI DIN DI VDD VSS INV
+XL DI Q M MB VDD VSS TGLAT
+.ENDS
+
+* M6. Address-transition detector: pulse from a data signal (not a clock), used to
+*     clock a latch
+.SUBCKT ATD CK ADDR DIN Q VDD VSS
+XA ADDR A0 VDD VSS INV
+XD0 A0 D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XD3 D3 D4 VDD VSS DINV
+XX A0 D4 P VDD VSS XOR2
+XO P PB VDD VSS INV
+XI DIN DI VDD VSS INV
+XL DI Q P PB VDD VSS TGLAT
+.ENDS

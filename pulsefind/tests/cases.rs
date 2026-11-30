@@ -164,3 +164,60 @@ fn mixed_flip_flop_pulsed_latch_and_plain_sr() {
     let master = latch_with_input(&c, &o, "DIN");
     assert_eq!((master.root.as_str(), master.transparent_when), ("CK", Some(false)));
 }
+
+// ---------------- paths through muxes and tri-states ----------------
+
+fn paths(top: &str) -> (Circuit, Output) {
+    go(include_str!("netlists/paths.cdl"), top, &["CK"])
+}
+
+#[test]
+fn mux_with_clock_select_makes_a_pulse() {
+    let (_, o) = paths("MUXCHOP");
+    let f = only(&o, Kind::PulseGen);
+    assert!(f.from_clock);
+    assert_eq!((width(f, true), width(f, false)), (Some(3), None));
+}
+
+#[test]
+fn mode_dependent_pulse() {
+    // CK ? !CK_d3 : EN -> pulse when EN=0, follows the clock when EN=1
+    let (_, o) = paths("MUXMODE");
+    let f = only(&o, Kind::PulseGen);
+    assert_eq!(f.condition.as_deref(), Some("EN=0"));
+    assert!(f.detail.contains("mode-dependent"), "{}", f.detail);
+}
+
+#[test]
+fn tri_state_in_the_delay_line() {
+    let (_, o) = paths("TRIDELAY");
+    assert_eq!(only(&o, Kind::PulseGen).condition.as_deref(), Some("EN=1"));
+}
+
+#[test]
+fn clock_through_tri_state_then_pulsed_latch() {
+    let (c, o) = paths("TRICLK");
+    assert_eq!(o.latches.len(), 1);
+    let l = &o.latches[0];
+    assert!(l.root.starts_with("PULSE"), "{}", l.root);
+    assert_eq!(names(&c, &l.data), ["DI"]);
+}
+
+#[test]
+fn latch_clocked_through_mux_select() {
+    let (c, o) = paths("MUXCLK");
+    assert_eq!(o.latches.len(), 1, "{:#?}", o.latches);
+    assert_eq!(o.latches[0].root, "CK");
+    assert_eq!(names(&c, &o.latches[0].data), ["DI"]);
+}
+
+#[test]
+fn pulse_from_data_net_clocks_a_latch() {
+    let (c, o) = paths("ATD");
+    let f = only(&o, Kind::PulseGen);
+    assert!(!f.from_clock);
+    assert!(width(f, true).is_some() && width(f, false).is_some());
+    assert_eq!(o.latches.len(), 1);
+    assert_eq!(o.latches[0].root, "PULSE0");
+    assert_eq!(names(&c, &o.latches[0].data), ["DI"]);
+}

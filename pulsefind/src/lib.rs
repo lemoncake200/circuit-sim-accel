@@ -37,7 +37,8 @@ pub fn run(ckt: &Circuit, clocks: &[String], opt: Options) -> Result<Output, Str
     let (mut np, mut no, mut nf) = (0, 0, 0);
     for (i, f) in findings.iter().enumerate() {
         let (name, clear_osc) = match f.kind {
-            Kind::PulseGen => {
+            // a pulse made from a data net becomes a root only when it is clearly intentional
+            Kind::PulseGen if f.from_clock || f.confidence == "high" => {
                 np += 1;
                 (format!("PULSE{}", np - 1), false)
             }
