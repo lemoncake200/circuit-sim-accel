@@ -220,7 +220,7 @@ fn real_netlist_dialect() {
 fn gated_and_muxed_clocks() {
     // tri-state inverter with CK as data input and an enable: gated clock (phase known);
     // TG mux with CK/CKB as select: clock-like, phase unknown (depends on the data inputs);
-    // precharged dynamic node: floats depending on CK, not a clock
+    // precharged dynamic node: pulses with CK (clock-like), flagged dynamic
     let (c, r) = run("t_gated", &["CK"]);
     let clk = |n: &str| r.clocks.get(&c.flat.net(n).unwrap()).map(|k| (r.roots[k.root].clone(), k.phase));
     assert_eq!(clk("gy"), Some(("CK".into(), Some(true))));
@@ -228,6 +228,8 @@ fn gated_and_muxed_clocks() {
     assert_eq!(latch(&c, &r, "XL1/n1"), ("CK".into(), true));
     assert_eq!(clk("m"), Some(("CK".into(), None)));
     assert_eq!(clk("Q2"), Some(("CK".into(), None)));
-    assert_eq!(clk("dyn"), None);
-    assert_eq!(clk("Q1B"), None);
+    assert_eq!(clk("dyn"), Some(("CK".into(), Some(true))));
+    assert_eq!(clk("Q1B"), Some(("CK".into(), Some(false))));
+    let dynamic = |n: &str| r.dynamic.contains(&c.flat.net(n).unwrap());
+    assert!(dynamic("dyn") && dynamic("gy") && !dynamic("gck") && !dynamic("m"));
 }
