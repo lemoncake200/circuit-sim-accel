@@ -1,0 +1,29 @@
+* --cone: a ring two levels down (a timer) enabled from a CK-clocked flop clocks
+* a latch: it is reached from CK, so it is opened. A second, free timer (enable
+* from a pin) and unclocked SR latches (even loops) stay closed.
+.SUBCKT SRL S R Q QB VDD VSS
+XA S QB Q VDD VSS NAND2
+XB R Q QB VDD VSS NAND2
+.ENDS
+.SUBCKT RING3 EN Y VDD VSS
+XN EN y2 y0 VDD VSS NAND2
+XA y0 y1 VDD VSS INV
+XB y1 y2 VDD VSS INV
+XC y2 Y VDD VSS INV
+.ENDS
+.SUBCKT TIMER EN Y VDD VSS
+XR EN y VDD VSS RING3
+XB y Y VDD VSS INV
+.ENDS
+.SUBCKT TOP CK EN D Q D2 Q2 Q3 S R VDD VSS
+XF D Q CK VDD VSS DFF
+XS0 S R q0 qb0 VDD VSS SRL
+XS1 S R q1 qb1 VDD VSS SRL
+XS2 S R q2 qb2 VDD VSS SRL
+XS3 S R q3 qb3 VDD VSS SRL
+XT Q tck VDD VSS TIMER
+XT2 EN tck2 VDD VSS TIMER
+XI2 tck2 Q3 VDD VSS INV
+XI tck tckb VDD VSS INV
+XL D2 Q2 tck tckb VDD VSS TGLAT
+.ENDS

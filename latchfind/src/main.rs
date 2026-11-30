@@ -9,7 +9,8 @@ const USAGE: &str = "usage: latchfind FILE.cdl... [--top SUBCKT] [--config rules
   --report    print the full loop/clock report (default when --latches is not given)
   --timing    per-phase wall time on stderr
   --cache     CCC shape cache file: loaded if present, saved after the run
-              (unchanged cells are not re-evaluated on the next run)
+              (unchanged cells are not re-evaluated on the next run); with --cone
+              also FILE.cone: cell loop summaries by subtree content hash
   --cone      flatten only the instances the clock tree reaches (see src/cone.rs);
               config `open = REGEX` always expands matching subckts (PLL/DLL)";
 
@@ -65,9 +66,21 @@ fn main() {
     };
     lap("cache load", &mut t);
     let (ckt, rep) = if use_cone {
-        let (ckt, rep, st) = cone::run(&lib, top.as_deref(), &cfg, &clocks, &mut cache).unwrap_or_else(|e| panic!("{e}"));
+        let state_path = cache_path.as_ref().map(|p| format!("{p}.cone"));
+        let mut state = match &state_path {
+            Some(p) => cone::ConeState::load(p).unwrap_or_else(|e| panic!("{p}: {e}")),
+            None => cone::ConeState::default(),
+        };
+        let (ckt, rep, st) =
+            cone::run_with(&lib, top.as_deref(), &cfg, &clocks, &mut cache, &mut state).unwrap_or_else(|e| panic!("{e}"));
         if timing {
-            eprintln!("[cone] {} iterations, {} instances expanded, {} left closed", st.iterations, st.opened, st.closed);
+            eprintln!(
+                "[cone] {} iterations, {} instances expanded, {} left closed; {} cell summaries rebuilt",
+                st.iterations, st.opened, st.closed, st.summaries_built
+            );
+        }
+        if let Some(p) = &state_path {
+            state.save(p).unwrap_or_else(|e| panic!("{p}: {e}"));
         }
         lap("cone", &mut t);
         (ckt, rep)
@@ -113,4 +126,7 @@ fn main() {
     if timing {
         eprintln!("[time] total      {:>8.3} s", t0.elapsed().as_secs_f64());
     }
+    // the process exits now: freeing millions of small allocations one by one
+    // would only add seconds
+    std::mem::forget((ckt, rep, lib, cache));
 }

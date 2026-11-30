@@ -11,7 +11,6 @@ use crate::cache::{CccCache, Shape};
 use crate::config::Config;
 use std::sync::Arc;
 use crate::fx::{FxHashMap, FxHashSet};
-use std::collections::{HashMap, HashSet};
 
 pub const MAX_CCC_INPUTS: usize = 14;
 /// A path must be this many times stronger to win a fight (ratioed logic).
@@ -80,7 +79,7 @@ pub struct Circuit {
     pub out_adj: Vec<Vec<usize>>,
     pub in_adj: Vec<Vec<usize>>,
     /// Nets with a gate tied to its own CCC output (diode-connected): analog hint.
-    pub self_loops: HashSet<u32>,
+    pub self_loops: FxHashSet<u32>,
     /// `V*` nets reclassified as analog signals (gate-driving, never a bulk).
     pub demoted_supplies: Vec<u32>,
 }
@@ -285,9 +284,9 @@ impl Circuit {
         // numeric parameter, not a name). Only decides absolute phase, never parity.
         // Exact (inverter-like) pairs vote first; stack pairs only for
         // polarity classes that got no exact vote (stack sizing is less reliable).
-        let mut vote: HashMap<usize, f64> = HashMap::new();
+        let mut vote: FxHashMap<usize, f64> = FxHashMap::default();
         for (round, list) in [&pairs, &cc_pairs].into_iter().enumerate() {
-            let mut add: HashMap<usize, f64> = HashMap::new();
+            let mut add: FxHashMap<usize, f64> = FxHashMap::default();
             for &(a, b) in list {
                 let (sa, sb) = (strength(devs[a].w, devs[a].l), strength(devs[b].w, devs[b].l));
                 if (sa - sb).abs() < 1e-12 {
@@ -305,8 +304,10 @@ impl Circuit {
         }
         // Model-name patterns (user config) override the W/L vote for orientation:
         // one known device fixes its whole polarity class.
-        let known: Vec<Option<bool>> = devs.iter().map(|d| cfg.model_is_p(&d.model)).collect();
-        let mut mvote: HashMap<usize, f64> = HashMap::new();
+        let mut model_memo: FxHashMap<&str, Option<bool>> = FxHashMap::default();
+        let known: Vec<Option<bool>> =
+            devs.iter().map(|d| *model_memo.entry(d.model.as_str()).or_insert_with(|| cfg.model_is_p(&d.model))).collect();
+        let mut mvote: FxHashMap<usize, f64> = FxHashMap::default();
         for &d in &mos {
             if let Some(p) = known[d] {
                 let (r, par) = uf.find(d);
@@ -319,7 +320,7 @@ impl Circuit {
             }
         }
         let mut is_p = vec![None; devs.len()];
-        let mut roots = HashSet::new();
+        let mut roots = FxHashSet::default();
         for &d in &mos {
             let (r, par) = uf.find(d);
             roots.insert(r);
@@ -647,7 +648,7 @@ impl Circuit {
             influence_only: vec![],
             out_adj: vec![vec![]; nn],
             in_adj: vec![vec![]; nn],
-            self_loops: HashSet::new(),
+            self_loops: FxHashSet::default(),
             demoted_supplies: demoted,
         };
         ckt.build_tables_and_edges(cache);

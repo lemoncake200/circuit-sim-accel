@@ -7,3 +7,4 @@ pub mod cone;
 pub mod config;
 pub mod fx;
 pub mod latches;
+pub mod summary;

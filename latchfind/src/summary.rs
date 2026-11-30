@@ -1,0 +1,329 @@
+//! Per-master loop summaries for `--cone`.
+//!
+//! An unclocked loop can still be a clock root: a ring oscillator (a
+//! self-refresh timer), or the delay loop of a self-reset one-shot. Both are
+//! *odd* loops (an odd number of inversions around the cycle). An even loop is
+//! a bistable (SR latch, level shifter) and creates no clock, so the cone does
+//! not need to open it.
+//!
+//! For every master, bottom-up:
+//! - small masters (at most [`SMALL_SUBTREE`] devices) are flattened whole; their
+//!   signed port-to-port paths (input port -> driven port, even / odd) are kept,
+//!   so a parent can see loops that run through them without opening them;
+//! - larger masters are built at their own level with children closed, small
+//!   children standing in through their paths (loops through larger children are
+//!   not followed).
+//!
+//! `osc` is set when the master's subtree contains an odd loop seen this way.
+//! The cone opens every instance whose master has `osc`, so a free oscillator
+//! deep in a closed block is reached without a clock leading to it.
+//!
+//! Summaries depend only on the master's subtree and the config, so they are
+//! keyed by a subtree content hash and kept in the `--cache` file: an unchanged
+//! master is not rebuilt on the next run.
+
+use crate::analysis::tarjan;
+use crate::cache::CccCache;
+use crate::cdl::{Library, Open};
+use crate::circuit::{Circuit, Pol};
+use crate::config::Config;
+use crate::cone::SMALL_SUBTREE;
+use crate::fx::FxHashMap;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CellSummary {
+    /// Some loop in the subtree can be odd (oscillator / self-reset one-shot).
+    pub osc: bool,
+    /// Small masters only: (input port, driven port, parity mask) where bit 0 =
+    /// a non-inverting path exists, bit 1 = an inverting path exists.
+    pub paths: Vec<(u16, u16, u8)>,
+    /// Every master: (port a, port b) when some signal path leads from a to b
+    /// inside (any polarity, through children by their own `reach`).
+    pub reach: Vec<(u16, u16)>,
+}
+
+/// Parity of an edge for loop classification. `Bin` (inverting or not depending
+/// on a side input: XOR, the equalizer of a sense amp) and `Unk` (opaque /
+/// analog CCC) give no parity: such an edge is left out. Treating it as both
+/// would make every sense amp (BL -> BLB is `Bin` through the equalizer) look
+/// like an oscillator and open it. Cost: a ring closed only through an XOR or an
+/// opaque CCC is not seen.
+pub fn pol_mask(p: Pol) -> u8 {
+    match p {
+        Pol::Pos => 1,
+        Pol::Neg => 2,
+        Pol::Bin | Pol::Unk => 0,
+    }
+}
+
+/// Signed graph over nets: node 2n = net n at even parity, 2n+1 = odd parity.
+pub struct Signed {
+    pub adj: Vec<Vec<u32>>,
+}
+
+impl Signed {
+    pub fn new(nets: usize) -> Signed {
+        Signed { adj: vec![vec![]; 2 * nets] }
+    }
+
+    pub fn add(&mut self, a: u32, b: u32, mask: u8) {
+        for p in 0..2u32 {
+            if mask & 1 != 0 {
+                self.adj[(2 * a + p) as usize].push(2 * b + p);
+            }
+            if mask & 2 != 0 {
+                self.adj[(2 * a + p) as usize].push(2 * b + (1 - p));
+            }
+        }
+    }
+
+    /// Visible circuit: CCC edges (not black-box influence) plus the paths of
+    /// closed small instances that have a summary.
+    pub fn of_circuit(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>) -> Signed {
+        let f = &ckt.flat;
+        let mut g = Signed::new(f.net_names.len());
+        for (i, e) in ckt.edges.iter().enumerate() {
+            if !ckt.influence_only[i] && pol_mask(e.pol) != 0 {
+                g.add(e.from, e.to, pol_mask(e.pol));
+            }
+        }
+        for &i in &f.closed {
+            let inst = &f.instances[i];
+            if let Some(cs) = sums.get(&inst.master) {
+                for &(a, b, m) in &cs.paths {
+                    let (Some(pa), Some(pb)) = (inst.ports.get(a as usize), inst.ports.get(b as usize)) else { continue };
+                    if !f.is_supply[pa.1 as usize] && !f.is_supply[pb.1 as usize] {
+                        g.add(pa.1, pb.1, m);
+                    }
+                }
+            }
+        }
+        g
+    }
+
+    /// Component of every node, and whether each component is odd (holds both
+    /// parities of some net, i.e. contains an odd cycle).
+    pub fn odd_components(&self) -> (Vec<u32>, Vec<bool>) {
+        let comps = tarjan(&self.adj);
+        let mut comp = vec![u32::MAX; self.adj.len()];
+        for (k, c) in comps.iter().enumerate() {
+            for &x in c {
+                comp[x as usize] = k as u32;
+            }
+        }
+        let odd = comps
+            .iter()
+            .enumerate()
+            .map(|(k, c)| c.len() > 1 && c.iter().any(|&x| comp[(x ^ 1) as usize] == k as u32))
+            .collect();
+        (comp, odd)
+    }
+}
+
+/// FNV-1a over the master's own text, its children's hashes and a config tag.
+pub fn subtree_hashes(lib: &Library, cfg_tag: u64) -> FxHashMap<String, u64> {
+    fn visit(lib: &Library, name: &str, tag: u64, memo: &mut FxHashMap<String, u64>, depth: usize) -> u64 {
+        if let Some(&h) = memo.get(name) {
+            return h;
+        }
+        let mut h = fnv(tag, lib.own_text(name).as_bytes());
+        if depth < 200 {
+            for ch in lib.children(name) {
+                let c = visit(lib, ch, tag, memo, depth + 1);
+                h = fnv(h, &c.to_le_bytes());
+            }
+        }
+        memo.insert(name.to_string(), h);
+        h
+    }
+    let mut memo = FxHashMap::default();
+    for n in lib.names() {
+        visit(lib, n, cfg_tag, &mut memo, 0);
+    }
+    memo
+}
+
+pub fn fnv(mut h: u64, bytes: &[u8]) -> u64 {
+    if h == 0 {
+        h = 0xcbf29ce484222325;
+    }
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Summaries of every master. `known` holds summaries from an earlier run keyed
+/// by subtree hash; reused entries are not rebuilt. Returns the summaries by
+/// master name and the number rebuilt.
+pub fn summarize(
+    lib: &Library,
+    cfg: &Config,
+    cache: &mut CccCache,
+    hashes: &FxHashMap<String, u64>,
+    known: &FxHashMap<u64, CellSummary>,
+) -> (FxHashMap<String, CellSummary>, usize) {
+    let sizes = lib.subtree_sizes();
+    let gate_ports = lib.gate_ports();
+    let chan_ports = lib.channel_ports();
+    let mut out: FxHashMap<String, CellSummary> = FxHashMap::default();
+    let mut built = 0;
+    // children before parents (iterative post-order)
+    let mut order: Vec<&str> = vec![];
+    let mut seen: crate::fx::FxHashSet<&str> = Default::default();
+    for root in lib.names() {
+        let mut st: Vec<(&str, bool)> = vec![(root.as_str(), false)];
+        while let Some((n, done)) = st.pop() {
+            if done {
+                order.push(n);
+                continue;
+            }
+            if !seen.insert(n) {
+                continue;
+            }
+            st.push((n, true));
+            for ch in lib.children(n) {
+                if !seen.contains(ch) {
+                    st.push((ch, false));
+                }
+            }
+        }
+    }
+    for name in order {
+        if !lib.has(name) {
+            continue;
+        }
+        if let Some(s) = hashes.get(name).and_then(|h| known.get(h)) {
+            out.insert(name.to_string(), s.clone());
+            continue;
+        }
+        let s = if cfg.is_blackbox(name) {
+            CellSummary::default()
+        } else {
+            built += 1;
+            summarize_one(lib, cfg, cache, name, &sizes, &gate_ports, &chan_ports, &out)
+        };
+        out.insert(name.to_string(), s);
+    }
+    (out, built)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn summarize_one(
+    lib: &Library,
+    cfg: &Config,
+    cache: &mut CccCache,
+    name: &str,
+    sizes: &FxHashMap<String, u64>,
+    gate_ports: &FxHashMap<String, Vec<bool>>,
+    chan_ports: &FxHashMap<String, Vec<bool>>,
+    sums: &FxHashMap<String, CellSummary>,
+) -> CellSummary {
+    let small = sizes.get(name).is_some_and(|&n| n <= SMALL_SUBTREE);
+    let flat = if small {
+        lib.flatten(Some(name), cfg)
+    } else {
+        lib.flatten_with(Some(name), cfg, &|_, _, _| Open::No)
+    };
+    let Ok(flat) = flat else { return CellSummary::default() };
+    let ckt = Circuit::build_cached(flat, cfg, cache);
+    let g = Signed::of_circuit(&ckt, sums);
+    let (_, odd) = g.odd_components();
+    let f = &ckt.flat;
+    let mut osc = odd.iter().any(|&o| o);
+    for &i in &f.closed {
+        osc |= sums.get(&f.instances[i].master).is_some_and(|s| s.osc);
+    }
+    let reach = port_reach_pairs(&ckt, sums);
+    let mut paths = vec![];
+    if small {
+        let (Some(gp), Some(cp)) = (gate_ports.get(name), chan_ports.get(name)) else { return CellSummary { osc, paths, reach } };
+        let port = |k: usize| f.top_ports.get(k).copied().filter(|&n| !f.is_supply[n as usize]);
+        let mut seen = vec![false; g.adj.len()];
+        for (a, _) in gp.iter().enumerate().filter(|(_, &y)| y) {
+            let Some(na) = port(a) else { continue };
+            seen.iter_mut().for_each(|x| *x = false);
+            let mut st = vec![2 * na];
+            seen[(2 * na) as usize] = true;
+            while let Some(v) = st.pop() {
+                for &w in &g.adj[v as usize] {
+                    if !seen[w as usize] {
+                        seen[w as usize] = true;
+                        st.push(w);
+                    }
+                }
+            }
+            for (b, _) in cp.iter().enumerate().filter(|(_, &y)| y) {
+                let Some(nb) = port(b) else { continue };
+                if nb == na {
+                    continue;
+                }
+                let m = seen[(2 * nb) as usize] as u8 | (seen[(2 * nb + 1) as usize] as u8) << 1;
+                if m != 0 {
+                    paths.push((a as u16, b as u16, m));
+                }
+            }
+        }
+    }
+    CellSummary { osc, paths, reach }
+}
+
+/// Unsigned influence graph of the visible circuit: CCC edges of any polarity
+/// (black-box influence included) and the `reach` pairs of closed instances.
+pub fn reach_graph(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>) -> Vec<Vec<u32>> {
+    let f = &ckt.flat;
+    let mut adj: Vec<Vec<u32>> = vec![vec![]; f.net_names.len()];
+    for e in &ckt.edges {
+        adj[e.from as usize].push(e.to);
+    }
+    for &i in &f.closed {
+        let inst = &f.instances[i];
+        if let Some(cs) = sums.get(&inst.master) {
+            for &(a, b) in &cs.reach {
+                let (Some(pa), Some(pb)) = (inst.ports.get(a as usize), inst.ports.get(b as usize)) else { continue };
+                if !f.is_supply[pa.1 as usize] && !f.is_supply[pb.1 as usize] {
+                    adj[pa.1 as usize].push(pb.1);
+                }
+            }
+        }
+    }
+    adj
+}
+
+/// Nets reachable from `seeds` in `adj`.
+pub fn reachable(adj: &[Vec<u32>], seeds: impl IntoIterator<Item = u32>) -> Vec<bool> {
+    let mut seen = vec![false; adj.len()];
+    let mut st: Vec<u32> = vec![];
+    for s in seeds {
+        if !seen[s as usize] {
+            seen[s as usize] = true;
+            st.push(s);
+        }
+    }
+    while let Some(v) = st.pop() {
+        for &w in &adj[v as usize] {
+            if !seen[w as usize] {
+                seen[w as usize] = true;
+                st.push(w);
+            }
+        }
+    }
+    seen
+}
+
+fn port_reach_pairs(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>) -> Vec<(u16, u16)> {
+    let f = &ckt.flat;
+    let adj = reach_graph(ckt, sums);
+    let ports: Vec<(u16, u32)> =
+        f.top_ports.iter().enumerate().filter(|(_, &n)| !f.is_supply[n as usize]).map(|(k, &n)| (k as u16, n)).collect();
+    let mut out = vec![];
+    for &(a, na) in &ports {
+        if adj[na as usize].is_empty() {
+            continue;
+        }
+        let seen = reachable(&adj, [na]);
+        out.extend(ports.iter().filter(|&&(_, nb)| nb != na && seen[nb as usize]).map(|&(b, _)| (a, b)));
+    }
+    out
+}

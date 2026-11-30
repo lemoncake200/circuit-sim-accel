@@ -11,17 +11,34 @@
 //!   a net and drives an input of a clocked CCC (a loop through the instance), or
 //! - a storage net of a clocked latch (its readers give the latch `out` nets).
 //!
+//! Also opened, when a TOP clock reaches them (through closed cells by their
+//! summaries): instances whose master contains an odd loop (oscillator,
+//! self-reset one-shot; see `summary.rs`), and small closed cells on an odd loop
+//! of the visible circuit (a ring split across cells). Even loops (SR latches,
+//! level shifters) make no clock and stay closed; so do oscillators no clock
+//! reaches (latchfind makes those no root either, the clock tree is traced from
+//! the given clocks).
+//!
 //! Instances matching `open = ...` config rules are always expanded (PLL/DLL:
 //! their output clock is generated behind storage, which propagation does not
-//! cross). Stops when nothing new opens. Logic that no clock reaches (data paths
+//! cross). Stops when nothing new opens.
+//!
+//! Incremental: [`ConeState`] (kept beside the `--cache` file) holds the master
+//! summaries by subtree hash, so only changed masters and their parents are
+//! summarized again; the CCC cache skips truth tables of unchanged shapes. The
+//! cone itself is rebuilt every run: clock propagation crosses cells, so one
+//! edited cell can change clocks anywhere downstream. (Starting from the previous
+//! run's cone was tried: the early rounds are small, so it saved nothing, and an
+//! edit that opens one more instance cost a second full-size round.) Logic that no clock reaches (data paths
 //! between latches, arrays, unclocked blocks) is parsed but never flattened.
 
-use crate::analysis::{analyze, tarjan, Report};
+use crate::analysis::{analyze, Report};
 use crate::cache::CccCache;
 use crate::cdl::{Library, Open};
 use crate::circuit::Circuit;
 use crate::config::Config;
 use crate::fx::{FxHashMap, FxHashSet};
+use crate::summary::{self, CellSummary, Signed};
 
 /// An opened instance whose whole subtree has at most this many devices is
 /// expanded completely at once (a latch cell and its inverters), saving rounds.
@@ -34,6 +51,14 @@ pub struct ConeStats {
     pub opened: usize,
     /// Instances still closed at the end.
     pub closed: usize,
+    /// Master summaries rebuilt (not reused from the state of an earlier run).
+    pub summaries_built: usize,
+}
+
+/// Kept between runs (see module doc).
+#[derive(Debug, Default, Clone)]
+pub struct ConeState {
+    pub summaries: FxHashMap<u64, CellSummary>,
 }
 
 pub fn run(
@@ -43,15 +68,91 @@ pub fn run(
     clocks: &[String],
     cache: &mut CccCache,
 ) -> Result<(Circuit, Report, ConeStats), String> {
-    let mut open: FxHashSet<String> = FxHashSet::default();
+    run_with(lib, top, cfg, clocks, cache, &mut ConeState::default())
+}
+
+const STATE_MAGIC: &[u8; 4] = b"LFS1";
+/// Bump when the summary rules change (old files are then ignored).
+const STATE_VERSION: u32 = 3;
+
+impl ConeState {
+    pub fn save(&self, path: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        let mut w = std::io::BufWriter::new(std::fs::File::create(path)?);
+        w.write_all(STATE_MAGIC)?;
+        w.write_all(&STATE_VERSION.to_le_bytes())?;
+        w.write_all(&(self.summaries.len() as u64).to_le_bytes())?;
+        for (h, s) in &self.summaries {
+            w.write_all(&h.to_le_bytes())?;
+            w.write_all(&[s.osc as u8])?;
+            w.write_all(&(s.paths.len() as u32).to_le_bytes())?;
+            for &(a, b, m) in &s.paths {
+                w.write_all(&a.to_le_bytes())?;
+                w.write_all(&b.to_le_bytes())?;
+                w.write_all(&[m])?;
+            }
+            w.write_all(&(s.reach.len() as u32).to_le_bytes())?;
+            for &(a, b) in &s.reach {
+                w.write_all(&a.to_le_bytes())?;
+                w.write_all(&b.to_le_bytes())?;
+            }
+        }
+        w.flush()
+    }
+
+    /// Missing, stale or damaged file = empty state (everything is rebuilt).
+    pub fn load(path: &str) -> std::io::Result<ConeState> {
+        let buf = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(ConeState::default()),
+            Err(e) => return Err(e),
+        };
+        let mut r = crate::cache::Reader { b: &buf, p: 0 };
+        let parse = |r: &mut crate::cache::Reader| -> Result<ConeState, ()> {
+            if r.take(4)? != &STATE_MAGIC[..] || r.u32()? != STATE_VERSION {
+                return Err(());
+            }
+            let mut st = ConeState::default();
+            for _ in 0..r.u64()? {
+                let h = r.u64()?;
+                let osc = r.take(1)?[0] != 0;
+                let n = r.u32()?;
+                let mut paths = Vec::with_capacity(n as usize);
+                for _ in 0..n {
+                    paths.push((r.u16()?, r.u16()?, r.take(1)?[0]));
+                }
+                let n = r.u32()?;
+                let mut reach = Vec::with_capacity(n as usize);
+                for _ in 0..n {
+                    reach.push((r.u16()?, r.u16()?));
+                }
+                st.summaries.insert(h, CellSummary { osc, paths, reach });
+            }
+            Ok(st)
+        };
+        Ok(parse(&mut r).unwrap_or_default())
+    }
+}
+
+/// [`run`], starting from and updating `state`.
+pub fn run_with(
+    lib: &Library,
+    top: Option<&str>,
+    cfg: &Config,
+    clocks: &[String],
+    cache: &mut CccCache,
+    state: &mut ConeState,
+) -> Result<(Circuit, Report, ConeStats), String> {
     let chan_ports = lib.channel_ports();
-    let gate_ports = lib.gate_ports();
     let sizes = lib.subtree_sizes();
+    let hashes = summary::subtree_hashes(lib, summary::fnv(0, format!("{cfg:?}").as_bytes()));
+    let (sums, built) = summary::summarize(lib, cfg, cache, &hashes, &state.summaries);
+    let mut open: FxHashSet<String> = FxHashSet::default();
 
     // names of clock-like / storage nets seen so far: a child on such a net is
     // opened during flattening, so a clock descends a hierarchy in one pass
     let mut hot_names: FxHashSet<String> = FxHashSet::default();
-    let mut stats = ConeStats::default();
+    let mut stats = ConeStats { summaries_built: built, ..Default::default() };
     loop {
         stats.iterations += 1;
         let flat = lib.flatten_with(top, cfg, &|path, master, ports| {
@@ -113,9 +214,20 @@ pub fn run(
                 new += 1;
             }
         }
-        // loops through small closed cells (ring oscillator stages, the delay chain
-        // of a self-reset one-shot): a loop becomes a clock root only once visible
-        for i in loop_cells(&ckt, &chan_ports, &gate_ports, &sizes) {
+        // odd loops through small closed cells (ring oscillator stages, the delay
+        // chain of a self-reset one-shot): a loop becomes a clock root only once visible
+        // nets a TOP clock reaches, through closed cells by their summaries
+        // (latchfind makes an oscillator a clock root only when reached: the
+        // clock tree is traced from the given clocks)
+        let reach = summary::reachable(&summary::reach_graph(&ckt, &sums), rep.clocks.keys().copied());
+        let reached = |i: usize| ckt.flat.instances[i].ports.iter().any(|&(_, p)| !ckt.flat.is_supply[p as usize] && reach[p as usize]);
+        // closed cells that hold an odd loop (oscillator, one-shot) and are reached
+        for &i in &ckt.flat.closed {
+            if sums.get(&ckt.flat.instances[i].master).is_some_and(|s| s.osc) && reached(i) && open.insert(ckt.flat.instances[i].path.clone()) {
+                new += 1;
+            }
+        }
+        for i in loop_cells(&ckt, &sums, &reach) {
             if open.insert(ckt.flat.instances[i].path.clone()) {
                 new += 1;
             }
@@ -123,61 +235,40 @@ pub fn run(
         if new == 0 {
             stats.closed = ckt.flat.closed.len();
             stats.opened = ckt.flat.instances.len() - stats.closed;
+            state.summaries = hashes.iter().filter_map(|(n, &h)| sums.get(n).map(|s| (h, s.clone()))).collect();
             return Ok((ckt, rep, stats));
         }
     }
 }
 
-/// Closed instances with at most [`SMALL_SUBTREE`] devices that lie on a directed
-/// cycle of the visible circuit: CCC inputs -> CCC nets, and through each such
-/// cell from its gate ports (read) to its channel ports (driven). An unclocked
-/// loop can be an oscillator or a self-reset one-shot, which is a clock root; it
-/// is found only once the whole loop is flattened. Loops through larger closed
-/// blocks are not followed (use an `open =` rule for those).
-fn loop_cells(
-    ckt: &Circuit,
-    chan_ports: &FxHashMap<String, Vec<bool>>,
-    gate_ports: &FxHashMap<String, Vec<bool>>,
-    sizes: &FxHashMap<String, u64>,
-) -> Vec<usize> {
+/// Closed small instances (those with port paths in their summary) on an odd
+/// cycle of the visible circuit that a TOP clock reaches: some path a -> b
+/// through the cell lies in a reached odd strongly connected component of the
+/// signed graph.
+fn loop_cells(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>, reach: &[bool]) -> Vec<usize> {
     let f = &ckt.flat;
-    let nn = f.net_names.len();
-    let mut adj: Vec<Vec<u32>> = vec![vec![]; nn];
-    for cc in &ckt.cccs {
-        for &i in cc.inputs.iter().filter(|&&i| !f.is_supply[i as usize]) {
-            adj[i as usize].extend(cc.nets.iter().copied().filter(|&o| o != i));
+    let g = Signed::of_circuit(ckt, sums);
+    let (comp, mut odd) = g.odd_components();
+    // only loops a TOP clock reaches
+    let mut hit = vec![false; odd.len()];
+    for (n, &r) in reach.iter().enumerate() {
+        if r && comp[2 * n] != u32::MAX {
+            hit[comp[2 * n] as usize] = true;
         }
     }
-    let mut cells = vec![];
-    for &i in &f.closed {
-        let inst = &f.instances[i];
-        if !sizes.get(&inst.master).is_some_and(|&n| n <= SMALL_SUBTREE) {
-            continue;
-        }
-        let (Some(cp), Some(gp)) = (chan_ports.get(&inst.master), gate_ports.get(&inst.master)) else { continue };
-        let ports = |m: &[bool]| -> Vec<u32> {
-            inst.ports.iter().zip(m).filter(|(p, &y)| y && !f.is_supply[p.1 as usize]).map(|(p, _)| p.1).collect()
-        };
-        let (ins, outs) = (ports(gp), ports(cp));
-        for &a in &ins {
-            adj[a as usize].extend(outs.iter().copied().filter(|&b| b != a));
-        }
-        if !ins.is_empty() && !outs.is_empty() {
-            cells.push((i, ins, outs));
-        }
-    }
-    // component of every net on a nontrivial cycle
-    let mut comp = vec![u32::MAX; nn];
-    for (k, c) in tarjan(&adj).iter().enumerate().filter(|(_, c)| c.len() > 1) {
-        for &n in c {
-            comp[n as usize] = k as u32;
-        }
-    }
-    cells
-        .into_iter()
-        .filter(|(_, ins, outs)| {
-            ins.iter().any(|&a| comp[a as usize] != u32::MAX && outs.iter().any(|&b| comp[b as usize] == comp[a as usize]))
+    odd.iter_mut().zip(&hit).for_each(|(o, &h)| *o &= h);
+    f.closed
+        .iter()
+        .copied()
+        .filter(|&i| {
+            let inst = &f.instances[i];
+            sums.get(&inst.master).is_some_and(|s| {
+                s.paths.iter().any(|&(a, b, _)| {
+                    let (Some(pa), Some(pb)) = (inst.ports.get(a as usize), inst.ports.get(b as usize)) else { return false };
+                    let c = comp[2 * pa.1 as usize];
+                    odd[c as usize] && (comp[2 * pb.1 as usize] == c || comp[2 * pb.1 as usize + 1] == c)
+                })
+            })
         })
-        .map(|c| c.0)
         .collect()
 }

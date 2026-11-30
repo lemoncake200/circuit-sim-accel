@@ -29,7 +29,7 @@ fn both(case: &str, cfg: &Config) -> (Vec<String>, Vec<String>, cone::ConeStats)
 fn cone_matches_full_flatten() {
     for case in [
         "t_tglat", "t_c2lat", "t_divider", "t_domino", "t_sa", "t_ls", "t_broadcast", "t_dialect", "t_gated",
-        "t_diffrx", "t_wide", "t_cone_loops",
+        "t_diffrx", "t_wide", "t_cone_loops", "t_cone_osc",
     ] {
         let (full, cone, _) = both(case, &Config::default());
         assert_eq!(full, cone, "{case}");
@@ -44,4 +44,44 @@ fn cone_reaches_pll_clock_with_open_rule() {
     assert_eq!(full, cone);
     assert!(cone.iter().any(|l| l.contains("\"storage\":[\"XL/n1\",\"XL/n2\"]") && l.contains("OSC")), "{cone:?}");
     assert!(st.closed > 0, "unrelated logic stays closed");
+}
+
+#[test]
+fn cone_opens_free_ring_but_not_sr_latches() {
+    let (full, cone, st) = both("t_cone_osc", &Config::default());
+    assert_eq!(full, cone);
+    assert!(cone.iter().any(|l| l.contains("\"storage\":[\"XL/n1\",\"XL/n2\"]") && l.contains("OSC")), "{cone:?}");
+    // the 4 SR latches, the free timer and the inverter behind it stay closed
+    assert_eq!(st.closed, 6, "{st:?}");
+}
+
+/// The `.cone` state keeps cell summaries by subtree hash: a second run rebuilds
+/// none, and editing one cell rebuilds only it and its ancestors.
+#[test]
+fn cone_state_reuses_cell_summaries() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
+    let cells = std::fs::read_to_string(format!("{dir}cells.cdl")).unwrap();
+    let net = std::fs::read_to_string(format!("{dir}t_cone_osc.cdl")).unwrap();
+    let cfg = Config::default();
+    let clocks = vec!["CK".to_string()];
+    let path = std::env::temp_dir().join(format!("latchfind_cone_state_{}.bin", std::process::id()));
+    let path = path.to_str().unwrap();
+    let run = |net: &str, st: &mut cone::ConeState| {
+        let lib = cdl::parse_all(&[cells.clone(), net.to_string()]).unwrap();
+        let (c, r, s) = cone::run_with(&lib, Some("TOP"), &cfg, &clocks, &mut CccCache::default(), st).unwrap();
+        (latch_lines(&c, &r), s)
+    };
+    let mut st = cone::ConeState::default();
+    let (l1, s1) = run(&net, &mut st);
+    assert!(s1.summaries_built > 5);
+    st.save(path).unwrap();
+    let mut st = cone::ConeState::load(path).unwrap();
+    let (l2, s2) = run(&net, &mut st);
+    assert_eq!((l1.clone(), s2.summaries_built), (l2, 0));
+    // edit RING3 (one more inverter pair): RING3, TIMER and TOP are rebuilt
+    let edited = net.replace("XC y2 Y VDD VSS INV", "XC y2 z VDD VSS INV\nXD z w VDD VSS INV\nXE w Y VDD VSS INV");
+    let (l3, s3) = run(&edited, &mut st);
+    assert_eq!(s3.summaries_built, 3, "{s3:?}");
+    assert_eq!(l3.len(), l1.len());
+    let _ = std::fs::remove_file(path);
 }

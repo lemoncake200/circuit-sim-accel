@@ -140,31 +140,31 @@ impl CccCache {
     }
 }
 
-fn put_bytes(w: &mut impl Write, b: &[u8]) -> std::io::Result<()> {
+pub(crate) fn put_bytes(w: &mut impl Write, b: &[u8]) -> std::io::Result<()> {
     w.write_all(&(b.len() as u32).to_le_bytes())?;
     w.write_all(b)
 }
 
-struct Reader<'a> {
-    b: &'a [u8],
-    p: usize,
+pub(crate) struct Reader<'a> {
+    pub(crate) b: &'a [u8],
+    pub(crate) p: usize,
 }
 impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], ()> {
+    pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8], ()> {
         let s = self.b.get(self.p..self.p + n).ok_or(())?;
         self.p += n;
         Ok(s)
     }
-    fn u16(&mut self) -> Result<u16, ()> {
+    pub(crate) fn u16(&mut self) -> Result<u16, ()> {
         Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
     }
-    fn u32(&mut self) -> Result<u32, ()> {
+    pub(crate) fn u32(&mut self) -> Result<u32, ()> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
     }
-    fn u64(&mut self) -> Result<u64, ()> {
+    pub(crate) fn u64(&mut self) -> Result<u64, ()> {
         Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
     }
-    fn bytes(&mut self) -> Result<&'a [u8], ()> {
+    pub(crate) fn bytes(&mut self) -> Result<&'a [u8], ()> {
         let n = self.u32()? as usize;
         self.take(n)
     }

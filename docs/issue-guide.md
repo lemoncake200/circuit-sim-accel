@@ -63,6 +63,14 @@ GitHub의 "New issue"에서 같은 양식(`.github/ISSUE_TEMPLATE/bug_report.md`
 <transistor 수, 고유 subckt 수, 실행 시간, 메모리>
 ````
 
+## latchfind 문제일 때 함께 주면 좋은 것
+
+- `--timing` 출력 전체 (`[cone]`, `[cache]` 줄 포함). 단계별 시간과 cone 크기를 봅니다.
+- `--cone`으로 놓친 latch라면 `--cone` 없이도 돌려서 둘 다 찾는지 / 둘 다 못 찾는지.
+  둘 다 못 찾으면 cone 문제가 아니라 인식 문제입니다.
+- 해당 latch의 JSONL 한 줄 (net 이름은 비식별화). `review` 코드가 있으면 그대로.
+- 속도 문제라면 MOS 수, 고유 subckt 수, `--cone` 여부, core 수.
+
 ## 붙여 넣기 전 확인
 
 - [ ] 사내 cell / net / lib 이름, 경로, 서버 이름이 없다.
