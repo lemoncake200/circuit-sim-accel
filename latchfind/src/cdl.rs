@@ -55,10 +55,23 @@ pub struct Flat {
     pub instances: Vec<Instance>,
     /// Black-boxed instances (not flattened): hub net id + the instance index in `instances`.
     pub blackboxes: Vec<(u32, usize)>,
+    /// Instances left closed by `Library::flatten_with` (not flattened; index in `instances`).
+    pub closed: Vec<usize>,
     /// Instances of subckts matching `std_cell` patterns: (instance path, master, gate type).
     pub std_cells: Vec<(String, String, String)>,
     /// Names of nets merged away by `Rt` shorts -> the surviving net id.
     pub aliases: FxHashMap<String, u32>,
+}
+
+/// Answer of the `flatten_with` predicate for one instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Open {
+    /// keep closed (ports only)
+    No,
+    /// expand this level; ask again for each child
+    Yes,
+    /// expand the whole subtree
+    All,
 }
 
 /// `Rt` at or above this is an open strap (same threshold as circuit-kb).
@@ -304,9 +317,89 @@ impl Library {
         Ok(())
     }
 
+    /// For every subckt: which ports reach a device channel (MOS drain/source,
+    /// resistor, closed strap) inside it, directly or through children. A port
+    /// that only drives gates is `false`.
+    pub fn channel_ports(&self) -> FxHashMap<String, Vec<bool>> {
+        fn visit(lib: &Library, name: &str, memo: &mut FxHashMap<String, Vec<bool>>, depth: usize) -> Vec<bool> {
+            if let Some(v) = memo.get(name) {
+                return v.clone();
+            }
+            let Some(sub) = lib.subckts.get(name) else { return vec![] };
+            let mut chan: std::collections::HashSet<&str> = Default::default();
+            for e in &sub.elems {
+                match e {
+                    Elem::Dev { kind: DevKind::Mos, nodes, .. } => {
+                        chan.insert(&nodes[0]);
+                        chan.insert(&nodes[2]);
+                    }
+                    Elem::Dev { kind: DevKind::Res, nodes, .. } => {
+                        chan.insert(&nodes[0]);
+                        chan.insert(&nodes[1]);
+                    }
+                    Elem::Strap { a, b, .. } => {
+                        chan.insert(a);
+                        chan.insert(b);
+                    }
+                    Elem::Inst { nodes, master, .. } if depth < 200 => {
+                        let cp = visit(lib, master, memo, depth + 1);
+                        for (n, c) in nodes.iter().zip(cp) {
+                            if c {
+                                chan.insert(n);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let v: Vec<bool> = sub.ports.iter().map(|p| chan.contains(p.as_str())).collect();
+            memo.insert(name.to_string(), v.clone());
+            v
+        }
+        let mut memo = FxHashMap::default();
+        for n in &self.order {
+            visit(self, n, &mut memo, 0);
+        }
+        memo
+    }
+
+    /// Device count of every subckt's full subtree (MOS + R + C).
+    pub fn subtree_sizes(&self) -> FxHashMap<String, u64> {
+        fn visit(lib: &Library, name: &str, memo: &mut FxHashMap<String, u64>, depth: usize) -> u64 {
+            if let Some(&v) = memo.get(name) {
+                return v;
+            }
+            let Some(sub) = lib.subckts.get(name) else { return 0 };
+            let mut n = 0u64;
+            for e in &sub.elems {
+                match e {
+                    Elem::Dev { .. } => n += 1,
+                    Elem::Inst { master, .. } if depth < 200 => n = n.saturating_add(visit(lib, master, memo, depth + 1)),
+                    _ => {}
+                }
+            }
+            memo.insert(name.to_string(), n);
+            n
+        }
+        let mut memo = FxHashMap::default();
+        for n in &self.order {
+            visit(self, n, &mut memo, 0);
+        }
+        memo
+    }
+
     /// Flatten from `top` (a subckt name), or from top-level elements, or from
     /// the last subckt that nobody instantiates.
     pub fn flatten(&self, top: Option<&str>, cfg: &Config) -> Result<Flat, String> {
+        self.flatten_with(top, cfg, &|_, _, _| Open::All)
+    }
+
+    /// Like `flatten`, but an instance is expanded only when
+    /// `open(path, master, port net names)` is not `Open::No` (`Open::All`
+    /// expands the whole subtree without asking again); others stay closed (listed in `Flat::closed`, ports connected,
+    /// contents absent). Pure-strap cells (EM) are always expanded, and so is the
+    /// whole subtree of an instance whose master matches a config `open` rule.
+    pub fn flatten_with(&self, top: Option<&str>, cfg: &Config, open: &dyn Fn(&str, &str, &[&str]) -> Open) -> Result<Flat, String> {
         let mut f = Flat::default();
         let mut names: FxHashMap<String, u32> = FxHashMap::default();
         let top_sub: Subckt;
@@ -346,7 +439,7 @@ impl Library {
             None => top_sub = Subckt { ports: vec![], elems: self.top_elems.clone() },
         }
         let mut shorts = vec![];
-        self.inst(&mut f, &mut names, &top_sub, "", &map, 0, cfg, &mut shorts)?;
+        self.inst(&mut f, &mut names, &top_sub, "", &map, 0, cfg, &mut shorts, open, false)?;
         merge_shorts(&mut f, &shorts);
         Ok(f)
     }
@@ -361,6 +454,8 @@ impl Library {
         depth: usize,
         cfg: &Config,
         shorts: &mut Vec<(u32, u32)>,
+        open: &dyn Fn(&str, &str, &[&str]) -> Open,
+        all_open: bool,
     ) -> Result<(), String> {
         if depth > 200 {
             return Err("hierarchy too deep / recursive".into());
@@ -436,7 +531,21 @@ impl Library {
                         f.blackboxes.push((hub, f.instances.len() - 1));
                         continue;
                     }
-                    self.inst(f, names, m, &format!("{prefix}{name}/"), &sub_map, depth + 1, cfg, shorts)?;
+                    let path = format!("{prefix}{name}");
+                    let straps = m.elems.iter().all(|e| matches!(e, Elem::Strap { .. }));
+                    let mut forced = all_open || cfg.is_open(master);
+                    if !straps && !forced {
+                        let pn: Vec<&str> = m.ports.iter().map(|p| f.net_names[sub_map[p] as usize].as_str()).collect();
+                        match open(&path, master, &pn) {
+                            Open::No => {
+                                f.closed.push(f.instances.len() - 1);
+                                continue;
+                            }
+                            Open::Yes => {}
+                            Open::All => forced = true,
+                        }
+                    }
+                    self.inst(f, names, m, &format!("{path}/"), &sub_map, depth + 1, cfg, shorts, open, forced)?;
                 }
             }
         }
@@ -512,9 +621,13 @@ fn new_net(f: &mut Flat, names: &mut FxHashMap<String, u32>, full: &str) -> u32 
 }
 
 pub fn load(texts: &[String], top: Option<&str>, cfg: &Config) -> Result<Flat, String> {
+    parse_all(texts)?.flatten(top, cfg)
+}
+
+pub fn parse_all(texts: &[String]) -> Result<Library, String> {
     let mut lib = Library::default();
     for t in texts {
         lib.parse(t)?;
     }
-    lib.flatten(top, cfg)
+    Ok(lib)
 }
