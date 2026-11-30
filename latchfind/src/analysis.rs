@@ -164,7 +164,8 @@ pub fn analyze(ckt: &Circuit, top_clocks: &[String]) -> Result<Report, String> {
             if analog[n] {
                 return vec![];
             }
-            let mut v: Vec<u32> = ckt.out_adj[n].iter().map(|&e| ckt.edges[e].to).collect();
+            let mut v: Vec<u32> =
+                ckt.out_adj[n].iter().filter(|&&e| !ckt.influence_only[e]).map(|&e| ckt.edges[e].to).collect();
             v.sort();
             v.dedup();
             v
@@ -194,8 +195,10 @@ pub fn analyze(ckt: &Circuit, top_clocks: &[String]) -> Result<Report, String> {
         });
     }
     // ------------------------------------------------ 2. window check
+    // identical loops (same window shape) share one simulation
+    let mut memo: crate::fx::FxHashMap<Vec<u8>, WindowResult> = Default::default();
     for li in 0..loops.len() {
-        let (v, ins, synth) = window_check(ckt, &loops[li].nets, &loop_of, li);
+        let (v, ins, synth) = window_check(ckt, &loops[li].nets, &loop_of, li, &mut memo);
         let l = &mut loops[li];
         l.verdict = v;
         l.window_inputs = ins;
@@ -347,6 +350,7 @@ fn window_check(
     nets: &[u32],
     loop_of: &[Option<usize>],
     me: usize,
+    memo: &mut crate::fx::FxHashMap<Vec<u8>, WindowResult>,
 ) -> (Verdict, Vec<u32>, Vec<(u32, u32, Pol)>) {
     let und = (Verdict::Undetermined, vec![], vec![]);
     if nets.len() > MAX_LOOP_STATE || nets.iter().any(|&n| ckt.ccc_of[n as usize].is_none()) {
@@ -382,12 +386,93 @@ fn window_check(
     if inputs.len() > MAX_WINDOW_INPUTS {
         return und;
     }
+    // ---- index-space window: slots = window inputs, then produced state nets
     let produced: HashSet<u32> = w.iter().flat_map(|&c| ckt.cccs[c].nets.iter().copied()).collect();
-    let state: HashSet<u32> =
-        w.iter().flat_map(|&c| ckt.cccs[c].inputs.iter().copied()).filter(|i| produced.contains(i)).collect();
-    let (k, m) = (inputs.len(), nets.len());
+    let mut slot: HashMap<u32, usize> = HashMap::new();
+    for &i in &inputs {
+        let n = slot.len();
+        slot.insert(i, n);
+    }
+    let mut state_nets: Vec<u32> = vec![];
+    for &c in &w {
+        for &i in &ckt.cccs[c].inputs {
+            if produced.contains(&i) && !slot.contains_key(&i) {
+                slot.insert(i, slot.len());
+                state_nets.push(i);
+            }
+        }
+    }
+    for &n in nets {
+        if !slot.contains_key(&n) {
+            slot.insert(n, slot.len());
+            state_nets.push(n);
+        }
+    }
+    // per window CCC: input slots (None = supply) and (output index, state slot)
+    let mut wc: Vec<(usize, Vec<Option<usize>>, Vec<(usize, usize)>)> = vec![];
+    let mut key: Vec<u8> = vec![];
+    let push32 = |k: &mut Vec<u8>, x: u32| k.extend_from_slice(&x.to_le_bytes());
+    push32(&mut key, inputs.len() as u32);
+    for &c in &w {
+        let cc = &ckt.cccs[c];
+        let ins: Vec<Option<usize>> =
+            cc.inputs.iter().map(|i| if ckt.flat.is_supply[*i as usize] { None } else { slot.get(i).copied() }).collect();
+        let outs: Vec<(usize, usize)> = cc
+            .outputs
+            .iter()
+            .enumerate()
+            .filter_map(|(oi, o)| state_nets.contains(o).then(|| (oi, slot[o])))
+            .collect();
+        let sig = ckt.signature(c);
+        push32(&mut key, sig.len() as u32);
+        key.extend_from_slice(&sig);
+        for x in &ins {
+            push32(&mut key, x.map_or(u32::MAX, |v| v as u32));
+        }
+        for &(oi, sl) in &outs {
+            push32(&mut key, oi as u32);
+            push32(&mut key, sl as u32);
+        }
+        wc.push((c, ins, outs));
+    }
+    for n in nets {
+        push32(&mut key, slot[n] as u32);
+    }
+    let loop_slots: Vec<usize> = nets.iter().map(|n| slot[n]).collect();
+    let to_nets = |r: &WindowResult| -> (Verdict, Vec<u32>, Vec<(u32, u32, Pol)>) {
+        let synth = r.synth.iter().map(|&(b, j, p)| (inputs[b], nets[j], p)).collect();
+        (r.verdict, inputs.clone(), synth)
+    };
+    if let Some(r) = memo.get(&key) {
+        return to_nets(r);
+    }
+    let r = simulate_window(ckt, &wc, inputs.len(), slot.len(), &loop_slots);
+    let out = to_nets(&r);
+    memo.insert(key, r);
+    out
+}
+
+/// Window result in index space (input index, loop-net index), shareable
+/// between all loops with the same window shape.
+#[derive(Clone)]
+pub struct WindowResult {
+    verdict: Verdict,
+    synth: Vec<(usize, usize, Pol)>,
+}
+
+fn simulate_window(
+    ckt: &Circuit,
+    wc: &[(usize, Vec<Option<usize>>, Vec<(usize, usize)>)],
+    k: usize,
+    nslots: usize,
+    loop_slots: &[usize],
+) -> WindowResult {
+    use crate::circuit::Val;
+    let m = loop_slots.len();
+    let nstate = nslots - k;
     let (mut osc, mut mem, mut xf) = (false, false, false);
     let mut finals: Vec<Option<Vec<bool>>> = vec![None; 1 << k];
+    let mut val: Vec<Option<bool>> = vec![None; nslots];
     for v in 0..(1usize << k) {
         let mut outs: Vec<Vec<bool>> = vec![];
         for s in 0..(1usize << m) {
@@ -395,41 +480,62 @@ fn window_check(
             // changed state net (fan-in CCCs first). A cross-coupled pair then
             // settles instead of ping-ponging, while a real ring never settles.
             // X (unresolved fight) becomes "unknown" and may still resolve later.
-            let mut val: HashMap<u32, Option<bool>> = HashMap::new();
-            for (b, &i) in inputs.iter().enumerate() {
-                val.insert(i, Some(v >> b & 1 == 1));
+            for (b, x) in val.iter_mut().enumerate() {
+                *x = Some(if b < k { v >> b & 1 == 1 } else { false });
             }
-            for &x in &state {
-                val.insert(x, Some(false));
-            }
-            for (b, &n) in nets.iter().enumerate() {
-                val.insert(n, Some(s >> b & 1 == 1));
+            for (b, &sl) in loop_slots.iter().enumerate() {
+                val[sl] = Some(s >> b & 1 == 1);
             }
             let mut converged = false;
-            for _ in 0..64 * (state.len() + 1) {
-                let mut commit: Option<(u32, Option<bool>)> = None;
-                'scan: for &c in &w {
-                    let r = ckt.eval(c, &|n| val.get(&n).copied().flatten());
-                    for (li, &net) in ckt.cccs[c].nets.iter().enumerate() {
-                        if !state.contains(&net) {
-                            continue;
-                        }
-                        let nv = match r[li] {
-                            crate::circuit::Val::One => Some(true),
-                            crate::circuit::Val::Zero => Some(false),
-                            crate::circuit::Val::Z => continue, // charge holds
-                            crate::circuit::Val::X => None,
+            for _ in 0..64 * (nstate + 1) {
+                let mut commit: Option<(usize, Option<bool>)> = None;
+                'scan: for (c, ins, outs) in wc {
+                    let cc = &ckt.cccs[*c];
+                    // fast path: table lookup when every input is known
+                    let mut row = 0usize;
+                    let mut known = true;
+                    for (b, x) in ins.iter().enumerate() {
+                        let bit = match x {
+                            None => ckt.rail[cc.inputs[b] as usize],
+                            Some(sl) => val[*sl],
                         };
-                        if val[&net] != nv {
-                            commit = Some((net, nv));
+                        match bit {
+                            Some(true) => row |= 1 << b,
+                            Some(false) => {}
+                            None => known = false,
+                        }
+                    }
+                    let no = cc.outputs.len();
+                    let slow;
+                    let get = |oi: usize| -> Val {
+                        match (&ckt.tables[*c], known) {
+                            (Some(t), true) => t.vals[row * no + oi],
+                            _ => Val::X,
+                        }
+                    };
+                    let vals: Vec<Val> = if known {
+                        outs.iter().map(|&(oi, _)| get(oi)).collect()
+                    } else {
+                        slow = ckt.eval(*c, &|n| {
+                            cc.inputs.iter().position(|&x| x == n).and_then(|b| ins[b].and_then(|sl| val[sl]))
+                        });
+                        outs.iter().map(|&(oi, _)| slow[cc.local[&cc.outputs[oi]]]).collect()
+                    };
+                    for (&(_, sl), nv) in outs.iter().zip(vals) {
+                        let nv = match nv {
+                            Val::One => Some(true),
+                            Val::Zero => Some(false),
+                            Val::Z => continue, // charge holds
+                            Val::X => None,
+                        };
+                        if val[sl] != nv {
+                            commit = Some((sl, nv));
                             break 'scan;
                         }
                     }
                 }
                 match commit {
-                    Some((n, nv)) => {
-                        val.insert(n, nv);
-                    }
+                    Some((sl, nv)) => val[sl] = nv,
                     None => {
                         converged = true;
                         break;
@@ -438,10 +544,10 @@ fn window_check(
             }
             if !converged {
                 osc = true;
-            } else if nets.iter().any(|n| val[n].is_none()) {
+            } else if loop_slots.iter().any(|&sl| val[sl].is_none()) {
                 xf = true;
             } else {
-                let f: Vec<bool> = nets.iter().map(|n| val[n].unwrap()).collect();
+                let f: Vec<bool> = loop_slots.iter().map(|&sl| val[sl].unwrap()).collect();
                 if !outs.contains(&f) {
                     outs.push(f);
                 }
@@ -464,8 +570,8 @@ fn window_check(
     };
     let mut synth = vec![];
     if verdict == Verdict::Comb {
-        for (b, &i) in inputs.iter().enumerate() {
-            for (j, &o) in nets.iter().enumerate() {
+        for b in 0..k {
+            for j in 0..m {
                 let (mut p, mut n) = (false, false);
                 for v in 0..(1usize << k) {
                     if v >> b & 1 == 1 {
@@ -485,11 +591,11 @@ fn window_check(
                     (false, true) => Pol::Neg,
                     _ => continue,
                 };
-                synth.push((i, o, pol));
+                synth.push((b, j, pol));
             }
         }
     }
-    (verdict, inputs, synth)
+    WindowResult { verdict, synth }
 }
 
 /// Give every net of a loop the root, with phases from a BFS over unate edges.
@@ -536,6 +642,9 @@ fn propagate(ckt: &Circuit, rep: &mut Report) {
         let ci = rep.clocks[&i];
         let mut outs: Vec<(u32, Pol)> = vec![];
         for &e in &ckt.out_adj[i as usize] {
+            if ckt.influence_only[e] {
+                continue;
+            }
             let ed = &ckt.edges[e];
             // inside a false (combinational) loop use the window function instead
             if comb_loop[ed.to as usize] && rep.loop_of[ed.to as usize] == rep.loop_of[i as usize] {

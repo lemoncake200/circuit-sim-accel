@@ -10,7 +10,12 @@
 //! std_cell.INV   = SG_INV.*|C_INV.*   # standard gates per type (subckt names)
 //! std_cell.NAND2 = SG_ND2.*
 //! std_cell       = SG_.*              # untyped standard cell
+//! blackbox       = ARRAY_.*|ANA_.*    # subckts not flattened (cell arrays, analog macros)
 //! ```
+//!
+//! A black-boxed instance is not flattened. Its ports are tied to one hub net
+//! by influence-only edges: PLL / clock reachability passes through it, but it
+//! never forms loops and never propagates clock-likeness.
 //!
 //! Note: these are regexes, so a glob like `SG_INV*` is written `SG_INV.*`.
 //! Standard-cell matches are recorded per instance with their type; the plan is
@@ -29,6 +34,7 @@ pub struct Config {
     pub pmos: Vec<Regex>,
     /// (gate type, pattern); type is "" when untyped.
     pub std_cell: Vec<(String, Regex)>,
+    pub blackbox: Vec<Regex>,
 }
 
 fn whole(p: &str) -> Result<Regex, String> {
@@ -37,7 +43,7 @@ fn whole(p: &str) -> Result<Regex, String> {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { supply: vec![whole("[Vv].*").unwrap()], nmos: vec![], pmos: vec![], std_cell: vec![] }
+        Config { supply: vec![whole("[Vv].*").unwrap()], nmos: vec![], pmos: vec![], std_cell: vec![], blackbox: vec![] }
     }
 }
 
@@ -56,6 +62,7 @@ impl Config {
                 "nmos" => c.nmos.push(re),
                 "pmos" => c.pmos.push(re),
                 "std_cell" => c.std_cell.push((String::new(), re)),
+                "blackbox" => c.blackbox.push(re),
                 k if k.starts_with("std_cell.") => c.std_cell.push((k["std_cell.".len()..].to_string(), re)),
                 other => return Err(format!("line {}: unknown key {other}", no + 1)),
             }
@@ -79,6 +86,10 @@ impl Config {
             (false, true) => Some(true),
             _ => None,
         }
+    }
+
+    pub fn is_blackbox(&self, subckt: &str) -> bool {
+        self.blackbox.iter().any(|r| r.is_match(subckt))
     }
 
     /// Gate type of a standard cell subckt ("" = untyped), None = not standard.
