@@ -77,12 +77,36 @@ Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집�
   CCC를 합치지 않습니다; driver가 먼 쪽 CCC의 source 역할을 합니다 (단방향 가정). 이것이 없으면
   여러 TG latch를 구동하는 driver 하나가 그 latch들을 한 CCC로 합쳐 버렸습니다.
 - CCC 모양 cache: 진리표는 고유한 CCC 모양마다 한 번만 계산합니다; `--cache FILE`로 실행 간에
-  보관하므로 바뀐 cell만 다시 평가합니다.
+  보관합니다. 단, 지금 건너뛰는 것은 진리표 계산뿐이고 parse/flatten/build/analyze는 매번 다시
+  돕니다 (진짜 incremental update는 아직 없음).
 - Loop window 검사는 window 모양으로 memo합니다 (같은 latch는 한 번만 시뮬레이션).
 - 출력: `--latches out.jsonl`은 clock되는 latch마다 레코드 하나를 줍니다: `ctrl` (net, root,
-  inverted), `data`, `storage`, `out`, `class`, `transparent_when`, `samples_clock`, `divider`.
+  inverted), `data`, `storage`, `out`, `class`, `transparent_when`, `samples_clock`, `divider`,
+  `review`.
+- `review`: 검토가 필요한 이유 코드 목록 (비어 있으면 확신). `phase_unknown` (ctrl phase 모름 /
+  root 여러 개, 예: clock-select mux 뒤), `dynamic_ctrl` (ctrl이 floating 가능: precharge 노드 /
+  tri-state clock driver), `sampled_loop` (loop가 커서 샘플링으로 판정), `undetermined_loop`,
+  `dynamic_storage` (feedback 없는 charge 저장), `samples_clock`. pulsefind와 같은 코드를 씁니다.
 
-한계: flat만 지원 (계층 요약 / cache 아직 없음), CCC 진리표는 전수 계산 (입력 <= 14개),
+## `--cone`: clock cone만 flatten
+
+clock tree와 거기 연결된 latch만 필요하므로, `--cone`은 clock이 닿는 instance만 펼칩니다
+(`src/cone.rs`). 처음엔 TOP만 펼치고 모든 instance를 닫아 둔 채(port만 연결) build + analyze를
+반복하면서, 닫힌 instance 중 다음에 해당하는 것을 엽니다.
+
+- port가 clock-like net 또는 clock되는 latch의 storage net에 연결됨
+- port가 clock 입력이 있는 CCC의 net이고, instance 안에서 그 port가 소자 channel에 닿음
+  (CCC가 경계를 넘어 이어짐), 또는 그 net을 읽고 clock CCC의 입력을 구동함 (경계를 넘는 loop)
+
+이미 알려진 clock / storage net 이름에 붙은 하위 instance는 flatten 중에 바로 열고, 소자 256개
+이하의 작은 subtree는 통째로 엽니다. 설정의 `open = REGEX`에 맞는 subckt는 항상 전부 펼칩니다
+(PLL/DLL처럼 storage 뒤에서 clock을 만드는 블록). clock이 닿지 않는 logic은 parse만 하고 펼치지
+않습니다. 시험 netlist 전부에서 full flatten과 같은 latch 목록이 나옵니다 (`tests/cone.rs`).
+
+예: REG16 2,000개(DFF 32k) + clock과 무관한 NAND 200만 개 (약 880만 MOS)에서 full flatten
+33.5 s, `--cone` 14.8 s (6회 반복, latch 64,000개, 결과 동일).
+
+한계: 계층 요약 / incremental update 아직 없음, CCC 진리표는 전수 계산 (입력 <= 14개),
 window 검사는 입력 <= 12개 / loop net <= 10개. MSRV 1.88; 의존성 하나 (`regex`, MSRV 1.65).
 
 ## 성능 (flat, release 빌드, 이 컨테이너)

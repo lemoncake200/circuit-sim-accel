@@ -36,6 +36,13 @@ pub struct LatchRecord {
     pub out: Vec<u32>,
     pub samples_clock: bool,
     pub divider: bool,
+    /// Why this record deserves a look (empty = confident). Codes, shared with pulsefind:
+    /// `phase_unknown` (a ctrl net has unknown phase or several roots, e.g. behind a
+    /// clock-select mux), `dynamic_ctrl` (a ctrl net can float: precharged node /
+    /// tri-state clock driver), `sampled_loop` (loop too wide to enumerate: verdict
+    /// from samples), `dynamic_storage` (no feedback loop: charge storage),
+    /// `undetermined_loop` (loop verdict not proven), `samples_clock`.
+    pub review: Vec<String>,
 }
 
 /// All storage cores that have at least one clock-like control input.
@@ -150,6 +157,7 @@ pub fn latches(ckt: &Circuit, rep: &Report, include_unclocked: bool) -> Vec<Latc
                 out: outs.into_iter().collect(),
                 samples_clock: core.samples_clock,
                 divider: l.divider,
+                review: vec![],
             });
         }
     }
@@ -179,9 +187,36 @@ pub fn latches(ckt: &Circuit, rep: &Report, include_unclocked: bool) -> Vec<Latc
             out: outs.into_iter().collect(),
             samples_clock: d.data.iter().any(|i| rep.clocks.contains_key(i) && !rep.dynamic.contains(i)),
             divider: false,
+            review: vec![],
         });
     }
+    for r in out.iter_mut() {
+        r.review = review(rep, r);
+    }
     out
+}
+
+fn review(rep: &Report, r: &LatchRecord) -> Vec<String> {
+    let mut v = vec![];
+    if r.ctrl.iter().any(|c| c.root.is_none() || c.inverted.is_none()) {
+        v.push("phase_unknown");
+    }
+    if r.ctrl.iter().any(|c| rep.dynamic.contains(&c.net)) {
+        v.push("dynamic_ctrl");
+    }
+    if let Some(l) = rep.loops.get(r.loop_id) {
+        if l.sampled {
+            v.push("sampled_loop");
+        } else if l.verdict == crate::analysis::Verdict::Undetermined {
+            v.push("undetermined_loop");
+        }
+    } else {
+        v.push("dynamic_storage");
+    }
+    if r.samples_clock {
+        v.push("samples_clock");
+    }
+    v.into_iter().map(String::from).collect()
 }
 
 fn js(s: &str) -> String {
@@ -214,7 +249,7 @@ pub fn to_jsonl(ckt: &Circuit, rep: &Report, recs: &[LatchRecord]) -> String {
             .collect::<Vec<_>>()
             .join(",");
         s.push_str(&format!(
-            "{{\"class\":{},\"root\":{},\"transparent_when\":{},\"ctrl\":[{}],\"data\":{},\"storage\":{},\"out\":{},\"samples_clock\":{},\"divider\":{}}}\n",
+            "{{\"class\":{},\"root\":{},\"transparent_when\":{},\"ctrl\":[{}],\"data\":{},\"storage\":{},\"out\":{},\"samples_clock\":{},\"divider\":{},\"review\":[{}]}}\n",
             js(&r.class),
             root(r.root),
             opt(r.transparent_when),
@@ -223,7 +258,8 @@ pub fn to_jsonl(ckt: &Circuit, rep: &Report, recs: &[LatchRecord]) -> String {
             list(&r.storage),
             list(&r.out),
             r.samples_clock,
-            r.divider
+            r.divider,
+            r.review.iter().map(|x| js(x)).collect::<Vec<_>>().join(",")
         ));
     }
     s
