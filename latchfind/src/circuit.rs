@@ -484,6 +484,14 @@ impl Circuit {
         // source too. Otherwise a TOP clock or data input feeding a TG joins the
         // latch's CCC as a floating net, gets no out-edges, and the latch sees no
         // data (or a fake loop runs back through the port).
+        // a black-box / closed-instance port reads its net too (the far side of a
+        // pad resistor may lead straight into a cell that a cone run keeps closed)
+        let mut read = gate_used.clone();
+        for inst in flat.blackboxes.iter().map(|b| b.1).chain(flat.closed.iter().copied()) {
+            for &(_, p) in &flat.instances[inst].ports {
+                read[p as usize] = true;
+            }
+        }
         let top_src: Vec<u32> = flat
             .top_ports
             .iter()
@@ -501,7 +509,7 @@ impl Circuit {
                         devs[d].kind != DevKind::Cap
                             && y != x
                             && !sup[y as usize]
-                            && gate_used[y as usize]
+                            && read[y as usize]
                     })
             })
             .collect();

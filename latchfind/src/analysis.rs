@@ -137,7 +137,7 @@ pub struct DynLatch {
 
 pub const MULTI: usize = usize::MAX;
 
-fn tarjan(adj: &[Vec<u32>]) -> Vec<Vec<u32>> {
+pub(crate) fn tarjan(adj: &[Vec<u32>]) -> Vec<Vec<u32>> {
     let n = adj.len();
     let (mut index, mut low, mut on) = (vec![u32::MAX; n], vec![0u32; n], vec![false; n]);
     let (mut st, mut out, mut idx) = (vec![], vec![], 0u32);

@@ -1,0 +1,22 @@
+* --cone regression (red-team): clock behind a pad series resistor into a closed
+* cell; a ring oscillator and a self-reset one-shot whose loops run through
+* small closed cells (visible only once the loop is flattened).
+.SUBCKT TOP CK D1 Q1 D2 Q2 D3 Q3 VDD VSS
+R1 CK cki 200
+XB cki ib VDD VSS INV
+XF D1 Q1 ib VDD VSS DFF
+XS0 o2 o0 VDD VSS INV
+XS1 o0 o1 VDD VSS INV
+XS2 o1 o2 VDD VSS INV
+XVB o0 vck VDD VSS INV
+XVC vck vckb VDD VSS INV
+XL2 D2 Q2 vck vckb VDD VSS TGLAT
+MPR dn rstb VDD VDD pch W=2u L=0.1u
+MNE dn CK VSS VSS nch W=2u L=0.1u
+XO dn P VDD VSS INV
+XD0 P r1 VDD VSS INV
+XD1 r1 r2 VDD VSS INV
+XD2 r2 rstb VDD VSS INV
+XPB P PB VDD VSS INV
+XL3 D3 Q3 P PB VDD VSS TGLAT
+.ENDS
