@@ -1,0 +1,112 @@
+//! Synthetic netlists that exercise the topology-only recognition.
+//! Every MOS uses the same model name ("m0"); net names are only used here,
+//! in the test, to look up results.
+use latchfind::analysis::{analyze, CoreClass, Report, Verdict};
+use latchfind::{cdl, circuit::Circuit};
+
+fn run(case: &str, clocks: &[&str]) -> (Circuit, Report) {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
+    let texts = vec![
+        std::fs::read_to_string(format!("{dir}cells.cdl")).unwrap(),
+        std::fs::read_to_string(format!("{dir}{case}.cdl")).unwrap(),
+    ];
+    let flat = cdl::load(&texts, Some("TOP")).unwrap();
+    let ckt = Circuit::build(flat);
+    let clocks: Vec<String> = clocks.iter().map(|s| s.to_string()).collect();
+    let rep = analyze(&ckt, &clocks).unwrap();
+    assert_eq!(ckt.typing.conflicts, 0);
+    assert_eq!(ckt.typing.typed, ckt.typing.mos, "all MOS typed without model names");
+    (ckt, rep)
+}
+
+fn latch(ckt: &Circuit, rep: &Report, net: &str) -> (String, bool) {
+    let (_, core) = rep.core_of(ckt, net).expect("net not in a loop");
+    match &core.expect("no core").class {
+        CoreClass::TransparentLatch { root, transparent_when } => (rep.roots[*root].clone(), *transparent_when),
+        other => panic!("{net}: expected latch, got {other:?}"),
+    }
+}
+
+#[test]
+fn tg_latch() {
+    let (c, r) = run("t_tglat", &["CK"]);
+    assert_eq!(latch(&c, &r, "XL/n1"), ("CK".into(), true));
+}
+
+#[test]
+fn c2mos_and_jam_latch() {
+    let (c, r) = run("t_c2lat", &["CK"]);
+    assert_eq!(latch(&c, &r, "XL/n1"), ("CK".into(), true));
+    assert_eq!(latch(&c, &r, "XJ/n1"), ("CK".into(), false)); // clocks swapped
+}
+
+#[test]
+fn flip_flop_divider_and_derived_clock() {
+    let (c, r) = run("t_divider", &["CK"]);
+    assert_eq!(latch(&c, &r, "XF/XM/n1"), ("CK".into(), false)); // master
+    assert_eq!(latch(&c, &r, "XF/XS/n1"), ("CK".into(), true)); // slave
+    let (l, _) = r.core_of(&c, "XF/XS/n1").unwrap();
+    assert!(l.divider);
+    let (root, _) = latch(&c, &r, "XL/n1");
+    assert!(root.starts_with("DIV"), "latch on divided clock: {root}");
+}
+
+#[test]
+fn sr_latch_unclocked() {
+    let (c, r) = run("t_sr", &[]);
+    let (_, core) = r.core_of(&c, "Q").unwrap();
+    assert_eq!(core.unwrap().class, CoreClass::UnclockedBistable);
+}
+
+#[test]
+fn pll_generated_clock() {
+    let (c, r) = run("t_pll", &["CK"]);
+    let (osc, _) = r.core_of(&c, "s1").unwrap();
+    assert!(osc.oscillator && osc.osc_from_top);
+    let (free, _) = r.core_of(&c, "r1").unwrap();
+    assert!(free.oscillator && !free.osc_from_top);
+    assert!(latch(&c, &r, "XL/n1").0.starts_with("OSC"));
+    assert_eq!(latch(&c, &r, "XP/n1"), ("CK".into(), true));
+}
+
+#[test]
+fn pll_with_feedback_loop() {
+    let (c, r) = run("t_pll_fb", &["CK"]);
+    let (osc, _) = r.core_of(&c, "s1").unwrap();
+    assert!(osc.oscillator && osc.osc_from_top && osc.nets.len() == 3);
+    assert!(latch(&c, &r, "XL/n1").0.starts_with("OSC"));
+    assert!(r.core_of(&c, "XF/XM/n1").unwrap().0.divider);
+    let (_, pd) = r.core_of(&c, "XP/n1").unwrap();
+    assert!(pd.unwrap().samples_clock, "phase-detector latch samples a clock");
+}
+
+#[test]
+fn domino_keeper_is_not_a_latch() {
+    let (c, r) = run("t_domino", &["CK"]);
+    let (_, core) = r.core_of(&c, "dn").unwrap();
+    assert_eq!(core.unwrap().class, CoreClass::Keeper { clocked: true });
+}
+
+#[test]
+fn sense_amp_is_clocked_storage() {
+    let (c, r) = run("t_sa", &["CK"]);
+    assert_eq!(latch(&c, &r, "sa").0, "CK");
+}
+
+#[test]
+fn level_shifter_is_transparent_for_clock() {
+    let (c, r) = run("t_ls", &["CK"]);
+    let (ls, _) = r.core_of(&c, "a").unwrap();
+    assert_eq!(ls.verdict, Verdict::Comb);
+    assert_eq!(latch(&c, &r, "XL/n1"), ("CK".into(), true));
+}
+
+#[test]
+fn analog_v_net_is_not_a_supply() {
+    let (c, r) = run("t_pll_vctrl", &["CK"]);
+    let v = c.flat.net("VCTRL").unwrap();
+    assert!(!c.flat.is_supply[v as usize] && c.demoted_supplies.contains(&v));
+    let (osc, _) = r.core_of(&c, "s1").unwrap();
+    assert!(osc.oscillator && osc.osc_from_top, "PLL still reached through VCTRL");
+    assert!(latch(&c, &r, "XL/n1").0.starts_with("OSC"));
+}

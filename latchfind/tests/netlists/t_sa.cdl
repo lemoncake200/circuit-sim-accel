@@ -1,0 +1,19 @@
+* latch-type sense amp: cross-coupled pair with clocked tail (SAE) and
+* isolation pass gates (ISO = !SAE) from bl/blb driven by strong drivers.
+.SUBCKT TOP CK DA DB VDD VSS
+XS1 CK ckb VDD VSS INV
+XS2 ckb sae VDD VSS INV
+MD1 bl DA VDD VDD m0 W=8u L=0.1u
+MD2 bl DA VSS VSS m0 W=4u L=0.1u
+MD3 blb DB VDD VDD m0 W=8u L=0.1u
+MD4 blb DB VSS VSS m0 W=4u L=0.1u
+MI1 bl ckb sa VSS m0 W=4u L=0.1u
+MI2 blb ckb sb VSS m0 W=4u L=0.1u
+MP1 sa sb VDD VDD m0 W=1u L=0.1u
+MP2 sb sa VDD VDD m0 W=1u L=0.1u
+MN1 sa sb t VSS m0 W=0.5u L=0.1u
+MN2 sb sa t VSS m0 W=0.5u L=0.1u
+MT t sae VSS VSS m0 W=1u L=0.1u
+XO1 sa oa VDD VSS INV
+XO2 sb ob VDD VSS INV
+.ENDS
