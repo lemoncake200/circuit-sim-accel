@@ -20,6 +20,147 @@ MLS(CDL을 Verilog 모델로 변환한 것) 기반 분할로 DRAM full-chip 아�
 사내 적용: 사내 LLM용 작업 가이드는 [docs/inhouse-llm-guide.md](docs/inhouse-llm-guide.md), 문제 보고는
 [docs/issue-guide.md](docs/issue-guide.md) (GitHub 이슈 양식도 같은 형식)를 보세요.
 
+## 사용법
+
+전체 흐름: **latchfind**로 clock tree와 latch를 찾고 → (필요하면) **pulsefind**로 pulse로 제어되는 latch까지
+찾고 → **skillview + SKILL**로 Virtuoso 회로도에서 확인하고 → **amsplan / GUI**로 target cell을 골라
+AMS setup을 만듭니다. 아래 예제는 저장소 안의 시험 netlist로 그대로 돌아갑니다
+(`latchfind/tests/netlists/cells.cdl` + `amsplan/tests/netlists/pipeline.cdl`).
+
+### 1. 설치와 빌드 (rustc 1.88, 오프라인 가능)
+
+- **바로 쓰기**: GitHub Actions 실행 페이지의 `mlsgui-el8-x86_64` artifact (RHEL 8 빌드)에
+  `mlsgui`, `amsplan`, `skillview`, SKILL 패키지 `skill/`, 예제 환경 `env/`가 들어 있습니다.
+  `latchfind`, `pulsefind`는 아래처럼 직접 빌드합니다.
+- **직접 빌드**: crate 디렉터리마다 빌드하고, 바이너리는 `<crate>/target/release/<crate>`에 생깁니다.
+
+```
+ci/crates.sh backend                                        # 저장소 루트에서: gui 빼고 전부 build + test
+(cd latchfind && cargo +1.88.0 build --locked --release)    # pulsefind, amsplan, skillview도 같음
+(cd gui && cargo +1.88.0 build --locked --release)          # GUI: dnf install webkit2gtk3-devel 필요
+```
+
+- rustup이 없고 rustc 1.88만 있으면 `+1.88.0`을 빼고 실행합니다. 항상 `--locked`를 씁니다.
+- crates.io는 `~/.cargo/config.toml`의 프록시로 받거나, 인터넷 되는 곳에서 crate마다 `cargo vendor`한
+  `vendor/`를 복사합니다 (자세히: [gui/README.md](gui/README.md)). `latchfind`는 의존성이 `regex` 하나입니다.
+
+아래 예제에서 `$N`은 netlist와 공통 옵션입니다. 같은 netlist, `--top`, `--config`를 모든 도구에 똑같이
+줍니다. CDL 파일은 여러 개를 줄 수 있습니다 (cell library + top).
+
+```
+cp latchfind/tests/netlists/cells.cdl amsplan/tests/netlists/pipeline.cdl .   # 시험용 예제
+echo 'supply = V.*' > rules.cfg
+N="cells.cdl pipeline.cdl --top TOP --config rules.cfg"
+```
+
+### 2. 이름 규칙 파일 (`--config` / `--rules`)
+
+이름을 해석하는 유일한 곳입니다. 전체 일치 regex이며, 같은 키를 반복하면 누적됩니다 (glob `SG_INV*`는 `SG_INV.*`).
+
+```
+supply   = V.*                     # supply net (생략하면 V.*)
+nmos     = nch_.*                  # MOS model 이름 -> N / P (없으면 구조로 추론)
+pmos     = pch_.*
+std_cell.INV = SG_INV.*|C_INV.*    # 종류별 standard gate (subckt 이름)
+blackbox = ARRAY_.*|ANA_.*         # flatten하지 않음: cell array, analog macro
+open     = PLL_.*|DLL_.*           # --cone에서 항상 펼침 (아래 참고)
+```
+
+- `blackbox`: 내용을 보지 않고 port끼리 도달 관계만 남깁니다. amsplan의 영역 탐색도 여기서 멈춥니다.
+- `open`: storage 뒤에서 clock을 만드는 PLL/DLL 같은 블록, 또는 소자 256개가 넘으면서 loop가 지나가는 cell.
+
+### 3. latchfind: clock tree와 latch 찾기
+
+```
+latchfind $N --clock CK                                   # loop / clock 리포트 (텍스트)
+latchfind $N --clock CK --latches latches.jsonl           # latch 레코드 (JSON Lines)
+latchfind $N --clock CK_t:CK_c --clock WCK --latches -    # 차동 clock 쌍, 여러 TOP clock, stdout
+latchfind $N --clock CK --latches latches.jsonl --cone --cache chip.cache --timing   # full chip 권장
+```
+
+| 옵션 | 뜻 |
+| --- | --- |
+| `--clock NET` | TOP clock net (반복 가능). `CK_t:CK_c`는 차동 쌍 (root 하나, `CK_c`는 반전) |
+| `--latches FILE` | clock되는 latch마다 한 줄: `ctrl`(net, root, inverted), `data`, `storage`, `out`, `class`, `transparent_when`, `review` |
+| `--all` | `--latches`에 clock 없는 bistable(SR latch)도 포함 |
+| `--report` | loop / clock 리포트 출력 (`--latches`가 없으면 기본). `(mode: ...)` 표시는 정적 입력(POL/mode pin)에 따라 one-shot과 latch가 바뀌는 loop |
+| `--cone` | clock이 닿는 instance만 펼침. **full chip은 이 모드를 권장** (시험 netlist 전부에서 full flatten과 같은 결과) |
+| `--cache FILE` | CCC 진리표 cache. 다음 실행에 같은 FILE을 주면 바뀐 cell만 다시 계산 (증분 갱신). `--cone`과 함께면 `FILE.cone`에 cell loop 요약도 저장 |
+| `--timing` | 단계별 시간과 `[cone]`, `[cache]` 줄을 stderr에 출력 (이슈에 첨부) |
+
+출력 예 (`--latches`, 한 줄):
+
+```
+{"class":"TransparentLatch","root":"CK","transparent_when":1,"ctrl":[{"net":"ckb","root":"CK","inverted":1},{"net":"ckbuf","root":"CK","inverted":0}],"data":["DIN0"],"storage":["XL0/n1","XL0/n2"],"out":["q0"],"samples_clock":false,"divider":false,"review":[]}
+```
+
+`review`가 비어 있지 않으면 사람이 확인할 latch입니다 (사유 코드는 [latchfind/README.md](latchfind/README.md)).
+
+### 4. pulsefind: pulse로 제어되는 latch까지
+
+```
+pulsefind $N --clock CK --clock WCK                  # 텍스트
+pulsefind $N --clock CK --clock WCK --jsonl > pulses.jsonl
+pulsefind $N --clock CK --all-findings               # latch에 닿지 않는 pulse, 기타 검출 결과도
+pulsefind $N --clock CK --data-depth 0               # clock net에서 만든 pulse만 (data net 출발 pulse 제외)
+```
+
+latch마다 `ctrl`(net, root, phase), `input`, `storage`, `out`, `review` 태그를 줍니다. pulsefind는 항상
+전체를 flatten합니다; clock이 닿지 않는 free oscillator(`FREEOSCk`)는 latchfind `--cone`으로는 보이지 않으니
+pulsefind 결과에서 확인합니다. 자세히: [pulsefind/README.md](pulsefind/README.md).
+
+### 5. skillview + SKILL: Virtuoso에서 하이라이트
+
+```
+skillview $N --latches latches.jsonl --pulses pulses.jsonl --clock CK -o review.tsv
+```
+
+```
+;; Virtuoso CIW, top 회로도를 열어 둔 상태에서
+csaSkillDir = "/path/to/skillview/skill"
+load(strcat(csaSkillDir "/csaInit.il"))
+csaLoad("review.tsv")
+csaList("latch")    csaFind("CK")    csaNext()    csaNextCell()    csaClear()
+csaForm()           ; 목록 + 버튼 form
+```
+
+storage / ctrl / data / out net과 clock tree가 역할별 색으로 표시됩니다. lib/view 이름, CDL과 회로도의
+이름 차이(`XI0` ↔ `I0`, `A<3>` ↔ `A[3]`), 하이라이트 layer는 `skillview/skill/csaConfig.il`에서만 바꿉니다.
+SKILL 쪽은 Virtuoso 없이 작성되어 사내 확인이 필요합니다 ([skillview/README.md](skillview/README.md)).
+
+### 6. amsplan: target cell → analog 영역 → AMS setup
+
+```
+A="--netlist cells.cdl --netlist pipeline.cdl --top TOP --clock CK --rules rules.cfg"
+amsplan analyze   $A                                         # instance, latch(L0, L1 ...), clock root
+amsplan suggest   $A --target XT                             # 앞/뒤의 가장 가까운 latch
+amsplan partition $A --target XT --before auto --after auto  # analog instance, 경계 net(d2a/a2d), supply
+amsplan generate  $A --target XT --before auto --after auto --env site_env --out run_xt
+```
+
+- `--before` / `--after`: latch id(`analyze`의 `L*`) 또는 `auto`(가장 가까운 것). 반복 가능. 더 먼 latch를
+  고르면 그 사이 단이 analog로 들어옵니다. `--latch-side analog`면 고른 latch도 SPICE로.
+- `generate` 출력: `plan.json`, `partition.json`, `setup.json`, `analog.cdl`과 환경 디렉터리의 템플릿
+  (예제: `partition.txt`, `analog_top.sp`, `vcsAD.init`, `run_ams.sh`).
+- 환경 디렉터리: `amsplan/env/example/`을 복사해 PrimeSim / VCS / FAS 설정을 채웁니다 (`VERIFY` 표시).
+  체크리스트: [amsplan/env/README.md](amsplan/env/README.md).
+
+### 7. GUI (mlsgui)
+
+```
+mlsgui --env /path/to/site_env      # 또는 MLSGUI_ENV=..., 또는 바이너리 옆 env/
+```
+
+1) CDL, TOP clock, rules 파일을 넣고 Analyze → 2) target instance를 고르면 앞/뒤 latch가 추천되어 체크됨
+→ 3) analog 영역과 경계 net이 바로 갱신 → 4) 출력 디렉터리를 넣고 Generate. remote X / VNC에서 창이
+비면 `WEBKIT_DISABLE_COMPOSITING_MODE=1 mlsgui`. 자세히: [gui/README.md](gui/README.md).
+
+### 8. 문제 보고 (이슈)
+
+사내 이름과 netlist를 지운 합성 재현 netlist, 실행한 명령, 설정 일부, 출력(`--timing` 포함)을
+[docs/issue-guide.md](docs/issue-guide.md)의 템플릿대로 써서 GitHub "New issue" → "문제 보고"에 붙여 넣습니다.
+사내 LLM이 이슈 텍스트를 만들 때도 같은 템플릿을 씁니다 ([docs/inhouse-llm-guide.md](docs/inhouse-llm-guide.md)).
+
 ## CI
 
 `.github/workflows/ci.yml`은 `main`에 대한 모든 push와 모든 pull request에서 실행됩니다.
