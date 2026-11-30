@@ -1,14 +1,14 @@
 //! Minimal CDL reader + flattener.
 //!
-//! Only *structure* is extracted. Subckt names, instance names and MOS model
-//! names are read solely to resolve the hierarchy; the analysis never looks at
-//! them. The only name-based rule anywhere in this crate is `is_supply_name`
-//! (nets matching `V*`), which is a given truth of the project.
+//! Only *structure* is extracted, plus the names that user-given rules in
+//! `config::Config` interpret (supply nets, MOS model -> N/P, standard cells).
+//! No other name is ever looked at by the analysis.
 //!
 //! Supported: `.SUBCKT/.ENDS`, `.GLOBAL`, `+` continuation, `*` comments,
 //! `M` (d g s b model params), `R`, `C`, `X` (with or without `/`).
 //! Ignored: `D`, other elements, `$...` tokens, other dot-directives.
 
+use crate::config::Config;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +27,8 @@ pub struct Device {
     pub pins: Vec<u32>,
     pub w: f64,
     pub l: f64,
+    /// MOS model name (only interpreted through `Config::model_is_p`).
+    pub model: String,
 }
 
 #[derive(Default, Debug)]
@@ -35,6 +37,8 @@ pub struct Flat {
     pub is_supply: Vec<bool>,
     pub devices: Vec<Device>,
     pub top_ports: Vec<u32>,
+    /// Instances of subckts matching `std_cell` patterns: (instance path, master, gate type).
+    pub std_cells: Vec<(String, String, String)>,
 }
 
 impl Flat {
@@ -46,15 +50,10 @@ impl Flat {
     }
 }
 
-/// The single allowed name rule: nets matching `V*` are supplies.
-/// Kept in one place so the company adapter can swap it (e.g. for a regex).
-pub fn is_supply_name(local: &str) -> bool {
-    local.starts_with('V') || local.starts_with('v')
-}
 
 #[derive(Debug, Clone)]
 enum Elem {
-    Dev { name: String, kind: DevKind, nodes: Vec<String>, w: f64, l: f64 },
+    Dev { name: String, kind: DevKind, nodes: Vec<String>, w: f64, l: f64, model: String },
     Inst { name: String, nodes: Vec<String>, master: String },
 }
 
@@ -172,6 +171,7 @@ impl Library {
                         nodes: toks[1..5].iter().map(|s| s.to_string()).collect(),
                         w,
                         l,
+                        model: toks.get(5).filter(|t| !t.contains('=')).map(|t| t.to_string()).unwrap_or_default(),
                     })
                 }
                 'r' | 'c' if toks.len() >= 3 => Some(Elem::Dev {
@@ -180,6 +180,7 @@ impl Library {
                     nodes: toks[1..3].iter().map(|s| s.to_string()).collect(),
                     w: 1.0,
                     l: 1.0,
+                    model: String::new(),
                 }),
                 'x' => {
                     let body: Vec<&str> = toks[1..].iter().copied().filter(|t| !t.contains('=')).collect();
@@ -209,7 +210,7 @@ impl Library {
 
     /// Flatten from `top` (a subckt name), or from top-level elements, or from
     /// the last subckt that nobody instantiates.
-    pub fn flatten(&self, top: Option<&str>) -> Result<Flat, String> {
+    pub fn flatten(&self, top: Option<&str>, cfg: &Config) -> Result<Flat, String> {
         let mut f = Flat::default();
         let mut names: HashMap<String, u32> = HashMap::new();
         let top_sub: Subckt;
@@ -239,7 +240,7 @@ impl Library {
                 top_sub = self.subckts.get(t).ok_or(format!("top {t} not found"))?.clone();
                 for p in &top_sub.ports {
                     let id = new_net(&mut f, &mut names, p);
-                    if is_supply_name(p) {
+                    if cfg.is_supply(p) {
                         f.is_supply[id as usize] = true;
                     }
                     map.insert(p.clone(), id);
@@ -248,7 +249,7 @@ impl Library {
             }
             None => top_sub = Subckt { ports: vec![], elems: self.top_elems.clone() },
         }
-        self.inst(&mut f, &mut names, &top_sub, "", &map, 0)?;
+        self.inst(&mut f, &mut names, &top_sub, "", &map, 0, cfg)?;
         Ok(f)
     }
 
@@ -260,6 +261,7 @@ impl Library {
         prefix: &str,
         map: &HashMap<String, u32>,
         depth: usize,
+        cfg: &Config,
     ) -> Result<(), String> {
         if depth > 200 {
             return Err("hierarchy too deep / recursive".into());
@@ -272,16 +274,23 @@ impl Library {
             } else {
                 new_net(f, names, &format!("{prefix}{n}"))
             };
-            if is_supply_name(n) {
+            if cfg.is_supply(n) {
                 f.is_supply[id as usize] = true;
             }
             id
         };
         for e in &sub.elems {
             match e {
-                Elem::Dev { name, kind, nodes, w, l } => {
+                Elem::Dev { name, kind, nodes, w, l, model } => {
                     let pins = nodes.iter().map(|n| get(f, names, n)).collect();
-                    f.devices.push(Device { name: format!("{prefix}{name}"), kind: *kind, pins, w: *w, l: *l });
+                    f.devices.push(Device {
+                        name: format!("{prefix}{name}"),
+                        kind: *kind,
+                        pins,
+                        w: *w,
+                        l: *l,
+                        model: model.clone(),
+                    });
                 }
                 Elem::Inst { name, nodes, master } => {
                     let m = self.subckts.get(master).ok_or(format!("unknown subckt {master}"))?;
@@ -291,12 +300,15 @@ impl Library {
                     let mut sub_map = HashMap::new();
                     for (p, n) in m.ports.iter().zip(nodes) {
                         let id = get(f, names, n);
-                        if is_supply_name(p) {
+                        if cfg.is_supply(p) {
                             f.is_supply[id as usize] = true;
                         }
                         sub_map.insert(p.clone(), id);
                     }
-                    self.inst(f, names, m, &format!("{prefix}{name}/"), &sub_map, depth + 1)?;
+                    if let Some(t) = cfg.std_cell_type(master) {
+                        f.std_cells.push((format!("{prefix}{name}"), master.clone(), t.to_string()));
+                    }
+                    self.inst(f, names, m, &format!("{prefix}{name}/"), &sub_map, depth + 1, cfg)?;
                 }
             }
         }
@@ -315,10 +327,10 @@ fn new_net(f: &mut Flat, names: &mut HashMap<String, u32>, full: &str) -> u32 {
     id
 }
 
-pub fn load(texts: &[String], top: Option<&str>) -> Result<Flat, String> {
+pub fn load(texts: &[String], top: Option<&str>, cfg: &Config) -> Result<Flat, String> {
     let mut lib = Library::default();
     for t in texts {
         lib.parse(t)?;
     }
-    lib.flatten(top)
+    lib.flatten(top, cfg)
 }

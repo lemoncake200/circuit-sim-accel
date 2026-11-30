@@ -6,3 +6,4 @@ rust-version = "1.88"
 description = "Topology-only latch / clock-tree recognition from transistor-level CDL (feasibility prototype)"
 
 [dependencies]
+regex = "1"

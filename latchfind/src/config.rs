@@ -1,0 +1,88 @@
+//! Name rules supplied by the user (the *only* place names are interpreted).
+//!
+//! Text format, one rule per line, `#` comments, repeated keys accumulate.
+//! Every pattern must match the WHOLE name (it is wrapped in `^(?:...)$`).
+//!
+//! ```text
+//! supply   = V.*            # net names that are supplies (default: V.*)
+//! nmos     = nch.*|nmos.*   # MOS model names that are NMOS
+//! pmos     = pch.*|pmos.*   # MOS model names that are PMOS
+//! std_cell.INV   = SG_INV.*|C_INV.*   # standard gates per type (subckt names)
+//! std_cell.NAND2 = SG_ND2.*
+//! std_cell       = SG_.*              # untyped standard cell
+//! ```
+//!
+//! Note: these are regexes, so a glob like `SG_INV*` is written `SG_INV.*`.
+//! Standard-cell matches are recorded per instance with their type; the plan is
+//! to use them as precomputed summaries / function cross-checks.
+//!
+//! Model patterns decide P/N directly. Structural inference still runs on every
+//! device: it types devices whose model matches no pattern and it cross-checks
+//! the patterns (disagreements are counted in `TypingStats::model_mismatch`).
+
+use regex::Regex;
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub supply: Vec<Regex>,
+    pub nmos: Vec<Regex>,
+    pub pmos: Vec<Regex>,
+    /// (gate type, pattern); type is "" when untyped.
+    pub std_cell: Vec<(String, Regex)>,
+}
+
+fn whole(p: &str) -> Result<Regex, String> {
+    Regex::new(&format!("^(?:{})$", p.trim())).map_err(|e| format!("bad regex {p:?}: {e}"))
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config { supply: vec![whole("[Vv].*").unwrap()], nmos: vec![], pmos: vec![], std_cell: vec![] }
+    }
+}
+
+impl Config {
+    pub fn parse(text: &str) -> Result<Config, String> {
+        let mut c = Config { supply: vec![], ..Default::default() };
+        for (no, raw) in text.lines().enumerate() {
+            let line = raw.split(" #").next().unwrap_or("").trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (k, v) = line.split_once('=').ok_or(format!("line {}: expected key = regex", no + 1))?;
+            let re = whole(v)?;
+            match k.trim() {
+                "supply" => c.supply.push(re),
+                "nmos" => c.nmos.push(re),
+                "pmos" => c.pmos.push(re),
+                "std_cell" => c.std_cell.push((String::new(), re)),
+                k if k.starts_with("std_cell.") => c.std_cell.push((k["std_cell.".len()..].to_string(), re)),
+                other => return Err(format!("line {}: unknown key {other}", no + 1)),
+            }
+        }
+        if c.supply.is_empty() {
+            c.supply = Config::default().supply;
+        }
+        Ok(c)
+    }
+
+    pub fn is_supply(&self, net: &str) -> bool {
+        self.supply.iter().any(|r| r.is_match(net))
+    }
+
+    /// Some(true) = PMOS, Some(false) = NMOS, None = unknown model.
+    pub fn model_is_p(&self, model: &str) -> Option<bool> {
+        let n = self.nmos.iter().any(|r| r.is_match(model));
+        let p = self.pmos.iter().any(|r| r.is_match(model));
+        match (n, p) {
+            (true, false) => Some(false),
+            (false, true) => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Gate type of a standard cell subckt ("" = untyped), None = not standard.
+    pub fn std_cell_type(&self, subckt: &str) -> Option<&str> {
+        self.std_cell.iter().find(|(_, r)| r.is_match(subckt)).map(|(t, _)| t.as_str())
+    }
+}

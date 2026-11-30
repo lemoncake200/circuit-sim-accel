@@ -2,16 +2,20 @@
 //! Every MOS uses the same model name ("m0"); net names are only used here,
 //! in the test, to look up results.
 use latchfind::analysis::{analyze, CoreClass, Report, Verdict};
-use latchfind::{cdl, circuit::Circuit};
+use latchfind::{cdl, circuit::Circuit, config::Config};
 
 fn run(case: &str, clocks: &[&str]) -> (Circuit, Report) {
+    run_cfg(case, clocks, &Config::default())
+}
+
+fn run_cfg(case: &str, clocks: &[&str], cfg: &Config) -> (Circuit, Report) {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
     let texts = vec![
         std::fs::read_to_string(format!("{dir}cells.cdl")).unwrap(),
         std::fs::read_to_string(format!("{dir}{case}.cdl")).unwrap(),
     ];
-    let flat = cdl::load(&texts, Some("TOP")).unwrap();
-    let ckt = Circuit::build(flat);
+    let flat = cdl::load(&texts, Some("TOP"), cfg).unwrap();
+    let ckt = Circuit::build(flat, cfg);
     let clocks: Vec<String> = clocks.iter().map(|s| s.to_string()).collect();
     let rep = analyze(&ckt, &clocks).unwrap();
     assert_eq!(ckt.typing.conflicts, 0);
@@ -109,4 +113,28 @@ fn analog_v_net_is_not_a_supply() {
     let (osc, _) = r.core_of(&c, "s1").unwrap();
     assert!(osc.oscillator && osc.osc_from_top, "PLL still reached through VCTRL");
     assert!(latch(&c, &r, "XL/n1").0.starts_with("OSC"));
+}
+
+#[test]
+fn model_patterns_fix_orientation() {
+    // without rules: structure still finds the latch, but W/L sizing is misleading,
+    // so the absolute phase comes out flipped
+    let (c, r) = run("t_models", &["CK"]);
+    assert_eq!(latch(&c, &r, "XL/n1"), ("CK".into(), false));
+    // with model-name rules: correct phase, no disagreement with structure's polarity classes
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
+    let cfg = Config::parse(&std::fs::read_to_string(format!("{dir}rules.cfg")).unwrap()).unwrap();
+    let (c, r) = run_cfg("t_models", &["CK"], &cfg);
+    assert_eq!(latch(&c, &r, "XL/n1"), ("CK".into(), true));
+    assert_eq!(c.typing.model_typed, c.typing.mos);
+    assert_eq!(c.typing.model_mismatch, 0);
+    assert_eq!(c.flat.std_cells.iter().filter(|s| s.2 == "INV").count(), 5);
+}
+
+#[test]
+fn wrong_model_pattern_is_flagged() {
+    // a pattern that calls every device NMOS contradicts the polarity classes
+    let cfg = Config::parse("nmos = nch_.*|pch_.*\n").unwrap();
+    let (c, _) = run_cfg("t_models", &["CK"], &cfg);
+    assert!(c.typing.model_mismatch > 0);
 }
