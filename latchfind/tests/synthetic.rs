@@ -138,3 +138,39 @@ fn wrong_model_pattern_is_flagged() {
     let (c, _) = run_cfg("t_models", &["CK"], &cfg);
     assert!(c.typing.model_mismatch > 0);
 }
+
+fn rec_names(c: &Circuit, v: &[u32]) -> Vec<String> {
+    v.iter().map(|n| c.flat.name(*n).to_string()).collect()
+}
+
+#[test]
+fn latch_records_name_data_ctrl_and_out_nets() {
+    use latchfind::latches::latches;
+    let (c, r) = run("t_tglat", &["CK"]);
+    let recs = latches(&c, &r, false);
+    assert_eq!(recs.len(), 1);
+    assert_eq!(rec_names(&c, &recs[0].data), ["dd"]); // channel entry (TG input)
+    let mut ctrl = rec_names(&c, &recs[0].ctrl.iter().map(|x| x.net).collect::<Vec<_>>());
+    ctrl.sort();
+    assert_eq!(ctrl, ["ckb", "ckbuf"]);
+    assert_eq!(rec_names(&c, &recs[0].out), ["Q"]);
+
+    let (c, r) = run("t_c2lat", &["CK"]);
+    let recs = latches(&c, &r, false);
+    let c2 = recs.iter().find(|x| rec_names(&c, &x.storage).contains(&"XL/n1".to_string())).unwrap();
+    assert_eq!(rec_names(&c, &c2.data), ["DIN"]); // gate entry (clocked inverter)
+
+    let (c, r) = run("t_sa", &["CK"]);
+    let recs = latches(&c, &r, false);
+    assert_eq!(rec_names(&c, &recs[0].data), ["bl", "blb"]); // not the tail node
+
+    let (c, r) = run("t_sr", &[]);
+    assert!(latches(&c, &r, false).is_empty());
+    assert_eq!(latches(&c, &r, true).len(), 1);
+
+    let (c, _) = run("t_divider", &["CK"]);
+    let ff = c.flat.instances.iter().find(|i| i.path == "XF").unwrap();
+    assert_eq!(ff.master, "DFF");
+    assert_eq!(ff.ports.len(), 5);
+    assert!(c.flat.instances.iter().any(|i| i.path == "XF/XM" && i.master == "TGLAT"));
+}

@@ -3,3 +3,4 @@ pub mod analysis;
 pub mod cdl;
 pub mod circuit;
 pub mod config;
+pub mod latches;
