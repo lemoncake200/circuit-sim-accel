@@ -53,7 +53,13 @@ Pipeline (see module docs in `src/circuit.rs`, `src/analysis.rs`):
 5. Coarse SCCs on logic edges (edges out of analog nodes are cut: RC node, cap, diode, opaque CCC),
    inversion parity, and an exact window check (all inputs x all initial states):
    Comb (false loop, level shifter) / Memory / Oscillates.
-6. Clock propagation from TOP clocks with root + phase; oscillators reachable from a TOP clock
+6. Clock propagation from TOP clocks with root + phase. Through each CCC, all known-phase
+   clocks of the same root switch together (CK with CKB) and the other inputs take every value
+   (an inverter-driven EN/ENB pair stays complementary). An output is clock-like when it is
+   driven to different values at root 0 and 1 for some input setting: a tri-state driver with
+   CK as data and a separate enable is a gated clock (phase known); a mux with CK as select is
+   clock-like with unknown phase. A node whose floating depends on the clock (precharge /
+   domino) is dynamic, not a clock; oscillators reachable from a TOP clock
    become generated roots (PLL); autonomous clocked state loops become divider roots.
 7. Storage SCCs are split into latch cores by clock-phase conditioning and classified:
    TransparentLatch (with transparent phase), ClockedRegenerative, Keeper, UnclockedBistable.
