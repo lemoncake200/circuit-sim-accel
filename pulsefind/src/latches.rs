@@ -28,6 +28,12 @@ pub struct LatchIo {
     /// Clocks of other roots that arrive as data (phase detector, synchronizer).
     pub data_is_clock: bool,
     pub storage: Vec<u32>,
+    /// Storage nets that drive logic outside the latch core (the latch outputs).
+    pub out: Vec<u32>,
+    /// latchfind loop the latch core belongs to (None for a dynamic latch).
+    pub loop_idx: Option<usize>,
+    /// Why this latch needs a human look (empty = clean). Filled by `crate::run`.
+    pub review: Vec<String>,
 }
 
 pub fn extract(ckt: &Circuit, rep: &Report) -> Vec<LatchIo> {
@@ -104,6 +110,19 @@ pub fn extract(ckt: &Circuit, rep: &Report) -> Vec<LatchIo> {
                 data: data.into_iter().collect(),
                 data_is_clock,
                 storage: core.nets.clone(),
+                out: core
+                    .nets
+                    .iter()
+                    .copied()
+                    .filter(|&n| {
+                        ckt.out_adj[n as usize].iter().any(|&e| {
+                            let to = ckt.edges[e].to;
+                            !set.contains(&to) && rep.loop_of[to as usize] != Some(li)
+                        })
+                    })
+                    .collect(),
+                loop_idx: Some(li),
+                review: vec![],
             });
         }
     }
@@ -122,6 +141,9 @@ pub fn extract(ckt: &Circuit, rep: &Report) -> Vec<LatchIo> {
             data: d.data.clone(),
             data_is_clock: d.data.iter().any(|i| rep.clocks.contains_key(i) && !rep.dynamic.contains(i)),
             storage: vec![d.net],
+            out: vec![d.net],
+            loop_idx: None,
+            review: vec![],
         });
     }
     out
