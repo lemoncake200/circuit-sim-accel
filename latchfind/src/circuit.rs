@@ -69,6 +69,8 @@ pub struct Circuit {
     pub in_adj: Vec<Vec<usize>>,
     /// Nets with a gate tied to its own CCC output (diode-connected): analog hint.
     pub self_loops: HashSet<u32>,
+    /// `V*` nets reclassified as analog signals (gate-driving, never a bulk).
+    pub demoted_supplies: Vec<u32>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -125,7 +127,26 @@ fn strength(w: f64, l: f64) -> f64 {
 }
 
 impl Circuit {
-    pub fn build(flat: Flat) -> Circuit {
+    pub fn build(mut flat: Flat) -> Circuit {
+        // V* also matches analog nets (VREF, VCTRL, VBIAS). Structural refinement:
+        // a V* net that is the bulk of no MOS but drives some MOS gate is a
+        // signal, not a rail. Real rails are bulk/well ties; virtual (gated)
+        // rails are not gates, so they stay supplies.
+        let mut demoted = vec![];
+        {
+            let n = flat.net_names.len();
+            let (mut bulk, mut gate) = (vec![false; n], vec![false; n]);
+            for d in flat.devices.iter().filter(|d| d.kind == DevKind::Mos) {
+                bulk[d.pins[3] as usize] = true;
+                gate[d.pins[1] as usize] = true;
+            }
+            for i in 0..n {
+                if flat.is_supply[i] && !bulk[i] && gate[i] {
+                    flat.is_supply[i] = false;
+                    demoted.push(i as u32);
+                }
+            }
+        }
         let nn = flat.net_names.len();
         let sup = &flat.is_supply;
         let devs = &flat.devices;
@@ -331,6 +352,7 @@ impl Circuit {
             out_adj: vec![vec![]; nn],
             in_adj: vec![vec![]; nn],
             self_loops: HashSet::new(),
+            demoted_supplies: demoted,
         };
         ckt.build_tables_and_edges();
         ckt
