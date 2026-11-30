@@ -81,12 +81,17 @@ pub struct Loop {
     /// Window too large to enumerate; sampled without finding a memory or
     /// oscillation witness (likely a level shifter / false loop).
     pub sampled: bool,
+    /// Holds state only for some values of a static input (one no clock reaches:
+    /// a polarity / mode pin); for another value it never settles. An XOR in a
+    /// self-reset loop: one-shot with POL=1, a dynamic latch with POL=0. Treated
+    /// as an oscillator (a possible clock root), not as storage.
+    pub config_osc: bool,
 }
 
 impl Loop {
     pub fn storage(&self) -> bool {
         self.verdict == Verdict::Memory
-            || (self.verdict == Verdict::Undetermined && self.parity != Parity::Odd && !self.sampled)
+            || (self.verdict == Verdict::Undetermined && self.parity != Parity::Odd && !self.sampled && !self.config_osc)
             || self.counter
     }
 }
@@ -247,14 +252,26 @@ pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -
             counter: false,
             cores: vec![],
             sampled: false,
+            config_osc: false,
         });
     }
     // ------------------------------------------------ 2. window check
     // identical loops (same window shape) share one simulation
     let mut memo: crate::fx::FxHashMap<Vec<u8>, WindowResult> = Default::default();
+    let reach0 = clock_reach(ckt, top_clocks);
     for li in 0..loops.len() {
-        let (mut v, ins, synth, sampled, also_osc) = window_check(ckt, &loops[li].nets, &loop_of, li, &analog, &mut memo);
+        let (mut v, ins, synth, sampled, also_osc, by_vec) = window_check(ckt, &loops[li].nets, &loop_of, li, &analog, &mut memo);
         let l = &mut loops[li];
+        // memory under one setting of a static (unclocked) input, no settling under
+        // another, on a loop that is not plainly even: a mode-dependent ring /
+        // one-shot (XOR polarity select inside a self-reset loop)
+        if v == Verdict::Memory && l.parity != Parity::Even && !by_vec.is_empty() {
+            let stat: Vec<usize> = (0..ins.len()).filter(|&b| !reach0[ins[b] as usize]).collect();
+            if config_odd(&by_vec, &stat) {
+                v = Verdict::Undetermined;
+                l.config_osc = true;
+            }
+        }
         // Memory and oscillation both seen: an even loop is storage whose odd mode
         // is an illegal control combination (offset-cancel + isolation switches,
         // equalize during sensing); an odd loop is a ring (a starved stage just
@@ -266,8 +283,9 @@ pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -
         l.sampled = sampled;
         l.window_inputs = ins;
         l.synth = synth;
-        l.oscillator =
-            v == Verdict::Oscillates || (v == Verdict::Undetermined && l.parity == Parity::Odd);
+        l.oscillator = v == Verdict::Oscillates
+            || (v == Verdict::Undetermined && l.parity == Parity::Odd)
+            || l.config_osc;
     }
     for d in derived.iter().filter(|d| d.clear_osc) {
         if let Some(li) = loop_of[d.net as usize] {
@@ -761,6 +779,46 @@ fn window_inputs(ckt: &Circuit, w: &[usize]) -> Vec<u32> {
 }
 
 /// Exact switch-level check of "does this loop hold state?" on a small window.
+/// Nets reached from the TOP clocks over all edges (before any loop analysis).
+fn clock_reach(ckt: &Circuit, top_clocks: &[String]) -> Vec<bool> {
+    let mut reach = vec![false; ckt.flat.net_names.len()];
+    let mut q: Vec<u32> = top_clocks.iter().flat_map(|s| s.split(':')).filter_map(|n| ckt.flat.net(n)).collect();
+    for &n in &q {
+        reach[n as usize] = true;
+    }
+    while let Some(n) = q.pop() {
+        for &e in &ckt.out_adj[n as usize] {
+            let t = ckt.edges[e].to;
+            if !reach[t as usize] {
+                reach[t as usize] = true;
+                q.push(t);
+            }
+        }
+    }
+    reach
+}
+
+/// Some assignment of the static window inputs `stat` (input indices) under which
+/// no vector holds state and some vector never settles. Vectors are grouped by
+/// their static bits in one pass, so any number of static inputs works.
+fn config_odd(by_vec: &[u8], stat: &[usize]) -> bool {
+    if stat.is_empty() {
+        return false;
+    }
+    let mask: usize = stat.iter().fold(0, |m, &b| m | 1 << b);
+    // per static assignment: bit 0 = some vector holds state, bit 1 = some never settles
+    let mut seen: crate::fx::FxHashMap<usize, u8> = Default::default();
+    for (v, &c) in by_vec.iter().enumerate() {
+        let e = seen.entry(v & mask).or_default();
+        match c {
+            1 => *e |= 1,
+            2 => *e |= 2,
+            _ => {}
+        }
+    }
+    seen.values().any(|&f| f == 2)
+}
+
 fn window_check(
     ckt: &Circuit,
     nets: &[u32],
@@ -768,8 +826,8 @@ fn window_check(
     me: usize,
     analog: &[bool],
     memo: &mut crate::fx::FxHashMap<Vec<u8>, WindowResult>,
-) -> (Verdict, Vec<u32>, Vec<(u32, u32, Pol)>, bool, bool) {
-    let und = (Verdict::Undetermined, vec![], vec![], false, false);
+) -> (Verdict, Vec<u32>, Vec<(u32, u32, Pol)>, bool, bool, Vec<u8>) {
+    let und = (Verdict::Undetermined, vec![], vec![], false, false, vec![]);
     if nets.len() > MAX_LOOP_STATE || nets.iter().any(|&n| ckt.ccc_of[n as usize].is_none()) {
         return und;
     }
@@ -856,9 +914,9 @@ fn window_check(
         push32(&mut key, slot[n] as u32);
     }
     let loop_slots: Vec<usize> = nets.iter().map(|n| slot[n]).collect();
-    let to_nets = |r: &WindowResult| -> (Verdict, Vec<u32>, Vec<(u32, u32, Pol)>, bool, bool) {
+    let to_nets = |r: &WindowResult| -> (Verdict, Vec<u32>, Vec<(u32, u32, Pol)>, bool, bool, Vec<u8>) {
         let synth = r.synth.iter().map(|&(b, j, p)| (inputs[b], nets[j], p)).collect();
-        (r.verdict, inputs.clone(), synth, r.sampled, r.also_osc)
+        (r.verdict, inputs.clone(), synth, r.sampled, r.also_osc, r.by_vec.clone())
     };
     if let Some(r) = memo.get(&key) {
         return to_nets(r);
@@ -878,6 +936,9 @@ pub struct WindowResult {
     also_osc: bool,
     synth: Vec<(usize, usize, Pol)>,
     sampled: bool,
+    /// Per input vector (exhaustive windows only): 0 = settles to one state,
+    /// 1 = holds two or more states, 2 = never settles or ends unresolved.
+    by_vec: Vec<u8>,
 }
 
 fn simulate_window(
@@ -926,8 +987,10 @@ fn simulate_window(
     };
     let mut finals: Vec<Option<Vec<bool>>> = vec![None; if sampled { 0 } else { 1 << k }];
     let mut val: Vec<Option<bool>> = vec![None; nslots];
+    let mut by_vec: Vec<u8> = vec![0; if sampled { 0 } else { 1 << k }];
     for &v in &vectors {
         let mut outs: Vec<Vec<bool>> = vec![];
+        let mut unsettled = false;
         for &s in &states {
             // Asynchronous single-event semantics: each step commits exactly one
             // changed state net (fan-in CCCs first). A cross-coupled pair then
@@ -1007,14 +1070,19 @@ fn simulate_window(
             }
             if !converged {
                 osc = true;
+                unsettled = true;
             } else if loop_slots.iter().any(|&sl| val[sl].is_none()) {
                 xf = true;
+                unsettled = true;
             } else {
                 let f: Vec<bool> = loop_slots.iter().map(|&sl| val[sl].unwrap()).collect();
                 if !outs.contains(&f) {
                     outs.push(f);
                 }
             }
+        }
+        if !sampled {
+            by_vec[v] = if outs.len() > 1 { 1 } else if unsettled { 2 } else { 0 };
         }
         if outs.len() > 1 {
             mem = true;
@@ -1061,7 +1129,7 @@ fn simulate_window(
             }
         }
     }
-    WindowResult { sampled: sampled && verdict == Verdict::Undetermined, also_osc: osc && mem, verdict, synth }
+    WindowResult { sampled: sampled && verdict == Verdict::Undetermined, also_osc: osc && mem, verdict, synth, by_vec }
 }
 
 /// Give every net of a loop the root, with phases from a BFS over unate edges.
@@ -1505,12 +1573,13 @@ impl Report {
         for (i, l) in self.loops.iter().enumerate() {
             let _ = writeln!(
                 s,
-                "loop#{i} {:?} {:?}{}{}{}{} nets={:?}",
+                "loop#{i} {:?} {:?}{}{}{}{}{} nets={:?}",
                 l.parity,
                 l.verdict,
                 if l.sampled { "(sampled: no memory found)" } else { "" },
                 if l.oscillator { " OSC" } else { "" },
                 if l.osc_from_top { "(from TOP clock)" } else { "" },
+                if l.config_osc { "(mode: holds state only for some static input values)" } else { "" },
                 if l.divider { " DIVIDER" } else { "" },
                 l.nets.iter().map(nm).collect::<Vec<_>>()
             );

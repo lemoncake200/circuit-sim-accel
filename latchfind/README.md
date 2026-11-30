@@ -85,6 +85,11 @@ Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집�
 - Parse는 netlist를 약 1 MB 단위로 나눠 모든 core에서 token화하고 순서대로 합칩니다 (결과는
   순차 parse와 같음, `cdl::tests`).
 - Loop window 검사는 window 모양으로 memo합니다 (같은 latch는 한 번만 시뮬레이션).
+- 모드에 따라 바뀌는 loop: clock이 닿지 않는 정적 입력(극성 / 모드 pin)의 어떤 값에서는 상태를
+  유지하지만 다른 값에서는 안정되지 않는 loop(짝수로 확실하지 않은 것)는 storage가 아니라
+  oscillator(가능한 clock root)로 봅니다. 예: self-reset one-shot의 delay chain에 XOR(r, POL)이
+  있으면 POL=1에서 one-shot, POL=0에서 dynamic latch. report에
+  `(mode: holds state only for some static input values)`로 표시됩니다.
 - 출력: `--latches out.jsonl`은 clock되는 latch마다 레코드 하나를 줍니다: `ctrl` (net, root,
   inverted), `data`, `storage`, `out`, `class`, `transparent_when`, `samples_clock`, `divider`,
   `review`.
