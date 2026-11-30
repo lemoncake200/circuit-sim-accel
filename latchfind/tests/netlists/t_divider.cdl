@@ -1,0 +1,9 @@
+* divide-by-2: DFF with qb -> d; downstream latch clocked by the divided clock
+.SUBCKT TOP CK DIN Q2 VDD VSS
+XF qb q CK VDD VSS DFF
+XI q qb VDD VSS INV
+XB1 q c2b VDD VSS INV
+XB2 c2b c2 VDD VSS INV
+XD DIN dd VDD VSS INV
+XL dd Q2 c2 c2b VDD VSS TGLAT
+.ENDS

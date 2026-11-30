@@ -1,0 +1,778 @@
+//! Loop / latch / clock analysis on top of `Circuit`.
+//!
+//! Pipeline:
+//!  1. coarse SCCs of the net graph (Tarjan), inversion parity (signed balance)
+//!  2. window check per SCC: switch-level relaxation over the SCC plus a small
+//!     fan-in window, all input vectors x all initial loop states
+//!       -> Comb (false loop / level shifter), Memory, Oscillates, Undetermined
+//!  3. oscillators reachable from a TOP clock become generated clock roots (PLL)
+//!  4. clock propagation (fixpoint, root + phase), blocked at storage nets
+//!  5. coarse storage SCCs are split into latch cores by conditioning on clock
+//!     phase (edges insensitive in that phase are dropped, SCC again)
+//!  6. core classification (transparent latch / regenerative / keeper / ...)
+//!  7. autonomous clocked SCCs (no external data input) = dividers -> new roots,
+//!     repeat from 4.
+
+use crate::circuit::{Circuit, Pol};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+
+pub const MAX_WINDOW_INPUTS: usize = 12;
+pub const MAX_LOOP_STATE: usize = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Parity {
+    Even,
+    Odd,
+    Mixed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Comb,
+    Memory,
+    Oscillates,
+    Undetermined,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CoreClass {
+    /// Data passes in one clock phase, loop holds in the other.
+    TransparentLatch { root: usize, transparent_when: bool },
+    /// Clock opens/closes the loop but data is not phase-gated (sense-amp-like).
+    ClockedRegenerative,
+    ClockedOther,
+    /// Loop where one edge only ever drives one value (half latch / keeper).
+    Keeper { clocked: bool },
+    UnclockedBistable,
+    Unknown,
+}
+
+#[derive(Debug, Clone)]
+pub struct Core {
+    pub nets: Vec<u32>,
+    pub class: CoreClass,
+    pub clock_inputs: Vec<u32>,
+    /// A data input of this core is itself a clock of another root (phase detector, sync).
+    pub samples_clock: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Loop {
+    pub nets: Vec<u32>,
+    pub parity: Parity,
+    pub verdict: Verdict,
+    pub window_inputs: Vec<u32>,
+    /// window-level functional edges for Comb loops (input -> loop net)
+    pub synth: Vec<(u32, u32, Pol)>,
+    pub oscillator: bool,
+    pub osc_from_top: bool,
+    pub divider: bool,
+    pub cores: Vec<Core>,
+}
+
+impl Loop {
+    pub fn storage(&self) -> bool {
+        self.verdict == Verdict::Memory || (self.verdict == Verdict::Undetermined && self.parity != Parity::Odd)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Clk {
+    pub root: usize, // usize::MAX = several roots
+    pub phase: Option<bool>,
+}
+
+pub struct Report {
+    pub loops: Vec<Loop>,
+    pub loop_of: Vec<Option<usize>>,
+    pub roots: Vec<String>,
+    pub clocks: HashMap<u32, Clk>,
+    pub reach_top: Vec<bool>,
+}
+
+pub const MULTI: usize = usize::MAX;
+
+fn tarjan(adj: &[Vec<u32>]) -> Vec<Vec<u32>> {
+    let n = adj.len();
+    let (mut index, mut low, mut on) = (vec![u32::MAX; n], vec![0u32; n], vec![false; n]);
+    let (mut st, mut out, mut idx) = (vec![], vec![], 0u32);
+    let mut call: Vec<(usize, usize)> = vec![];
+    for s in 0..n {
+        if index[s] != u32::MAX {
+            continue;
+        }
+        index[s] = idx;
+        low[s] = idx;
+        idx += 1;
+        st.push(s);
+        on[s] = true;
+        call.push((s, 0));
+        while let Some(&(v, i)) = call.last() {
+            if i < adj[v].len() {
+                call.last_mut().unwrap().1 += 1;
+                let w = adj[v][i] as usize;
+                if index[w] == u32::MAX {
+                    index[w] = idx;
+                    low[w] = idx;
+                    idx += 1;
+                    st.push(w);
+                    on[w] = true;
+                    call.push((w, 0));
+                } else if on[w] {
+                    low[v] = low[v].min(index[w]);
+                }
+            } else {
+                call.pop();
+                if let Some(&(p, _)) = call.last() {
+                    low[p] = low[p].min(low[v]);
+                }
+                if low[v] == index[v] {
+                    let mut comp = vec![];
+                    loop {
+                        let w = st.pop().unwrap();
+                        on[w] = false;
+                        comp.push(w as u32);
+                        if w == v {
+                            break;
+                        }
+                    }
+                    out.push(comp);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn combine(phase: Option<bool>, pol: Pol) -> Option<bool> {
+    match pol {
+        Pol::Pos => phase,
+        Pol::Neg => phase.map(|p| !p),
+        _ => None,
+    }
+}
+
+pub fn analyze(ckt: &Circuit, top_clocks: &[String]) -> Result<Report, String> {
+    let nn = ckt.flat.net_names.len();
+    // ------------------------------------------------ 1. coarse SCCs
+    // Loop structure is computed on *logic* edges only: edges leaving an analog
+    // node (RC / loop-filter node, opaque or diode-connected CCC) are cut. They
+    // still count for clock-influence reachability (PLL detection).
+    let analog = ckt.analog_nets();
+    let adj: Vec<Vec<u32>> = (0..nn)
+        .map(|n| {
+            if analog[n] {
+                return vec![];
+            }
+            let mut v: Vec<u32> = ckt.out_adj[n].iter().map(|&e| ckt.edges[e].to).collect();
+            v.sort();
+            v.dedup();
+            v
+        })
+        .collect();
+    let mut loops = vec![];
+    let mut loop_of = vec![None; nn];
+    for comp in tarjan(&adj) {
+        if comp.len() < 2 {
+            continue; // self loops are handled as diode/analog hints
+        }
+        let mut nets = comp;
+        nets.sort();
+        for &n in &nets {
+            loop_of[n as usize] = Some(loops.len());
+        }
+        loops.push(Loop {
+            parity: parity(ckt, &nets),
+            nets,
+            verdict: Verdict::Undetermined,
+            window_inputs: vec![],
+            synth: vec![],
+            oscillator: false,
+            osc_from_top: false,
+            divider: false,
+            cores: vec![],
+        });
+    }
+    // ------------------------------------------------ 2. window check
+    for li in 0..loops.len() {
+        let (v, ins, synth) = window_check(ckt, &loops[li].nets, &loop_of, li);
+        let l = &mut loops[li];
+        l.verdict = v;
+        l.window_inputs = ins;
+        l.synth = synth;
+        l.oscillator =
+            v == Verdict::Oscillates || (v == Verdict::Undetermined && l.parity == Parity::Odd);
+    }
+    // ------------------------------------------------ 3. reachability & generated clocks
+    let mut roots: Vec<String> = vec![];
+    let mut clocks: HashMap<u32, Clk> = HashMap::new();
+    let mut reach = vec![false; nn];
+    let mut q = VecDeque::new();
+    for name in top_clocks {
+        let n = ckt.flat.net(name).ok_or(format!("clock net {name} not found"))?;
+        roots.push(name.clone());
+        clocks.insert(n, Clk { root: roots.len() - 1, phase: Some(false) });
+        reach[n as usize] = true;
+        q.push_back(n);
+    }
+    while let Some(n) = q.pop_front() {
+        for &e in &ckt.out_adj[n as usize] {
+            let t = ckt.edges[e].to as usize;
+            if !reach[t] {
+                reach[t] = true;
+                q.push_back(t as u32);
+            }
+        }
+    }
+    for li in 0..loops.len() {
+        if loops[li].oscillator && loops[li].nets.iter().any(|&n| reach[n as usize]) {
+            loops[li].osc_from_top = true;
+            roots.push(format!("OSC{li}"));
+            seed_loop_root(ckt, &loops[li].nets, roots.len() - 1, &mut clocks);
+        }
+    }
+    let mut rep = Report { loops, loop_of, roots, clocks, reach_top: reach };
+    // ------------------------------------------------ 4-7. propagate / classify / dividers
+    for _iter in 0..8 {
+        propagate(ckt, &mut rep);
+        for li in 0..rep.loops.len() {
+            if rep.loops[li].storage() {
+                rep.loops[li].cores = split_cores(ckt, &rep, li);
+            }
+        }
+        let mut new_root = false;
+        for li in 0..rep.loops.len() {
+            let l = &rep.loops[li];
+            if l.divider || !l.storage() || l.cores.iter().all(|c| c.clock_inputs.is_empty()) {
+                continue;
+            }
+            // a divider/counter feeds its own state back: the coarse SCC is more
+            // than one latch core (feedback path outside the cores)
+            let in_core: usize = l.cores.iter().map(|c| c.nets.len()).sum();
+            if l.cores.len() < 2 && in_core >= l.nets.len() {
+                continue;
+            }
+            let set: HashSet<u32> = l.nets.iter().copied().collect();
+            let external = loop_cccs(ckt, &l.nets).iter().any(|&c| {
+                ckt.cccs[c].inputs.iter().any(|i| {
+                    !set.contains(i) && !rep.clocks.contains_key(i) && !ckt.flat.is_supply[*i as usize]
+                })
+            });
+            if !external {
+                rep.loops[li].divider = true;
+                rep.roots.push(format!("DIV{li}"));
+                let r = rep.roots.len() - 1;
+                let nets = rep.loops[li].nets.clone();
+                seed_loop_root(ckt, &nets, r, &mut rep.clocks);
+                new_root = true;
+            }
+        }
+        if !new_root {
+            break;
+        }
+    }
+    Ok(rep)
+}
+
+/// Signed balance check: Even if every cycle has an even number of inversions.
+fn parity(ckt: &Circuit, nets: &[u32]) -> Parity {
+    let set: HashSet<u32> = nets.iter().copied().collect();
+    let mut col: HashMap<u32, u8> = HashMap::new();
+    let mut mixed = false;
+    let mut nbr: HashMap<u32, Vec<(u32, u8)>> = HashMap::new();
+    for &n in nets {
+        for &e in &ckt.out_adj[n as usize] {
+            let ed = &ckt.edges[e];
+            if !set.contains(&ed.to) {
+                continue;
+            }
+            let s = match ed.pol {
+                Pol::Pos => 0,
+                Pol::Neg => 1,
+                _ => {
+                    mixed = true;
+                    continue;
+                }
+            };
+            nbr.entry(ed.from).or_default().push((ed.to, s));
+            nbr.entry(ed.to).or_default().push((ed.from, s));
+        }
+    }
+    for &s in nets {
+        if col.contains_key(&s) {
+            continue;
+        }
+        col.insert(s, 0);
+        let mut q = VecDeque::from([s]);
+        while let Some(x) = q.pop_front() {
+            let cx = col[&x];
+            for &(y, sg) in nbr.get(&x).map(|v| v.as_slice()).unwrap_or(&[]) {
+                match col.get(&y) {
+                    None => {
+                        col.insert(y, cx ^ sg);
+                        q.push_back(y);
+                    }
+                    Some(&cy) if cy != cx ^ sg => return Parity::Odd,
+                    _ => {}
+                }
+            }
+        }
+    }
+    if mixed { Parity::Mixed } else { Parity::Even }
+}
+
+fn loop_cccs(ckt: &Circuit, nets: &[u32]) -> Vec<usize> {
+    let mut v: Vec<usize> = nets.iter().filter_map(|&n| ckt.ccc_of[n as usize]).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+fn window_inputs(ckt: &Circuit, w: &[usize]) -> Vec<u32> {
+    let produced: HashSet<u32> = w.iter().flat_map(|&c| ckt.cccs[c].nets.iter().copied()).collect();
+    let mut s: BTreeSet<u32> = BTreeSet::new();
+    for &c in w {
+        for &i in &ckt.cccs[c].inputs {
+            if !produced.contains(&i) && !ckt.flat.is_supply[i as usize] {
+                s.insert(i);
+            }
+        }
+    }
+    s.into_iter().collect()
+}
+
+/// Exact switch-level check of "does this loop hold state?" on a small window.
+fn window_check(
+    ckt: &Circuit,
+    nets: &[u32],
+    loop_of: &[Option<usize>],
+    me: usize,
+) -> (Verdict, Vec<u32>, Vec<(u32, u32, Pol)>) {
+    let und = (Verdict::Undetermined, vec![], vec![]);
+    if nets.len() > MAX_LOOP_STATE || nets.iter().any(|&n| ckt.ccc_of[n as usize].is_none()) {
+        return und;
+    }
+    let mut w = loop_cccs(ckt, nets);
+    if w.iter().any(|&c| ckt.tables[c].is_none()) {
+        return und;
+    }
+    // expand fan-in up to 2 levels so correlated inputs (in / inb) are resolved
+    for _ in 0..2 {
+        let ins = window_inputs(ckt, &w);
+        let mut cand = w.clone();
+        for i in ins {
+            if let Some(c) = ckt.ccc_of[i as usize] {
+                let cc = &ckt.cccs[c];
+                if cand.contains(&c)
+                    || ckt.tables[c].is_none()
+                    || cc.inputs.len() > 8
+                    || cc.nets.iter().any(|&x| loop_of[x as usize].is_some_and(|l| l != me))
+                {
+                    continue;
+                }
+                cand.insert(0, c);
+            }
+        }
+        if cand.len() == w.len() || window_inputs(ckt, &cand).len() > MAX_WINDOW_INPUTS {
+            break;
+        }
+        w = cand;
+    }
+    let inputs = window_inputs(ckt, &w);
+    if inputs.len() > MAX_WINDOW_INPUTS {
+        return und;
+    }
+    let produced: HashSet<u32> = w.iter().flat_map(|&c| ckt.cccs[c].nets.iter().copied()).collect();
+    let state: HashSet<u32> =
+        w.iter().flat_map(|&c| ckt.cccs[c].inputs.iter().copied()).filter(|i| produced.contains(i)).collect();
+    let (k, m) = (inputs.len(), nets.len());
+    let (mut osc, mut mem, mut xf) = (false, false, false);
+    let mut finals: Vec<Option<Vec<bool>>> = vec![None; 1 << k];
+    for v in 0..(1usize << k) {
+        let mut outs: Vec<Vec<bool>> = vec![];
+        for s in 0..(1usize << m) {
+            // Asynchronous single-event semantics: each step commits exactly one
+            // changed state net (fan-in CCCs first). A cross-coupled pair then
+            // settles instead of ping-ponging, while a real ring never settles.
+            // X (unresolved fight) becomes "unknown" and may still resolve later.
+            let mut val: HashMap<u32, Option<bool>> = HashMap::new();
+            for (b, &i) in inputs.iter().enumerate() {
+                val.insert(i, Some(v >> b & 1 == 1));
+            }
+            for &x in &state {
+                val.insert(x, Some(false));
+            }
+            for (b, &n) in nets.iter().enumerate() {
+                val.insert(n, Some(s >> b & 1 == 1));
+            }
+            let mut converged = false;
+            for _ in 0..64 * (state.len() + 1) {
+                let mut commit: Option<(u32, Option<bool>)> = None;
+                'scan: for &c in &w {
+                    let r = ckt.eval(c, &|n| val.get(&n).copied().flatten());
+                    for (li, &net) in ckt.cccs[c].nets.iter().enumerate() {
+                        if !state.contains(&net) {
+                            continue;
+                        }
+                        let nv = match r[li] {
+                            crate::circuit::Val::One => Some(true),
+                            crate::circuit::Val::Zero => Some(false),
+                            crate::circuit::Val::Z => continue, // charge holds
+                            crate::circuit::Val::X => None,
+                        };
+                        if val[&net] != nv {
+                            commit = Some((net, nv));
+                            break 'scan;
+                        }
+                    }
+                }
+                match commit {
+                    Some((n, nv)) => {
+                        val.insert(n, nv);
+                    }
+                    None => {
+                        converged = true;
+                        break;
+                    }
+                }
+            }
+            if !converged {
+                osc = true;
+            } else if nets.iter().any(|n| val[n].is_none()) {
+                xf = true;
+            } else {
+                let f: Vec<bool> = nets.iter().map(|n| val[n].unwrap()).collect();
+                if !outs.contains(&f) {
+                    outs.push(f);
+                }
+            }
+        }
+        if outs.len() > 1 {
+            mem = true;
+        } else if outs.len() == 1 {
+            finals[v] = outs.pop();
+        }
+    }
+    let verdict = if osc {
+        Verdict::Oscillates
+    } else if mem {
+        Verdict::Memory
+    } else if xf {
+        Verdict::Undetermined
+    } else {
+        Verdict::Comb
+    };
+    let mut synth = vec![];
+    if verdict == Verdict::Comb {
+        for (b, &i) in inputs.iter().enumerate() {
+            for (j, &o) in nets.iter().enumerate() {
+                let (mut p, mut n) = (false, false);
+                for v in 0..(1usize << k) {
+                    if v >> b & 1 == 1 {
+                        continue;
+                    }
+                    if let (Some(a), Some(c)) = (&finals[v], &finals[v | 1 << b]) {
+                        match (a[j], c[j]) {
+                            (false, true) => p = true,
+                            (true, false) => n = true,
+                            _ => {}
+                        }
+                    }
+                }
+                let pol = match (p, n) {
+                    (true, true) => Pol::Bin,
+                    (true, false) => Pol::Pos,
+                    (false, true) => Pol::Neg,
+                    _ => continue,
+                };
+                synth.push((i, o, pol));
+            }
+        }
+    }
+    (verdict, inputs, synth)
+}
+
+/// Give every net of a loop the root, with phases from a BFS over unate edges.
+fn seed_loop_root(ckt: &Circuit, nets: &[u32], root: usize, clocks: &mut HashMap<u32, Clk>) {
+    let set: HashSet<u32> = nets.iter().copied().collect();
+    let mut ph: HashMap<u32, Option<bool>> = HashMap::new();
+    ph.insert(nets[0], Some(false));
+    let mut q = VecDeque::from([nets[0]]);
+    while let Some(x) = q.pop_front() {
+        for &e in &ckt.out_adj[x as usize] {
+            let ed = &ckt.edges[e];
+            if set.contains(&ed.to) && !ph.contains_key(&ed.to) {
+                ph.insert(ed.to, combine(ph[&x], ed.pol));
+                q.push_back(ed.to);
+            }
+        }
+    }
+    for &n in nets {
+        clocks.insert(n, Clk { root, phase: ph.get(&n).copied().flatten() });
+    }
+}
+
+fn propagate(ckt: &Circuit, rep: &mut Report) {
+    let nn = ckt.flat.net_names.len();
+    let mut blocked = vec![false; nn];
+    let mut comb_loop = vec![false; nn];
+    for (n, b) in blocked.iter_mut().enumerate() {
+        let lo = rep.loop_of[n].map(|l| &rep.loops[l]);
+        *b = ckt.flat.is_supply[n]
+            || lo.is_some_and(|l| l.storage() || l.oscillator)
+            || (lo.is_none() && ckt.can_be_z[n]); // dynamic node
+        comb_loop[n] = lo.is_some_and(|l| l.verdict == Verdict::Comb);
+    }
+    let mut synth: HashMap<u32, Vec<(u32, Pol)>> = HashMap::new();
+    for l in &rep.loops {
+        if l.verdict == Verdict::Comb {
+            for &(i, o, p) in &l.synth {
+                synth.entry(i).or_default().push((o, p));
+            }
+        }
+    }
+    let mut work: VecDeque<u32> = rep.clocks.keys().copied().collect();
+    while let Some(i) = work.pop_front() {
+        let ci = rep.clocks[&i];
+        let mut outs: Vec<(u32, Pol)> = vec![];
+        for &e in &ckt.out_adj[i as usize] {
+            let ed = &ckt.edges[e];
+            // inside a false (combinational) loop use the window function instead
+            if comb_loop[ed.to as usize] && rep.loop_of[ed.to as usize] == rep.loop_of[i as usize] {
+                continue;
+            }
+            if comb_loop[ed.to as usize] && rep.loops[rep.loop_of[ed.to as usize].unwrap()].window_inputs.contains(&i) {
+                continue;
+            }
+            outs.push((ed.to, ed.pol));
+        }
+        if let Some(s) = synth.get(&i) {
+            outs.extend(s.iter().copied());
+        }
+        for (o, pol) in outs {
+            if blocked[o as usize] {
+                continue;
+            }
+            let nc = Clk { root: ci.root, phase: if ci.root == MULTI { None } else { combine(ci.phase, pol) } };
+            let merged = match rep.clocks.get(&o) {
+                None => nc,
+                Some(old) if old.root != nc.root => Clk { root: MULTI, phase: None },
+                Some(old) if old.phase != nc.phase => Clk { root: old.root, phase: None },
+                Some(old) => *old,
+            };
+            if rep.clocks.get(&o) != Some(&merged) {
+                rep.clocks.insert(o, merged);
+                work.push_back(o);
+            }
+        }
+    }
+}
+
+/// Clock assignment for conditioning: pick the root with most known-phase
+/// clock inputs and return the per-net value for root value `r`.
+fn clock_condition(rep: &Report, clk_inputs: &[u32]) -> Option<(usize, Vec<(u32, bool)>)> {
+    let mut cnt: HashMap<usize, usize> = HashMap::new();
+    for i in clk_inputs {
+        let c = rep.clocks[i];
+        if c.root != MULTI && c.phase.is_some() {
+            *cnt.entry(c.root).or_default() += 1;
+        }
+    }
+    let (&root, _) = cnt.iter().max_by_key(|(r, c)| (**c, usize::MAX - **r))?;
+    let list = clk_inputs
+        .iter()
+        .filter_map(|i| {
+            let c = rep.clocks[i];
+            (c.root == root).then_some(()).and(c.phase).map(|p| (*i, p))
+        })
+        .collect();
+    Some((root, list))
+}
+
+fn assign(list: &[(u32, bool)], r: bool) -> Vec<(u32, bool)> {
+    list.iter().map(|&(n, p)| (n, r ^ p)).collect()
+}
+
+/// Split a coarse storage SCC into latch cores by clock-phase conditioning.
+fn split_cores(ckt: &Circuit, rep: &Report, li: usize) -> Vec<Core> {
+    let l = &rep.loops[li];
+    let cccs = loop_cccs(ckt, &l.nets);
+    let clk_in: Vec<u32> = {
+        let mut v: Vec<u32> =
+            cccs.iter().flat_map(|&c| ckt.cccs[c].inputs.iter().copied()).filter(|i| rep.clocks.contains_key(i) && rep.loop_of[*i as usize] != Some(li)).collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    let mut cores: Vec<Vec<u32>> = vec![];
+    let cond = clock_condition(rep, &clk_in);
+    let phases: Vec<Vec<(u32, bool)>> = match &cond {
+        Some((_, list)) => vec![assign(list, false), assign(list, true)],
+        None if !clk_in.is_empty() => vec![vec![(clk_in[0], false)], vec![(clk_in[0], true)]],
+        None => vec![vec![]],
+    };
+    let set: HashSet<u32> = l.nets.iter().copied().collect();
+    let idx: HashMap<u32, usize> = l.nets.iter().enumerate().map(|(i, &n)| (n, i)).collect();
+    for fixed in &phases {
+        let mut adj = vec![vec![]; l.nets.len()];
+        for &n in &l.nets {
+            for &e in &ckt.out_adj[n as usize] {
+                let ed = &ckt.edges[e];
+                if !set.contains(&ed.to) {
+                    continue;
+                }
+                let c = ckt.ccc_of[ed.to as usize].unwrap();
+                if fixed.is_empty() || ckt.sens(c, ed.to, ed.from, fixed) {
+                    adj[idx[&n]].push(idx[&ed.to] as u32);
+                }
+            }
+        }
+        for comp in tarjan(&adj) {
+            if comp.len() < 2 {
+                continue;
+            }
+            let mut nets: Vec<u32> = comp.iter().map(|&i| l.nets[i as usize]).collect();
+            nets.sort();
+            if !cores.contains(&nets) {
+                cores.push(nets);
+            }
+        }
+    }
+    if cores.is_empty() {
+        cores.push(l.nets.clone());
+    }
+    cores.into_iter().map(|nets| classify_core(ckt, rep, li, nets)).collect()
+}
+
+fn classify_core(ckt: &Circuit, rep: &Report, li: usize, nets: Vec<u32>) -> Core {
+    let set: HashSet<u32> = nets.iter().copied().collect();
+    let cccs = loop_cccs(ckt, &nets);
+    let mut clk_in: Vec<u32> =
+        cccs.iter().flat_map(|&c| ckt.cccs[c].inputs.iter().copied()).filter(|i| rep.clocks.contains_key(i) && rep.loop_of[*i as usize] != Some(li)).collect();
+    clk_in.sort();
+    clk_in.dedup();
+    let weak = nets.iter().any(|&n| {
+        ckt.in_adj[n as usize].iter().any(|&e| set.contains(&ckt.edges[e].from) && ckt.edges[e].weak)
+    });
+    if cccs.iter().any(|&c| ckt.tables[c].is_none()) {
+        return Core { nets, class: CoreClass::Unknown, clock_inputs: clk_in, samples_clock: false };
+    }
+    if weak {
+        let clocked = !clk_in.is_empty();
+        return Core { nets, class: CoreClass::Keeper { clocked }, clock_inputs: clk_in, samples_clock: false };
+    }
+    if clk_in.is_empty() {
+        return Core { nets, class: CoreClass::UnclockedBistable, clock_inputs: clk_in, samples_clock: false };
+    }
+    let (root, list) = match clock_condition(rep, &clk_in) {
+        Some((r, l)) => (r, l),
+        None => (rep.clocks[&clk_in[0]].root, vec![(clk_in[0], false)]),
+    };
+    let mut samples_clock = false;
+    let mut data_s = [false; 2];
+    let mut loop_s = [false; 2];
+    for r in 0..2 {
+        let fixed = assign(&list, r == 1);
+        for &c in &cccs {
+            let cc = &ckt.cccs[c];
+            for &o in cc.outputs.iter().filter(|o| set.contains(o)) {
+                for &i in &cc.inputs {
+                    // clocks of the conditioning root are control; a clock of another
+                    // root arriving here is *data* (e.g. phase detector sampling a clock)
+                    let ctl = rep.clocks.get(&i).is_some_and(|c| c.root == root)
+                        && rep.loop_of[i as usize] != Some(li);
+                    if ckt.flat.is_supply[i as usize] || ctl {
+                        continue;
+                    }
+                    if !set.contains(&i) && rep.loop_of[i as usize] != Some(li) && rep.clocks.contains_key(&i) && ckt.sens(c, o, i, &fixed) {
+                        samples_clock = true;
+                    }
+                    if ckt.sens(c, o, i, &fixed) {
+                        if set.contains(&i) {
+                            loop_s[r] = true
+                        } else {
+                            data_s[r] = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let class = if data_s[0] != data_s[1] {
+        let t = if data_s[1] { 1 } else { 0 };
+        if loop_s[1 - t] {
+            CoreClass::TransparentLatch { root, transparent_when: t == 1 }
+        } else {
+            CoreClass::ClockedOther
+        }
+    } else if loop_s[0] != loop_s[1] {
+        CoreClass::ClockedRegenerative
+    } else {
+        CoreClass::ClockedOther
+    };
+    Core { nets, class, clock_inputs: clk_in, samples_clock }
+}
+
+// ------------------------------------------------------------------ report
+impl Report {
+    pub fn render(&self, ckt: &Circuit) -> String {
+        use std::fmt::Write;
+        let nm = |n: &u32| ckt.flat.name(*n).to_string();
+        let mut s = String::new();
+        let t = &ckt.typing;
+        let _ = writeln!(
+            s,
+            "devices: {} MOS, typed {} ({} polarity classes, {} conflicts)",
+            t.mos, t.typed, t.components, t.conflicts
+        );
+        let _ = writeln!(s, "CCCs: {} ({} opaque)", ckt.cccs.len(), ckt.tables.iter().filter(|t| t.is_none()).count());
+        let _ = writeln!(s, "diode-connected nets (analog hint): {}", ckt.self_loops.len());
+        let _ = writeln!(s, "clock roots: {:?}", self.roots);
+        let mut cl: Vec<_> = self.clocks.iter().collect();
+        cl.sort_by_key(|(n, _)| nm(n));
+        for (n, c) in cl {
+            let root = if c.root == MULTI { "multi".to_string() } else { self.roots[c.root].clone() };
+            let ph = match c.phase {
+                Some(false) => "+",
+                Some(true) => "-",
+                None => "?",
+            };
+            let _ = writeln!(s, "  clock {:<24} root={root} phase={ph}", nm(n));
+        }
+        for (i, l) in self.loops.iter().enumerate() {
+            let _ = writeln!(
+                s,
+                "loop#{i} {:?} {:?}{}{}{} nets={:?}",
+                l.parity,
+                l.verdict,
+                if l.oscillator { " OSC" } else { "" },
+                if l.osc_from_top { "(from TOP clock)" } else { "" },
+                if l.divider { " DIVIDER" } else { "" },
+                l.nets.iter().map(nm).collect::<Vec<_>>()
+            );
+            for c in &l.cores {
+                let cls = match &c.class {
+                    CoreClass::TransparentLatch { root, transparent_when } => {
+                        format!("TransparentLatch(transparent when {}={})", self.roots[*root], *transparent_when as u8)
+                    }
+                    other => format!("{other:?}"),
+                };
+                let _ = writeln!(
+                    s,
+                    "    core {cls}{} nets={:?} clocks={:?}",
+                    if c.samples_clock { " SAMPLES-CLOCK" } else { "" },
+                    c.nets.iter().map(nm).collect::<Vec<_>>(),
+                    c.clock_inputs.iter().map(nm).collect::<Vec<_>>()
+                );
+            }
+        }
+        s
+    }
+
+    /// Find the core (or loop) containing the named net.
+    pub fn core_of<'a>(&'a self, ckt: &Circuit, net: &str) -> Option<(&'a Loop, Option<&'a Core>)> {
+        let n = ckt.flat.net(net)?;
+        let l = &self.loops[self.loop_of[n as usize]?];
+        Some((l, l.cores.iter().find(|c| c.nets.contains(&n))))
+    }
+}

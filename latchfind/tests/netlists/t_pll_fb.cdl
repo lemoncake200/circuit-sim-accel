@@ -1,0 +1,20 @@
+* PLL with feedback: VCO -> /2 divider -> sampled by CK (PFD stand-in) -> CP -> ctl -> VCO.
+* The whole loop is one big SCC; the tool must still find the ring (OSC) and the latches.
+.SUBCKT TOP CK DIN2 Q3 VDD VSS
+XB1 CK ckb VDD VSS INV
+XB2 ckb ckbuf VDD VSS INV
+XP fbd up ckbuf ckb VDD VSS TGLAT
+XCP up cp VDD VSS INV
+R1 cp ctl 10k
+C1 ctl VSS 1p
+XV1 s3 s1 ctl VDD VSS CSINV
+XV2 s1 s2 ctl VDD VSS CSINV
+XV3 s2 s3 ctl VDD VSS CSINV
+XO1 s3 ocb VDD VSS INV
+XO2 ocb oc VDD VSS INV
+XF fbb fb oc VDD VSS DFF
+XI fb fbb VDD VSS INV
+XI2 fb fbd VDD VSS INV
+XD2 DIN2 dd2 VDD VSS INV
+XL dd2 Q3 oc ocb VDD VSS TGLAT
+.ENDS

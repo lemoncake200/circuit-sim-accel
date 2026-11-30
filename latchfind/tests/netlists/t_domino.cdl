@@ -1,0 +1,9 @@
+* domino AND2 with keeper: precharge on CK=0, evaluate on CK=1
+.SUBCKT TOP CK A B OUT VDD VSS
+MPc dn CK VDD VDD m0 W=2u L=0.1u
+MNa dn A x1 VSS m0 W=1u L=0.1u
+MNb x1 B x2 VSS m0 W=1u L=0.1u
+MNf x2 CK VSS VSS m0 W=1u L=0.1u
+XO dn OUT VDD VSS INV
+MPk dn OUT VDD VDD m0 W=0.3u L=0.1u
+.ENDS
