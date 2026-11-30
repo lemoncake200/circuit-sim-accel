@@ -7,6 +7,7 @@
 //!  5. per-CCC truth tables and a signed net->net dependency graph.
 
 use crate::cdl::{DevKind, Flat};
+use crate::config::Config;
 use std::collections::{HashMap, HashSet};
 
 pub const MAX_CCC_INPUTS: usize = 14;
@@ -81,6 +82,10 @@ pub struct TypingStats {
     pub conflicts: usize,
     pub votes_for: f64,
     pub votes_against: f64,
+    /// Devices whose type came from a model-name pattern.
+    pub model_typed: usize,
+    /// Model-pattern type disagrees with the structural inference (check the patterns or netlist).
+    pub model_mismatch: usize,
 }
 
 // ---------------------------------------------------------------- union-find with parity
@@ -127,7 +132,7 @@ fn strength(w: f64, l: f64) -> f64 {
 }
 
 impl Circuit {
-    pub fn build(mut flat: Flat) -> Circuit {
+    pub fn build(mut flat: Flat, cfg: &Config) -> Circuit {
         // V* also matches analog nets (VREF, VCTRL, VBIAS). Structural refinement:
         // a V* net that is the bulk of no MOS but drives some MOS gate is a
         // signal, not a rail. Real rails are bulk/well ties; virtual (gated)
@@ -243,6 +248,21 @@ impl Circuit {
                 }
             }
         }
+        // Model-name patterns (user config) override the W/L vote for orientation:
+        // one known device fixes its whole polarity class.
+        let known: Vec<Option<bool>> = devs.iter().map(|d| cfg.model_is_p(&d.model)).collect();
+        let mut mvote: HashMap<usize, f64> = HashMap::new();
+        for &d in &mos {
+            if let Some(p) = known[d] {
+                let (r, par) = uf.find(d);
+                *mvote.entry(r).or_default() += if (par == 0) == p { 1.0 } else { -1.0 };
+            }
+        }
+        for (r, v) in mvote {
+            if v != 0.0 {
+                vote.insert(r, v);
+            }
+        }
         let mut is_p = vec![None; devs.len()];
         let mut roots = HashSet::new();
         for &d in &mos {
@@ -250,9 +270,15 @@ impl Circuit {
             roots.insert(r);
             let v = vote.get(&r).copied().unwrap_or(0.0);
             stats.votes_for += v.abs();
-            if v != 0.0 {
-                let color0_is_p = v > 0.0;
-                is_p[d] = Some((par == 0) == color0_is_p);
+            let structural = (v != 0.0).then(|| (par == 0) == (v > 0.0));
+            if let Some(k) = known[d] {
+                stats.model_typed += 1;
+                if structural.is_some_and(|s| s != k) {
+                    stats.model_mismatch += 1;
+                }
+            }
+            is_p[d] = known[d].or(structural);
+            if is_p[d].is_some() {
                 stats.typed += 1;
             }
         }

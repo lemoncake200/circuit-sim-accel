@@ -725,6 +725,13 @@ impl Report {
             "devices: {} MOS, typed {} ({} polarity classes, {} conflicts)",
             t.mos, t.typed, t.components, t.conflicts
         );
+        let _ = writeln!(
+            s,
+            "model-name typed: {} (mismatch vs structure: {}); standard-cell instances: {}",
+            t.model_typed,
+            t.model_mismatch,
+            ckt.flat.std_cells.len()
+        );
         let _ = writeln!(s, "CCCs: {} ({} opaque)", ckt.cccs.len(), ckt.tables.iter().filter(|t| t.is_none()).count());
         let _ = writeln!(s, "diode-connected nets (analog hint): {}", ckt.self_loops.len());
         let _ = writeln!(

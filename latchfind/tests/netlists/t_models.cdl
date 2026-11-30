@@ -1,0 +1,22 @@
+* Real-style model names and std-cell names, with misleading sizing
+* (NMOS wider than PMOS) so the W/L vote alone would get the orientation wrong.
+.SUBCKT SG_INVX1 a y VDD VSS
+MP y a VDD VDD pch_svt W=1u L=0.1u
+MN y a VSS VSS nch_svt W=2u L=0.1u
+.ENDS
+.SUBCKT LAT d q ck ckb VDD VSS
+MN1 d ck n1 VSS nch_svt W=2u L=0.1u
+MP1 d ckb n1 VDD pch_svt W=1u L=0.1u
+XI1 n1 n2 VDD VSS SG_INVX1
+MP2 p1 n2 VDD VDD pch_svt W=1u L=0.1u
+MP3 n1 ck p1 VDD pch_svt W=1u L=0.1u
+MN3 n1 ckb s1 VSS nch_svt W=2u L=0.1u
+MN2 s1 n2 VSS VSS nch_svt W=2u L=0.1u
+XI2 n2 q VDD VSS SG_INVX1
+.ENDS
+.SUBCKT TOP CK DIN Q VDD VSS
+XB1 CK ckb VDD VSS SG_INVX1
+XB2 ckb ckbuf VDD VSS SG_INVX1
+XD DIN dd VDD VSS SG_INVX1
+XL dd Q ckbuf ckb VDD VSS LAT
+.ENDS
