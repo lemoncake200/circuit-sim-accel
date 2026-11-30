@@ -799,24 +799,24 @@ fn clock_reach(ckt: &Circuit, top_clocks: &[String]) -> Vec<bool> {
 }
 
 /// Some assignment of the static window inputs `stat` (input indices) under which
-/// no vector holds state and some vector never settles. At most 8 static inputs
-/// are split on (more: no).
+/// no vector holds state and some vector never settles. Vectors are grouped by
+/// their static bits in one pass, so any number of static inputs works.
 fn config_odd(by_vec: &[u8], stat: &[usize]) -> bool {
-    if stat.is_empty() || stat.len() > 8 {
+    if stat.is_empty() {
         return false;
     }
-    (0..1usize << stat.len()).any(|a| {
-        let mut unsettled = false;
-        for (v, &c) in by_vec.iter().enumerate() {
-            if stat.iter().enumerate().all(|(j, &b)| (v >> b & 1) == (a >> j & 1)) {
-                if c == 1 {
-                    return false;
-                }
-                unsettled |= c == 2;
-            }
+    let mask: usize = stat.iter().fold(0, |m, &b| m | 1 << b);
+    // per static assignment: bit 0 = some vector holds state, bit 1 = some never settles
+    let mut seen: crate::fx::FxHashMap<usize, u8> = Default::default();
+    for (v, &c) in by_vec.iter().enumerate() {
+        let e = seen.entry(v & mask).or_default();
+        match c {
+            1 => *e |= 1,
+            2 => *e |= 2,
+            _ => {}
         }
-        unsettled
-    })
+    }
+    seen.values().any(|&f| f == 2)
 }
 
 fn window_check(
