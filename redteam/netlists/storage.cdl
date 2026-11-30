@@ -185,3 +185,20 @@ XN n SET nb VDD VSS NOR2
 XF nb n CKB CK VDD VSS TINV
 XO nb Q VDD VSS INV
 .ENDS
+
+* L-fp1. Clock-select tri-state mux: one driver is always on, never floats (not a latch)
+.SUBCKT S_TRIMUX CK A B Q VDD VSS
+XI CK CKB VDD VSS INV
+XT1 A y CK CKB VDD VSS TINV
+XT2 B y CKB CK VDD VSS TINV
+XO y Q VDD VSS INV
+.ENDS
+
+* L-fp2. Domino gate without keeper: precharged, floats only for some data (not a latch)
+.SUBCKT S_DOMNK CK A B Q VDD VSS
+MPc dn CK VDD VDD pch W=2u L=0.1u
+MNa dn A x1 VSS nch W=1u L=0.1u
+MNb x1 B x2 VSS nch W=1u L=0.1u
+MNf x2 CK VSS VSS nch W=1u L=0.1u
+XO dn Q VDD VSS INV
+.ENDS

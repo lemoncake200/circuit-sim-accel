@@ -117,6 +117,22 @@ pub struct Report {
     /// drivers). Still clock-like (they pulse with the clock), flagged because their
     /// timing is margin-critical and they hold charge while floating.
     pub dynamic: HashSet<u32>,
+    /// Dynamic (charge-storage) latches: nets that float in one clock phase and
+    /// follow their data in the other (dynamic TG / C2MOS latch, TSPC stage).
+    pub dyn_latches: Vec<DynLatch>,
+}
+
+/// A latch with no feedback loop: its output net holds charge while its clock
+/// is in the hold phase.
+#[derive(Debug, Clone)]
+pub struct DynLatch {
+    pub net: u32,
+    pub root: usize,
+    pub transparent_when: bool,
+    /// Clock inputs of `root` that control it.
+    pub ctrl: Vec<u32>,
+    /// Inputs the net follows in the transparent phase.
+    pub data: Vec<u32>,
 }
 
 pub const MULTI: usize = usize::MAX;
@@ -313,7 +329,7 @@ pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -
         clocks.insert(d.net, Clk { root: roots.len() - 1, phase: Some(false) });
         pinned.insert(d.net);
     }
-    let mut rep = Report { pinned, loops, loop_of, roots, clocks, reach_top: reach, dynamic: HashSet::new() };
+    let mut rep = Report { pinned, loops, loop_of, roots, clocks, reach_top: reach, dynamic: HashSet::new(), dyn_latches: vec![] };
     // ------------------------------------------------ 4-7. propagate / classify / dividers
     for _iter in 0..8 {
         propagate(ckt, &mut rep);
@@ -370,7 +386,129 @@ pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -
             break;
         }
     }
+    rep.dyn_latches = dynamic_latches(ckt, &rep);
     Ok(rep)
+}
+
+/// Value of net `j` forced by its driving CCC alone when the clocks in `fixed`
+/// take their values (e.g. a precharged node during precharge), if constant.
+fn const_under(ckt: &Circuit, j: u32, skip: usize, fixed: &[(u32, bool)]) -> Option<bool> {
+    let cj = ckt.ccc_of[j as usize]?;
+    if cj == skip {
+        return None;
+    }
+    let t = ckt.tables[cj].as_ref()?;
+    let cc = &ckt.cccs[cj];
+    let oi = cc.outputs.iter().position(|&x| x == j)?;
+    let fx: Vec<(usize, bool)> = fixed.iter().filter_map(|(n, v)| cc.inputs.iter().position(|x| x == n).map(|p| (p, *v))).collect();
+    if fx.is_empty() {
+        return None;
+    }
+    let no = cc.outputs.len();
+    let mut val = None;
+    for r in 0..1usize << cc.inputs.len() {
+        if fx.iter().any(|&(p, v)| (r >> p & 1 == 1) != v) {
+            continue;
+        }
+        let v = match t.vals[r * no + oi] {
+            Val::Zero => false,
+            Val::One => true,
+            _ => return None,
+        };
+        if val.is_some_and(|x| x != v) {
+            return None;
+        }
+        val = Some(v);
+    }
+    val
+}
+
+/// Dynamic latches: a CCC output outside any storage loop that floats for every
+/// data value in one phase of a clock root (hold) and follows its data in the
+/// other (transparent). Clocks of the root that are themselves dynamic
+/// (precharged nodes) carry data and are not control; inputs driven to a
+/// constant by the clock alone (TSPC precharge) are substituted per phase.
+fn dynamic_latches(ckt: &Circuit, rep: &Report) -> Vec<DynLatch> {
+    let mut out = vec![];
+    for (c, cc) in ckt.cccs.iter().enumerate() {
+        let Some(t) = &ckt.tables[c] else { continue };
+        let clk: Vec<u32> = cc
+            .inputs
+            .iter()
+            .copied()
+            .filter(|i| rep.clocks.get(i).is_some_and(|k| k.root != MULTI && k.phase.is_some()) && !rep.dynamic.contains(i))
+            .collect();
+        if clk.is_empty() {
+            continue;
+        }
+        let Some((root, list)) = clock_condition(rep, &clk) else { continue };
+        let ni = cc.inputs.len();
+        let no = cc.outputs.len();
+        // per phase: (mask, value) of the inputs fixed by the clock
+        let fixed: Vec<(usize, usize)> = (0..2)
+            .map(|r| {
+                let a = assign(&list, r == 1);
+                let (mut m, mut v) = (0usize, 0usize);
+                for (jj, &j) in cc.inputs.iter().enumerate() {
+                    let b = if let Some(&(_, b)) = a.iter().find(|x| x.0 == j) {
+                        Some(b)
+                    } else if ckt.flat.is_supply[j as usize] {
+                        None
+                    } else {
+                        const_under(ckt, j, c, &a)
+                    };
+                    if let Some(b) = b {
+                        m |= 1 << jj;
+                        if b {
+                            v |= 1 << jj;
+                        }
+                    }
+                }
+                (m, v)
+            })
+            .collect();
+        for (oi, &o) in cc.outputs.iter().enumerate() {
+            if ckt.flat.is_supply[o as usize]
+                || rep.loop_of[o as usize].is_some_and(|l| rep.loops[l].storage() || rep.loops[l].oscillator)
+            {
+                continue;
+            }
+            let mut all_z = [true; 2];
+            let mut data: [BTreeSet<u32>; 2] = [BTreeSet::new(), BTreeSet::new()];
+            for (r, &(m, v)) in fixed.iter().enumerate() {
+                for row in 0..1usize << ni {
+                    if row & m != v {
+                        continue;
+                    }
+                    let a = t.vals[row * no + oi];
+                    if a != Val::Z {
+                        all_z[r] = false;
+                    }
+                    for jj in 0..ni {
+                        if m >> jj & 1 == 1 || row >> jj & 1 == 1 {
+                            continue;
+                        }
+                        let b = t.vals[(row | 1 << jj) * no + oi];
+                        if matches!((a, b), (Val::Zero, Val::One) | (Val::One, Val::Zero)) {
+                            data[r].insert(cc.inputs[jj]);
+                        }
+                    }
+                }
+            }
+            for h in 0..2 {
+                if all_z[h] && !all_z[1 - h] && !data[1 - h].is_empty() {
+                    out.push(DynLatch {
+                        net: o,
+                        root,
+                        transparent_when: h == 0,
+                        ctrl: list.iter().map(|x| x.0).collect(),
+                        data: data[1 - h].iter().copied().collect(),
+                    });
+                }
+            }
+        }
+    }
+    out
 }
 
 /// For an odd SCC too large for the window check: condition on the clock root
@@ -1226,6 +1364,23 @@ fn split_cores(ckt: &Circuit, rep: &Report, li: usize) -> Vec<Core> {
     cores.into_iter().map(|nets| classify_core(ckt, rep, li, nets)).collect()
 }
 
+/// The nets form one strongly connected cycle over edges sensitive under `fixed`.
+fn closes(ckt: &Circuit, nets: &[u32], fixed: &[(u32, bool)]) -> bool {
+    let idx: HashMap<u32, usize> = nets.iter().enumerate().map(|(i, &n)| (n, i)).collect();
+    let mut adj = vec![vec![]; nets.len()];
+    for &n in nets {
+        for &e in &ckt.out_adj[n as usize] {
+            let ed = &ckt.edges[e];
+            let Some(&j) = idx.get(&ed.to) else { continue };
+            let c = ckt.ccc_of[ed.to as usize].unwrap();
+            if ckt.sens(c, ed.to, ed.from, fixed) {
+                adj[idx[&n]].push(j as u32);
+            }
+        }
+    }
+    tarjan(&adj).iter().any(|comp| comp.len() == nets.len())
+}
+
 fn classify_core(ckt: &Circuit, rep: &Report, li: usize, nets: Vec<u32>) -> Core {
     let set: HashSet<u32> = nets.iter().copied().collect();
     let cccs = loop_cccs(ckt, &nets);
@@ -1239,9 +1394,11 @@ fn classify_core(ckt: &Circuit, rep: &Report, li: usize, nets: Vec<u32>) -> Core
     if cccs.iter().any(|&c| ckt.tables[c].is_none()) {
         return Core { nets, class: CoreClass::Unknown, clock_inputs: clk_in, samples_clock: false };
     }
-    if weak {
-        let clocked = !clk_in.is_empty();
-        return Core { nets, class: CoreClass::Keeper { clocked }, clock_inputs: clk_in, samples_clock: false };
+    // a weak keeper loop is a dynamic-node keeper (domino), unless the conditioning
+    // below shows a latch: data in one phase, held by the loop in the other
+    // (pulsed half latch: TG + inverter + weak feedback PMOS)
+    if weak && clk_in.is_empty() {
+        return Core { nets, class: CoreClass::Keeper { clocked: false }, clock_inputs: clk_in, samples_clock: false };
     }
     if clk_in.is_empty() {
         return Core { nets, class: CoreClass::UnclockedBistable, clock_inputs: clk_in, samples_clock: false };
@@ -1291,6 +1448,16 @@ fn classify_core(ckt: &Circuit, rep: &Report, li: usize, nets: Vec<u32>) -> Core
         CoreClass::ClockedRegenerative
     } else {
         CoreClass::ClockedOther
+    };
+    let class = match class {
+        // keeper loop that still closes in the hold phase: a latch with weak feedback
+        CoreClass::TransparentLatch { transparent_when, .. }
+            if !weak || closes(ckt, &nets, &assign(&list, !transparent_when)) =>
+        {
+            class
+        }
+        _ if weak => CoreClass::Keeper { clocked: true },
+        _ => class,
     };
     Core { nets, class, clock_inputs: clk_in, samples_clock }
 }

@@ -11,7 +11,7 @@ cargo test --release           # 모든 케이스가 선언된 상태와 일치�
 ```
 
 - `netlists/lib.cdl`: 공통 셀 (모델 이름 `nch` / `pch`, `rules.cfg`로 지정).
-- `netlists/clocking.cdl`, `storage.cdl`, `dram.cdl`, `supply.cdl`, `pulse.cdl`: 케이스별 top cell.
+- `netlists/clocking.cdl`, `storage.cdl`, `dram.cdl`, `supply.cdl`, `pulse.cdl`, `tree.cdl`: 케이스별 top cell.
 - `src/cases.rs`: 케이스 목록. top cell, TOP clock(`CK_t:CK_c`는 차동 쌍), 기대 결과, 출처.
 
 ## 상태
