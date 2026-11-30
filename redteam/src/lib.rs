@@ -19,7 +19,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 pub const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/netlists/");
 
 /// Files loaded for every case (cells first). Each case picks its own top cell.
-pub const FILES: &[&str] = &["lib.cdl", "clocking.cdl", "storage.cdl", "dram.cdl", "supply.cdl", "pulse.cdl"];
+pub const FILES: &[&str] = &["lib.cdl", "clocking.cdl", "storage.cdl", "dram.cdl", "supply.cdl", "pulse.cdl", "tree.cdl"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {

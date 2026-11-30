@@ -479,8 +479,8 @@ impl Circuit {
                 *dv = is_static_driver(x as u32);
             }
         }
-        // An undriven TOP port (every channel device on it is a MOS pass device to
-        // a non-supply, non-driver net) is driven from outside the netlist: it is a
+        // An undriven TOP port (every channel device on it is a pass device or a
+        // series resistor to a signal net) is driven from outside the netlist: it is a
         // source too. Otherwise a TOP clock or data input feeding a TG joins the
         // latch's CCC as a floating net, gets no out-edges, and the latch sees no
         // data (or a fake loop runs back through the port).
@@ -497,7 +497,8 @@ impl Circuit {
                         // the far net must be a real signal (drives some gate), not
                         // an internal pull-network node: an XOR / AOI output port
                         // reaches its rails through such nodes and is driven
-                        devs[d].kind == DevKind::Mos
+                        // MOS pass device or series resistor (ESD resistor on a pad)
+                        devs[d].kind != DevKind::Cap
                             && y != x
                             && !sup[y as usize]
                             && gate_used[y as usize]
@@ -511,7 +512,7 @@ impl Circuit {
         // cut[d] = Some(source net) for a pass device leaving a static driver
         let mut cut: Vec<Option<u32>> = vec![None; devs.len()];
         for d in 0..devs.len() {
-            if devs[d].kind != DevKind::Mos {
+            if devs[d].kind == DevKind::Cap {
                 continue;
             }
             let (a, b) = chan(d).unwrap();
@@ -524,6 +525,9 @@ impl Circuit {
             if ta != tb {
                 cut[d] = Some(if ta { a } else { b });
                 continue;
+            }
+            if devs[d].kind != DevKind::Mos {
+                continue; // a resistor is cut only behind a TOP input (pad series R)
             }
             let (da, db) = (driver[a as usize], driver[b as usize]);
             if da != db {

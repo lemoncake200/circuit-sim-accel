@@ -233,3 +233,14 @@ fn gated_and_muxed_clocks() {
     let dynamic = |n: &str| r.dynamic.contains(&c.flat.net(n).unwrap());
     assert!(dynamic("dyn") && dynamic("gy") && !dynamic("gck") && !dynamic("m"));
 }
+
+#[test]
+fn wide_window_latch_found_by_sampling() {
+    // window has > 12 inputs: not enumerated exhaustively; the corner samples
+    // (every enable on, clock off) give a memory witness
+    let (c, r) = run("t_wide", &["CK"]);
+    let (l, core) = r.core_of(&c, "n1").unwrap();
+    assert_eq!(l.verdict, Verdict::Memory);
+    assert!(!l.sampled);
+    assert!(!core.unwrap().clock_inputs.is_empty());
+}
