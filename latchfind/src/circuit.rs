@@ -844,7 +844,8 @@ impl Circuit {
         self.edges = edges;
     }
 
-    /// Structural analog markers (no names): net carries a capacitor, or sits in a
+    /// Structural analog markers (no names): net carries a capacitor and can float
+    /// (a restored logic net with a cap, e.g. a latch node, stays logic), or sits in a
     /// CCC that has a resistor, a diode-connected device, or is too large to tabulate.
     pub fn analog_nets(&self) -> Vec<bool> {
         let nn = self.flat.net_names.len();
@@ -858,7 +859,7 @@ impl Circuit {
         for d in &self.flat.devices {
             if d.kind == DevKind::Cap {
                 for &p in &d.pins {
-                    a[p as usize] = !self.flat.is_supply[p as usize];
+                    a[p as usize] |= !self.flat.is_supply[p as usize] && self.can_be_z[p as usize];
                 }
             }
         }

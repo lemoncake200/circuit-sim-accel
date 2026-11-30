@@ -30,6 +30,18 @@ device's bulk but drives a gate is treated as an analog signal (VREF, VCTRL), no
 Standard-cell instances are recorded with their type (future: precomputed summaries and
 function cross-checks).
 
+Netlist dialect (`src/cdl.rs`; follows the SPICE subset of the earlier circuit-kb project):
+
+- `$` starts a comment that runs to the end of the line; `*` full-line comments; `+` continuation.
+- Bus ports `A<3:0>` expand to ordered bits `A<3> .. A<0>` (also in instance node lists).
+- An `X` line with `Rt=` is a metal strap / EM resistor, not an instance: `Rt >= 10T` is
+  open, smaller is a short and the two nets merge (other spellings still resolve by name).
+  A subckt made only of `Rt` straps (EM selector) keeps only its lowest-`Rt` closed strap.
+  Ordinary `R` elements stay finite resistors.
+- A MOS with drain == source is a MOS capacitor (recorded as a cap gate-to-drain).
+- A capacitor makes a net analog only when the net can float (loop filter, dynamic node);
+  a cap on a restored logic net (latch node, clock line) does not cut loops.
+
 Pipeline (see module docs in `src/circuit.rs`, `src/analysis.rs`):
 
 1. P/N polarity from model rules when given, else from topology: same bulk = same type; complementary pairs (same gate,
