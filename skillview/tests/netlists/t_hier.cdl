@@ -1,0 +1,10 @@
+* Hierarchical review case: clock buffer cell, DFF (two TG latches) one level down.
+.SUBCKT CKBUF a y VDD VSS
+XI0 a ab VDD VSS INV
+XI1 ab y VDD VSS INV
+.ENDS
+.SUBCKT TOP CK D0 Q0 VDD VSS
+XCK CK ckt VDD VSS CKBUF
+XD D0 dd VDD VSS INV
+XDF dd Q0 ckt VDD VSS DFF
+.ENDS

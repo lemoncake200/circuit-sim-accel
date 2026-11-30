@@ -1,0 +1,10 @@
+[package]
+name = "skillview"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "Export latchfind / pulsefind results as a review file for the Virtuoso SKILL highlighter"
+publish = false
+
+[dependencies]
+latchfind = { path = "../latchfind" }

@@ -10,6 +10,7 @@ MLS(CDL을 Verilog 모델로 변환한 것) 기반 분할로 DRAM full-chip 아�
 | `pulsefind/` | latchfind 위에서 pulse generator와 clock/pulse로 제어되는 latch의 입력/제어 net 추출 |
 | `amsplan/` | target cell + 경계 latch로부터 analog 영역, 경계, AMS setup 파일 생성 (라이브러리 + CLI) |
 | `gui/` | amsplan 위의 데스크톱 GUI (Tauri v1) |
+| `skillview/` | latchfind / pulsefind 결과를 Virtuoso에서 검토: review 파일 생성(Rust) + 회로도를 열고 하이라이트하는 SKILL 패키지 |
 | `ci/` | GitHub Actions가 쓰는 build/test 스크립트; 환경에 따라 달라지는 값은 모두 `ci/env.sh`에 있음 |
 
 각 crate는 따로 빌드합니다(루트 workspace 없음). 그래서 백엔드는 GUI 라이브러리가 필요 없습니다.
@@ -24,7 +25,7 @@ MLS(CDL을 Verilog 모델로 변환한 것) 기반 분할로 DRAM full-chip 아�
   새 crate는 `Cargo.toml`이 있으면 자동으로 포함됩니다.
 - **el8**: `rockylinux:8` 컨테이너(RHEL 8과 같은 glibc 2.28)에서 모든 crate 빌드 + 테스트,
   `gui/` fmt + clippy, release 빌드, Xvfb에서 headless GUI smoke test를 하고, 패키징한
-  `mlsgui`와 `amsplan` 바이너리를 `mlsgui-el8-x86_64` artifact로 올립니다 (Actions 실행 페이지, 30일 보관).
+  `mlsgui`, `amsplan`, `skillview` 바이너리와 SKILL 패키지(`skill/`)를 `mlsgui-el8-x86_64` artifact로 올립니다 (Actions 실행 페이지, 30일 보관).
 
 같은 스크립트를 회사 머신에서 직접 실행할 수 있습니다: `ci/crates.sh all`, `ci/gui-smoke.sh gui/target/release/mlsgui`.
 툴체인 버전과 패키지 이름: `ci/env.sh`.

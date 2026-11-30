@@ -8,6 +8,7 @@ fn main() {
     let mut top = None;
     let mut cfg = Config::default();
     let mut jsonl = false;
+    let mut all = false;
     let mut opt = Options::default();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -20,12 +21,13 @@ fn main() {
                 cfg = Config::parse(&t).unwrap_or_else(|e| panic!("{p}: {e}"));
             }
             "--jsonl" => jsonl = true,
+            "--all-findings" => all = true,
             "--data-depth" => opt.data_depth = args.next().expect("--data-depth N").parse().expect("number"),
             _ => files.push(a),
         }
     }
     if files.is_empty() || clocks.is_empty() {
-        eprintln!("usage: pulsefind FILE.cdl... [--top SUBCKT] [--config rules.cfg] --clock CK [--clock WCK] [--jsonl] [--data-depth N (0 = pulses from clock nets only)]");
+        eprintln!("usage: pulsefind FILE.cdl... [--top SUBCKT] [--config rules.cfg] --clock CK [--clock WCK] [--jsonl] [--all-findings] [--data-depth N (0 = pulses from clock nets only)]");
         std::process::exit(2);
     }
     let texts: Vec<String> = files.iter().map(|f| std::fs::read_to_string(f).expect("read")).collect();
@@ -33,9 +35,9 @@ fn main() {
     let ckt = Circuit::build(flat, &cfg);
     let out = run(&ckt, &clocks, opt).unwrap_or_else(|e| panic!("{e}"));
     if jsonl {
-        print!("{}", render_jsonl(&ckt, &out));
+        print!("{}", render_jsonl(&ckt, &out, all));
     } else {
-        print!("{}", render_text(&ckt, &out));
+        print!("{}", render_text(&ckt, &out, all));
     }
 }
 
@@ -66,13 +68,17 @@ fn esc(s: &str) -> String {
     o
 }
 
-fn render_text(ckt: &Circuit, o: &Output) -> String {
+fn render_text(ckt: &Circuit, o: &Output, all: bool) -> String {
     use std::fmt::Write;
     let nm = |n: u32| ckt.flat.name(n).to_string();
+    let used = o.used_roots();
     let mut s = String::new();
     let _ = writeln!(s, "clock roots:");
     for r in &o.report.roots {
         let d = o.derived.iter().find(|d| &d.name == r);
+        if d.is_some() && !all && !used.contains(r.as_str()) {
+            continue;
+        }
         match d {
             None => {
                 let _ = writeln!(s, "  {r}");
@@ -112,9 +118,13 @@ fn render_text(ckt: &Circuit, o: &Output) -> String {
         let _ = writeln!(s, "     ctrl:    {}", ctrl.join(" "));
         let _ = writeln!(s, "     input:   {}{}", l.data.iter().map(|&n| nm(n)).collect::<Vec<_>>().join(" "), if l.data_is_clock { "  (an input is a clock of another root)" } else { "" });
         let _ = writeln!(s, "     storage: {}", l.storage.iter().map(|&n| nm(n)).collect::<Vec<_>>().join(" "));
+        let _ = writeln!(s, "     out:     {}", l.out.iter().map(|&n| nm(n)).collect::<Vec<_>>().join(" "));
+        for r in &l.review {
+            let _ = writeln!(s, "     review:  {r}");
+        }
     }
     let others: Vec<_> = o.findings.iter().enumerate().filter(|(i, _)| !o.derived.iter().any(|d| d.finding == *i)).collect();
-    if !others.is_empty() {
+    if all && !others.is_empty() {
         let _ = writeln!(s, "other findings (not used as clock roots):");
         for (_, f) in others {
             let _ = writeln!(s, "  {} at net {} [{}] {}{}", kind_str(f.kind), nm(f.net), f.confidence, f.detail, f.condition.as_ref().map(|c| format!(", only when {c}")).unwrap_or_default());
@@ -123,13 +133,15 @@ fn render_text(ckt: &Circuit, o: &Output) -> String {
     s
 }
 
-fn render_jsonl(ckt: &Circuit, o: &Output) -> String {
+fn render_jsonl(ckt: &Circuit, o: &Output, all: bool) -> String {
     use std::fmt::Write;
     let nm = |n: u32| esc(ckt.flat.name(n));
     let list = |v: &mut dyn Iterator<Item = String>| format!("[{}]", v.collect::<Vec<_>>().join(","));
+    let used = o.used_roots();
     let mut s = String::new();
     for r in &o.report.roots {
         match o.derived.iter().find(|d| &d.name == r) {
+            Some(_) if !all && !used.contains(r.as_str()) => {}
             None => {
                 let kind = if r.starts_with("OSC") { "oscillator_from_top" } else if r.starts_with("DIV") { "divider" } else { "top_clock" };
                 let _ = writeln!(s, "{{\"type\":\"root\",\"name\":{},\"kind\":\"{kind}\"}}", esc(r));
@@ -167,7 +179,7 @@ fn render_jsonl(ckt: &Circuit, o: &Output) -> String {
         }));
         let _ = writeln!(
             s,
-            "{{\"type\":\"latch\",\"id\":{},\"class\":\"{}\",\"root\":{},\"transparent_when\":{},\"transparent_during_pulse\":{},\"ctrl\":{ctrl},\"input\":{},\"input_is_clock\":{},\"storage\":{}}}",
+            "{{\"type\":\"latch\",\"id\":{},\"class\":\"{}\",\"root\":{},\"transparent_when\":{},\"transparent_during_pulse\":{},\"ctrl\":{ctrl},\"input\":{},\"input_is_clock\":{},\"storage\":{},\"out\":{},\"review\":{}}}",
             l.id,
             l.class,
             esc(&l.root),
@@ -176,10 +188,12 @@ fn render_jsonl(ckt: &Circuit, o: &Output) -> String {
             list(&mut l.data.iter().map(|&n| nm(n))),
             l.data_is_clock,
             list(&mut l.storage.iter().map(|&n| nm(n))),
+            list(&mut l.out.iter().map(|&n| nm(n))),
+            list(&mut l.review.iter().map(|r| esc(r))),
         );
     }
     for (i, f) in o.findings.iter().enumerate() {
-        if o.derived.iter().any(|d| d.finding == i) {
+        if !all || o.derived.iter().any(|d| d.finding == i) {
             continue;
         }
         let _ = writeln!(s, "{{\"type\":\"finding\",\"kind\":\"{}\",\"net\":{},\"confidence\":\"{}\",\"detail\":{}}}", kind_str(f.kind), nm(f.net), f.confidence, esc(&f.detail));
