@@ -12,7 +12,8 @@
 # RHEL/Rocky/Alma 8 packages for building the GUI crate (dnf names).
 # webkit2gtk3-devel provides the webkit2gtk-4.0 API that Tauri v1 needs and pulls
 # in gtk3-devel and libsoup-devel. RHEL 9+ would also have webkit2gtk4.1 (Tauri v2).
-: "${EL8_BUILD_PACKAGES:=gcc gcc-c++ make pkgconf-pkg-config webkit2gtk3-devel}"
+# findutils: the minimal rockylinux:8 image has no `find` (full RHEL installs do).
+: "${EL8_BUILD_PACKAGES:=findutils gcc gcc-c++ make pkgconf-pkg-config webkit2gtk3-devel}"
 # Only for the headless smoke test.
 : "${EL8_SMOKE_PACKAGES:=xorg-x11-server-Xvfb dejavu-sans-fonts}"
 

@@ -46,8 +46,8 @@ jobs:
     runs-on: ubuntu-latest
     container: rockylinux:8
     env:
-      # Job containers run as root with HOME=/github/home; rustup refuses a
-      # HOME that differs from root's unless these are set explicitly.
+      # Job containers run as root with HOME=/github/home; pin rustup/cargo
+      # homes there so the cache paths below match.
       CARGO_HOME: /github/home/.cargo
       RUSTUP_HOME: /github/home/.rustup
     steps:
