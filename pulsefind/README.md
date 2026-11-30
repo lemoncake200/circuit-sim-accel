@@ -37,6 +37,7 @@ cargo test
      (완전한 gate 출력, top 포트, 또는 구동 안 됨), 그리고 storage 쪽 소자의 gate 중
      storage도 ctrl도 아닌 것 (C2MOS 입력);
    - **storage**: core net.
+   - **out**: storage net 중 core 밖의 logic을 구동하는 것 (latch 출력).
    latchfind가 core를 조건화하지 못했지만 core로 들어가는 ctrl gate pass 소자가 모두 같은
    root 값에서 도통하면, 그 값에서 transparent한 latch로 보고합니다.
 5. **review 태그**: pulse는 latch에 닿을 때만 의미가 있으므로, 애매한 경우는 따로 보고하지 않고
@@ -58,7 +59,7 @@ cargo test
 
 ```
 {"type":"root","name":"PULSE0","kind":"pulse_generator","net":"PB","source":"WCK","stem":"WCK","stem_stage":0,"confidence":"high","condition":null,"pulses":[{"edge":"rise","level":"0","start_stages":1,"width_stages":3}]}
-{"type":"latch","id":0,"class":"TransparentLatch","root":"PULSE0","transparent_when":0,"transparent_during_pulse":true,"ctrl":[{"net":"PB","root":"PULSE0","phase":"+"},{"net":"P","root":"PULSE0","phase":"-"}],"input":["QF"],"input_is_clock":false,"storage":["XL/N1","XL/N2"],"review":[]}
+{"type":"latch","id":0,"class":"TransparentLatch","root":"PULSE0","transparent_when":0,"transparent_during_pulse":true,"ctrl":[{"net":"PB","root":"PULSE0","phase":"+"},{"net":"P","root":"PULSE0","phase":"-"}],"input":["QF"],"input_is_clock":false,"storage":["XL/N1","XL/N2"],"out":["XL/N2"],"review":[]}
 ```
 
 Net 이름은 flat 이름입니다 (각 net의 가장 위쪽 이름, instance 안은 `inst/net`).

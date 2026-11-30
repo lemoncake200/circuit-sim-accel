@@ -254,6 +254,8 @@ fn hazard_on_a_clock_enable_is_tagged_on_its_latch() {
 
 #[test]
 fn clean_latch_has_no_review() {
-    let (_, o) = paths("TRICLK");
+    let (c, o) = paths("TRICLK");
     assert!(o.latches[0].review.is_empty(), "{:?}", o.latches[0].review);
+    // the storage node that drives the output inverter
+    assert_eq!(names(&c, &o.latches[0].out), ["XL/N2"]);
 }

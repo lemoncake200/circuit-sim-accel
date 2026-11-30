@@ -118,6 +118,7 @@ fn render_text(ckt: &Circuit, o: &Output, all: bool) -> String {
         let _ = writeln!(s, "     ctrl:    {}", ctrl.join(" "));
         let _ = writeln!(s, "     input:   {}{}", l.data.iter().map(|&n| nm(n)).collect::<Vec<_>>().join(" "), if l.data_is_clock { "  (an input is a clock of another root)" } else { "" });
         let _ = writeln!(s, "     storage: {}", l.storage.iter().map(|&n| nm(n)).collect::<Vec<_>>().join(" "));
+        let _ = writeln!(s, "     out:     {}", l.out.iter().map(|&n| nm(n)).collect::<Vec<_>>().join(" "));
         for r in &l.review {
             let _ = writeln!(s, "     review:  {r}");
         }
@@ -178,7 +179,7 @@ fn render_jsonl(ckt: &Circuit, o: &Output, all: bool) -> String {
         }));
         let _ = writeln!(
             s,
-            "{{\"type\":\"latch\",\"id\":{},\"class\":\"{}\",\"root\":{},\"transparent_when\":{},\"transparent_during_pulse\":{},\"ctrl\":{ctrl},\"input\":{},\"input_is_clock\":{},\"storage\":{},\"review\":{}}}",
+            "{{\"type\":\"latch\",\"id\":{},\"class\":\"{}\",\"root\":{},\"transparent_when\":{},\"transparent_during_pulse\":{},\"ctrl\":{ctrl},\"input\":{},\"input_is_clock\":{},\"storage\":{},\"out\":{},\"review\":{}}}",
             l.id,
             l.class,
             esc(&l.root),
@@ -187,6 +188,7 @@ fn render_jsonl(ckt: &Circuit, o: &Output, all: bool) -> String {
             list(&mut l.data.iter().map(|&n| nm(n))),
             l.data_is_clock,
             list(&mut l.storage.iter().map(|&n| nm(n))),
+            list(&mut l.out.iter().map(|&n| nm(n))),
             list(&mut l.review.iter().map(|r| esc(r))),
         );
     }
