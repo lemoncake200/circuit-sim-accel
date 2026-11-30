@@ -233,3 +233,70 @@ XR2 EN ro2 VDD VSS RING3
 XR3 EN ro3 VDD VSS RING3
 XR4 EN ro4 VDD VSS RING3
 .ENDS
+
+* K4. Self-reset one-shot whose reset path goes through an XOR (polarity select POL)
+.SUBCKT K_XORSRC CK POL D Q VDD VSS
+MPR dn rstb VDD VDD pch W=2u L=0.1u
+MNE dn CK VSS VSS nch W=2u L=0.1u
+XO dn P VDD VSS INV
+XD0 P r1 VDD VSS DINV
+XX r1 POL r2 VDD VSS XOR2
+XD2 r2 rstb VDD VSS DINV
+MPK dn P VDD VDD pch W=0.2u L=0.5u
+XPB P PB VDD VSS INV
+XL D Q P PB VDD VSS TGLAT
+.ENDS
+
+* K5. Burst ring gated by CK through the big delay cell (oscillates while CK=1)
+.SUBCKT K_CKBIGRING CK D Q VDD VSS
+XN CK r4 r0 VDD VSS NAND2
+XD r0 r3 VDD VSS BIGDLY
+XI r3 r4 VDD VSS INV
+XB r4 ob VDD VSS INV
+XC ob obb VDD VSS INV
+XL D Q ob obb VDD VSS TGLAT
+.ENDS
+
+* K6. Ring closed through a 16-input NOR (opaque CCC: > 14 inputs), gated by CK
+.SUBCKT NOR16 A B0 B1 B2 B3 B4 B5 B6 B7 B8 B9 B10 B11 B12 B13 B14 Y VDD VSS
+MP0 p0 A VDD VDD pch W=4u L=0.1u
+MPa0 p1 B0 p0 VDD pch W=4u L=0.1u
+MPa1 p2 B1 p1 VDD pch W=4u L=0.1u
+MPa2 p3 B2 p2 VDD pch W=4u L=0.1u
+MPa3 p4 B3 p3 VDD pch W=4u L=0.1u
+MPa4 p5 B4 p4 VDD pch W=4u L=0.1u
+MPa5 p6 B5 p5 VDD pch W=4u L=0.1u
+MPa6 p7 B6 p6 VDD pch W=4u L=0.1u
+MPa7 p8 B7 p7 VDD pch W=4u L=0.1u
+MPa8 p9 B8 p8 VDD pch W=4u L=0.1u
+MPa9 p10 B9 p9 VDD pch W=4u L=0.1u
+MPa10 p11 B10 p10 VDD pch W=4u L=0.1u
+MPa11 p12 B11 p11 VDD pch W=4u L=0.1u
+MPa12 p13 B12 p12 VDD pch W=4u L=0.1u
+MPa13 p14 B13 p13 VDD pch W=4u L=0.1u
+MPa14 Y B14 p14 VDD pch W=4u L=0.1u
+MN0 Y A VSS VSS nch W=1u L=0.1u
+MNb0 Y B0 VSS VSS nch W=1u L=0.1u
+MNb1 Y B1 VSS VSS nch W=1u L=0.1u
+MNb2 Y B2 VSS VSS nch W=1u L=0.1u
+MNb3 Y B3 VSS VSS nch W=1u L=0.1u
+MNb4 Y B4 VSS VSS nch W=1u L=0.1u
+MNb5 Y B5 VSS VSS nch W=1u L=0.1u
+MNb6 Y B6 VSS VSS nch W=1u L=0.1u
+MNb7 Y B7 VSS VSS nch W=1u L=0.1u
+MNb8 Y B8 VSS VSS nch W=1u L=0.1u
+MNb9 Y B9 VSS VSS nch W=1u L=0.1u
+MNb10 Y B10 VSS VSS nch W=1u L=0.1u
+MNb11 Y B11 VSS VSS nch W=1u L=0.1u
+MNb12 Y B12 VSS VSS nch W=1u L=0.1u
+MNb13 Y B13 VSS VSS nch W=1u L=0.1u
+MNb14 Y B14 VSS VSS nch W=1u L=0.1u
+.ENDS
+.SUBCKT K_OPQRING CK S0 S1 S2 S3 S4 S5 S6 S7 S8 S9 S10 S11 S12 S13 S14 D Q VDD VSS
+XN CK r2 r0 VDD VSS NAND2
+XA r0 r1 VDD VSS INV
+XW r1 S0 S1 S2 S3 S4 S5 S6 S7 S8 S9 S10 S11 S12 S13 S14 r2 VDD VSS NOR16
+XB r2 ob VDD VSS INV
+XC ob obb VDD VSS INV
+XL D Q ob obb VDD VSS TGLAT
+.ENDS
