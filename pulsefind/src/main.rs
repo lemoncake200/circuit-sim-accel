@@ -8,6 +8,7 @@ fn main() {
     let mut top = None;
     let mut cfg = Config::default();
     let mut jsonl = false;
+    let mut opt = Options::default();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -19,17 +20,18 @@ fn main() {
                 cfg = Config::parse(&t).unwrap_or_else(|e| panic!("{p}: {e}"));
             }
             "--jsonl" => jsonl = true,
+            "--data-depth" => opt.data_depth = args.next().expect("--data-depth N").parse().expect("number"),
             _ => files.push(a),
         }
     }
     if files.is_empty() || clocks.is_empty() {
-        eprintln!("usage: pulsefind FILE.cdl... [--top SUBCKT] [--config rules.cfg] --clock CK [--clock WCK] [--jsonl]");
+        eprintln!("usage: pulsefind FILE.cdl... [--top SUBCKT] [--config rules.cfg] --clock CK [--clock WCK] [--jsonl] [--data-depth N (0 = pulses from clock nets only)]");
         std::process::exit(2);
     }
     let texts: Vec<String> = files.iter().map(|f| std::fs::read_to_string(f).expect("read")).collect();
     let flat = cdl::load(&texts, top.as_deref(), &cfg).unwrap_or_else(|e| panic!("{e}"));
     let ckt = Circuit::build(flat, &cfg);
-    let out = run(&ckt, &clocks, Options::default()).unwrap_or_else(|e| panic!("{e}"));
+    let out = run(&ckt, &clocks, opt).unwrap_or_else(|e| panic!("{e}"));
     if jsonl {
         print!("{}", render_jsonl(&ckt, &out));
     } else {
@@ -79,7 +81,11 @@ fn render_text(ckt: &Circuit, o: &Output) -> String {
                 let f = &o.findings[d.finding];
                 let _ = write!(s, "  {r}: {} at net {} [{}]", kind_str(f.kind), nm(f.net), f.confidence);
                 if let Some(st) = f.stem {
-                    let _ = write!(s, " from {} (stem {}, stage {})", f.root, nm(st), f.stem_stage);
+                    if f.from_clock {
+                        let _ = write!(s, " from {} (stem {}, stage {})", f.root, nm(st), f.stem_stage);
+                    } else {
+                        let _ = write!(s, " from data net {}", nm(st));
+                    }
                 }
                 for p in &f.pulses {
                     let _ = write!(s, "; {} edge -> level {} pulse, +{} stages, width {} stages", p.edge.as_str(), p.level.ch(), p.start, p.width);
@@ -135,15 +141,17 @@ fn render_jsonl(ckt: &Circuit, o: &Output) -> String {
                 }));
                 let _ = writeln!(
                     s,
-                    "{{\"type\":\"root\",\"name\":{},\"kind\":\"{}\",\"net\":{},\"source\":{},\"stem\":{},\"stem_stage\":{},\"confidence\":\"{}\",\"condition\":{},\"pulses\":{pulses}}}",
+                    "{{\"type\":\"root\",\"name\":{},\"kind\":\"{}\",\"net\":{},\"from_clock\":{},\"source\":{},\"stem\":{},\"stem_stage\":{},\"confidence\":\"{}\",\"condition\":{},\"detail\":{},\"pulses\":{pulses}}}",
                     esc(r),
                     kind_str(f.kind),
                     nm(f.net),
+                    f.from_clock,
                     esc(&f.root),
                     f.stem.map(nm).unwrap_or_else(|| "null".into()),
                     if f.stem_stage == u32::MAX { "null".to_string() } else { f.stem_stage.to_string() },
                     f.confidence,
                     f.condition.as_deref().map(esc).unwrap_or_else(|| "null".into()),
+                    esc(&f.detail),
                 );
             }
         }
