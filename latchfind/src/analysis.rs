@@ -13,7 +13,7 @@
 //!  7. autonomous clocked SCCs (no external data input) = dividers -> new roots,
 //!     repeat from 4.
 
-use crate::circuit::{Circuit, Pol};
+use crate::circuit::{Circuit, Pol, Val};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 pub const MAX_WINDOW_INPUTS: usize = 12;
@@ -653,10 +653,17 @@ fn propagate(ckt: &Circuit, rep: &mut Report) {
     let mut comb_loop = vec![false; nn];
     for (n, b) in blocked.iter_mut().enumerate() {
         let lo = rep.loop_of[n].map(|l| &rep.loops[l]);
-        *b = ckt.flat.is_supply[n]
-            || lo.is_some_and(|l| l.storage() || l.oscillator)
-            || (lo.is_none() && ckt.can_be_z[n]); // dynamic node
+        *b = ckt.flat.is_supply[n] || lo.is_some_and(|l| l.storage() || l.oscillator);
         comb_loop[n] = lo.is_some_and(|l| l.verdict == Verdict::Comb);
+    }
+    // CCCs that take each net as an input
+    let mut in_cccs: Vec<Vec<usize>> = vec![vec![]; nn];
+    for (c, cc) in ckt.cccs.iter().enumerate() {
+        if ckt.tables[c].is_some() {
+            for &i in &cc.inputs {
+                in_cccs[i as usize].push(c);
+            }
+        }
     }
     let mut synth: HashMap<u32, Vec<(u32, Pol)>> = HashMap::new();
     for l in &rep.loops {
@@ -675,6 +682,14 @@ fn propagate(ckt: &Circuit, rep: &mut Report) {
                 continue;
             }
             let ed = &ckt.edges[e];
+            // tabulated CCCs are handled below with all clock inputs moved together
+            if ckt.ccc_of[ed.to as usize].is_some_and(|c| ckt.tables[c].is_some()) {
+                continue;
+            }
+            // opaque CCC: a node that can float is dynamic, not a clock
+            if ckt.can_be_z[ed.to as usize] && rep.loop_of[ed.to as usize].is_none() {
+                continue;
+            }
             // inside a false (combinational) loop use the window function instead
             if comb_loop[ed.to as usize] && rep.loop_of[ed.to as usize] == rep.loop_of[i as usize] {
                 continue;
@@ -686,6 +701,37 @@ fn propagate(ckt: &Circuit, rep: &mut Report) {
         }
         if let Some(s) = synth.get(&i) {
             outs.extend(s.iter().copied());
+        }
+        if ci.root != MULTI && ci.phase.is_some() {
+            for &c in &in_cccs[i as usize] {
+                let cr = clocked_response(ckt, rep, c, ci.root);
+                for (o, pol) in cr {
+                    let li = rep.loop_of[o as usize];
+                    if comb_loop[o as usize]
+                        && (li == rep.loop_of[i as usize] || rep.loops[li.unwrap()].window_inputs.contains(&i))
+                    {
+                        continue;
+                    }
+                    // `pol` is relative to the root; make it relative to `i`
+                    let pol = match (pol, ci.phase) {
+                        (Pol::Pos, Some(true)) => Pol::Neg,
+                        (Pol::Neg, Some(true)) => Pol::Pos,
+                        (p, _) => p,
+                    };
+                    outs.push((o, pol));
+                }
+            }
+        } else {
+            // unknown phase / several roots: plain reachability through the CCC
+            for &c in &in_cccs[i as usize] {
+                for &o in &ckt.cccs[c].outputs {
+                    if !(ckt.can_be_z[o as usize] && rep.loop_of[o as usize].is_none()) {
+                        if ckt.out_adj[i as usize].iter().any(|&e| ckt.edges[e].to == o) {
+                            outs.push((o, Pol::Unk));
+                        }
+                    }
+                }
+            }
         }
         for (o, pol) in outs {
             if blocked[o as usize] || rep.pinned.contains(&o) {
@@ -704,6 +750,83 @@ fn propagate(ckt: &Circuit, rep: &mut Report) {
             }
         }
     }
+}
+
+/// How each output of CCC `c` responds to clock root `root`, with every input that
+/// is a known-phase clock of that root moved together (so CK and its complement
+/// switch as a pair: a TG mux selected by CK/CKB is seen) and every other input
+/// held at each possible value. An output is a clock when, for some hold
+/// assignment, it is driven to different values at root = 0 and root = 1.
+/// A node whose floating depends on the clock (precharged / dynamic, e.g. domino)
+/// is not a clock; one that floats independently of the clock (tri-state driver
+/// whose enable is not this clock) is a gated clock.
+fn clocked_response(ckt: &Circuit, rep: &Report, c: usize, root: usize) -> Vec<(u32, Pol)> {
+    let cc = &ckt.cccs[c];
+    let Some(t) = &ckt.tables[c] else { return vec![] };
+    let no = cc.outputs.len();
+    let (mut mask, mut on0, mut on1) = (0usize, 0usize, 0usize);
+    for (ii, i) in cc.inputs.iter().enumerate() {
+        if let Some(Clk { root: r, phase: Some(inv) }) = rep.clocks.get(i).copied() {
+            if r == root {
+                mask |= 1 << ii;
+                // value at root=0 is `inv`, at root=1 is `!inv`
+                if inv {
+                    on0 |= 1 << ii;
+                } else {
+                    on1 |= 1 << ii;
+                }
+            }
+        }
+    }
+    if mask == 0 {
+        return vec![];
+    }
+    // free inputs that are the inverse of another input of this CCC (EN / ENB from
+    // a static inverter) are tied, so impossible combinations are not enumerated
+    let mut ties: Vec<(usize, usize)> = vec![];
+    for (jj, &j) in cc.inputs.iter().enumerate() {
+        if mask >> jj & 1 == 1 {
+            continue;
+        }
+        let Some(cj) = ckt.ccc_of[j as usize] else { continue };
+        let dc = &ckt.cccs[cj];
+        if dc.inputs.len() != 1 || !ckt.is_static_inverter(cj, j) {
+            continue;
+        }
+        if let Some(kk) = cc.inputs.iter().position(|&k| k == dc.inputs[0]) {
+            if mask >> kk & 1 == 0 {
+                ties.push((jj, kk));
+            }
+        }
+    }
+    let mut res = vec![];
+    for oi in 0..no {
+        let (mut p, mut n, mut dynamic) = (false, false, false);
+        for row in 0..1usize << cc.inputs.len() {
+            if row & mask != 0 || ties.iter().any(|&(j, k)| (row >> j & 1) == (row >> k & 1)) {
+                continue;
+            }
+            let v0 = t.vals[(row | on0) * no + oi];
+            let v1 = t.vals[(row | on1) * no + oi];
+            match (v0, v1) {
+                (Val::Zero, Val::One) => p = true,
+                (Val::One, Val::Zero) => n = true,
+                (Val::Z, Val::Z) => {}
+                (Val::Z, _) | (_, Val::Z) => dynamic = true,
+                _ => {}
+            }
+        }
+        if dynamic || !(p || n) {
+            continue;
+        }
+        let pol = match (p, n) {
+            (true, true) => Pol::Bin,
+            (true, false) => Pol::Pos,
+            _ => Pol::Neg,
+        };
+        res.push((cc.outputs[oi], pol));
+    }
+    res
 }
 
 /// Clock assignment for conditioning: pick the root with most known-phase
