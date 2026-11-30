@@ -263,3 +263,11 @@ fn polarity_xor_in_self_reset_loop_is_a_one_shot() {
     assert!(r.loops[li].config_osc && r.loops[li].oscillator && !r.loops[li].storage());
     assert!(latch(&c, &r, "XL/n1").0.starts_with("OSC"));
 }
+
+#[test]
+fn polarity_xor_loop_with_many_static_inputs() {
+    let (c, r) = run("t_xor9", &["CK"]);
+    let li = r.loop_of[c.flat.net("dn").unwrap() as usize].unwrap();
+    assert!(r.loops[li].config_osc, "{:?}", r.loops[li].verdict);
+    assert!(latch(&c, &r, "XL/n1").0.starts_with("OSC"));
+}

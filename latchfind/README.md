@@ -89,7 +89,7 @@ Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집�
   유지하지만 다른 값에서는 안정되지 않는 loop(짝수로 확실하지 않은 것)는 storage가 아니라
   oscillator(가능한 clock root)로 봅니다. 예: self-reset one-shot의 delay chain에 XOR(r, POL)이
   있으면 POL=1에서 one-shot, POL=0에서 dynamic latch. report에
-  `(mode: holds state only for some static input values)`로 표시됩니다 (정적 입력 8개까지).
+  `(mode: holds state only for some static input values)`로 표시됩니다.
 - 출력: `--latches out.jsonl`은 clock되는 latch마다 레코드 하나를 줍니다: `ctrl` (net, root,
   inverted), `data`, `storage`, `out`, `class`, `transparent_when`, `samples_clock`, `divider`,
   `review`.
