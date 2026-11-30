@@ -1,0 +1,9 @@
+// EXAMPLE ONLY. Replace with the company's PrimeSim AMS / FAS cosim init file.
+// The lines below only show where the plan values go; check every keyword
+// against the site's VCS AMS documentation.
+//
+// analog engine and the transistor netlists
+choose primesim -spice {{NETLISTS}};
+// the target cell runs in SPICE; everything else stays Verilog (MLS models)
+use_spice -inst {{TARGET}};
+// boundary latches chosen by the user (latchfind ids: {{LATCHES_BEFORE}} | {{LATCHES_AFTER}})

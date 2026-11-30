@@ -1,0 +1,32 @@
+{
+  "package": {
+    "productName": "mlsgui",
+    "version": "0.1.0"
+  },
+  "build": {
+    "distDir": "ui",
+    "devPath": "ui",
+    "withGlobalTauri": true
+  },
+  "tauri": {
+    "allowlist": {
+      "all": false
+    },
+    "bundle": {
+      "active": false,
+      "identifier": "dev.circuit-sim-accel.mlsgui",
+      "icon": ["icons/icon.png"]
+    },
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'"
+    },
+    "windows": [
+      {
+        "title": "MLS partition setup",
+        "width": 1200,
+        "height": 800,
+        "resizable": true
+      }
+    ]
+  }
+}
