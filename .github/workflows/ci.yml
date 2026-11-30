@@ -80,17 +80,20 @@ jobs:
           . ../ci/env.sh
           cargo "+$RUST_VERSION" fmt --check
           cargo "+$RUST_VERSION" clippy --locked --all-targets -- -D warnings
-      - name: Release builds (GUI + amsplan CLI)
+      - name: Release builds (GUI + amsplan / skillview CLI)
         run: |
           . ci/env.sh
           (cd gui && cargo "+$RUST_VERSION" build --locked --release)
           (cd amsplan && cargo "+$RUST_VERSION" build --locked --release)
+          (cd skillview && cargo "+$RUST_VERSION" build --locked --release)
       - name: GUI smoke test (Xvfb)
         run: ci/gui-smoke.sh gui/target/release/mlsgui
       - name: Package
         run: |
           mkdir -p dist/mlsgui
-          cp gui/target/release/mlsgui amsplan/target/release/amsplan dist/mlsgui/
+          cp gui/target/release/mlsgui amsplan/target/release/amsplan skillview/target/release/skillview dist/mlsgui/
+          cp -r skillview/skill dist/mlsgui/skill
+          cp skillview/README.md dist/mlsgui/README-skillview.md
           cp -r amsplan/env/example dist/mlsgui/env
           cp amsplan/env/README.md dist/mlsgui/env/
           cp gui/README.md dist/mlsgui/README-gui.md
