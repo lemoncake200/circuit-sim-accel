@@ -99,6 +99,10 @@ pub struct Report {
     pub roots: Vec<String>,
     pub clocks: HashMap<u32, Clk>,
     pub reach_top: Vec<bool>,
+    /// Clock-like nets that can float (precharged / dynamic nodes, tri-state clock
+    /// drivers). Still clock-like (they pulse with the clock), flagged because their
+    /// timing is margin-critical and they hold charge while floating.
+    pub dynamic: HashSet<u32>,
 }
 
 pub const MULTI: usize = usize::MAX;
@@ -263,7 +267,7 @@ pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -
         clocks.insert(d.net, Clk { root: roots.len() - 1, phase: Some(false) });
         pinned.insert(d.net);
     }
-    let mut rep = Report { pinned, loops, loop_of, roots, clocks, reach_top: reach };
+    let mut rep = Report { pinned, loops, loop_of, roots, clocks, reach_top: reach, dynamic: HashSet::new() };
     // ------------------------------------------------ 4-7. propagate / classify / dividers
     for _iter in 0..8 {
         propagate(ckt, &mut rep);
@@ -686,10 +690,6 @@ fn propagate(ckt: &Circuit, rep: &mut Report) {
             if ckt.ccc_of[ed.to as usize].is_some_and(|c| ckt.tables[c].is_some()) {
                 continue;
             }
-            // opaque CCC: a node that can float is dynamic, not a clock
-            if ckt.can_be_z[ed.to as usize] && rep.loop_of[ed.to as usize].is_none() {
-                continue;
-            }
             // inside a false (combinational) loop use the window function instead
             if comb_loop[ed.to as usize] && rep.loop_of[ed.to as usize] == rep.loop_of[i as usize] {
                 continue;
@@ -705,7 +705,10 @@ fn propagate(ckt: &Circuit, rep: &mut Report) {
         if ci.root != MULTI && ci.phase.is_some() {
             for &c in &in_cccs[i as usize] {
                 let cr = clocked_response(ckt, rep, c, ci.root);
-                for (o, pol) in cr {
+                for (o, pol, dynamic) in cr {
+                    if dynamic {
+                        rep.dynamic.insert(o);
+                    }
                     let li = rep.loop_of[o as usize];
                     if comb_loop[o as usize]
                         && (li == rep.loop_of[i as usize] || rep.loops[li.unwrap()].window_inputs.contains(&i))
@@ -725,10 +728,8 @@ fn propagate(ckt: &Circuit, rep: &mut Report) {
             // unknown phase / several roots: plain reachability through the CCC
             for &c in &in_cccs[i as usize] {
                 for &o in &ckt.cccs[c].outputs {
-                    if !(ckt.can_be_z[o as usize] && rep.loop_of[o as usize].is_none()) {
-                        if ckt.out_adj[i as usize].iter().any(|&e| ckt.edges[e].to == o) {
-                            outs.push((o, Pol::Unk));
-                        }
+                    if ckt.out_adj[i as usize].iter().any(|&e| ckt.edges[e].to == o) {
+                        outs.push((o, Pol::Unk));
                     }
                 }
             }
@@ -755,12 +756,13 @@ fn propagate(ckt: &Circuit, rep: &mut Report) {
 /// How each output of CCC `c` responds to clock root `root`, with every input that
 /// is a known-phase clock of that root moved together (so CK and its complement
 /// switch as a pair: a TG mux selected by CK/CKB is seen) and every other input
-/// held at each possible value. An output is a clock when, for some hold
-/// assignment, it is driven to different values at root = 0 and root = 1.
-/// A node whose floating depends on the clock (precharged / dynamic, e.g. domino)
-/// is not a clock; one that floats independently of the clock (tri-state driver
-/// whose enable is not this clock) is a gated clock.
-fn clocked_response(ckt: &Circuit, rep: &Report, c: usize, root: usize) -> Vec<(u32, Pol)> {
+/// held at each possible value. An output is clock-like when, for some hold
+/// assignment, it is driven to different values at root = 0 and root = 1: a clock
+/// in gives a clock (or clock-like pulse) out, through any logic up to storage.
+/// That covers gated clocks, clock-select muxes, tri-state clock drivers and
+/// precharged (domino) nodes. The third value is true when the output can float
+/// while this clock moves (dynamic / tri-state); such nets go to `Report::dynamic`.
+fn clocked_response(ckt: &Circuit, rep: &Report, c: usize, root: usize) -> Vec<(u32, Pol, bool)> {
     let cc = &ckt.cccs[c];
     let Some(t) = &ckt.tables[c] else { return vec![] };
     let no = cc.outputs.len();
@@ -811,12 +813,11 @@ fn clocked_response(ckt: &Circuit, rep: &Report, c: usize, root: usize) -> Vec<(
             match (v0, v1) {
                 (Val::Zero, Val::One) => p = true,
                 (Val::One, Val::Zero) => n = true,
-                (Val::Z, Val::Z) => {}
                 (Val::Z, _) | (_, Val::Z) => dynamic = true,
                 _ => {}
             }
         }
-        if dynamic || !(p || n) {
+        if !(p || n) {
             continue;
         }
         let pol = match (p, n) {
@@ -824,7 +825,7 @@ fn clocked_response(ckt: &Circuit, rep: &Report, c: usize, root: usize) -> Vec<(
             (true, false) => Pol::Pos,
             _ => Pol::Neg,
         };
-        res.push((cc.outputs[oi], pol));
+        res.push((cc.outputs[oi], pol, dynamic));
     }
     res
 }
@@ -1010,7 +1011,8 @@ impl Report {
                 Some(true) => "-",
                 None => "?",
             };
-            let _ = writeln!(s, "  clock {:<24} root={root} phase={ph}", nm(n));
+            let dy = if self.dynamic.contains(n) { " dynamic" } else { "" };
+            let _ = writeln!(s, "  clock {:<24} root={root} phase={ph}{dy}", nm(n));
         }
         for (i, l) in self.loops.iter().enumerate() {
             let _ = writeln!(
