@@ -64,6 +64,12 @@ Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집�
    자율적으로 clock되는 상태 loop는 divider root가 됩니다.
 7. Storage SCC를 clock phase 조건으로 latch core로 나누고 분류합니다:
    TransparentLatch (transparent phase 포함), ClockedRegenerative, Keeper, UnclockedBistable.
+   약한 keeper가 있는 loop도 hold phase에서 loop가 닫히면 TransparentLatch입니다 (pulsed half
+   latch). Domino처럼 precharge phase에 loop가 끊기면 Keeper로 남습니다.
+8. 동적 latch (`Report::dyn_latches`): loop가 없는 CCC 출력 중, 한 clock phase에서는 모든
+   data 값에 대해 떠 있고(hold) 다른 phase에서는 data를 따라가는 net입니다 (동적 TG / C2MOS
+   latch, TSPC). Precharge된 입력은 clock만으로 상수가 되면 phase마다 대입합니다. latch 목록에
+   `class: "DynamicLatch"`로 나옵니다.
 
 엔진 메모:
 

@@ -25,6 +25,7 @@ pub struct CtrlNet {
 
 #[derive(Debug, Clone)]
 pub struct LatchRecord {
+    /// Index into `Report::loops`; usize::MAX for a dynamic latch (no loop).
     pub loop_id: usize,
     pub class: String,
     pub root: Option<usize>,
@@ -151,6 +152,34 @@ pub fn latches(ckt: &Circuit, rep: &Report, include_unclocked: bool) -> Vec<Latc
                 divider: l.divider,
             });
         }
+    }
+    for d in &rep.dyn_latches {
+        let mut outs: BTreeSet<u32> = BTreeSet::new();
+        for &e in &ckt.out_adj[d.net as usize] {
+            let t = ckt.edges[e].to;
+            if ckt.ccc_of[t as usize] != ckt.ccc_of[d.net as usize] {
+                outs.insert(t);
+            }
+        }
+        out.push(LatchRecord {
+            loop_id: usize::MAX,
+            class: "DynamicLatch".into(),
+            root: Some(d.root),
+            transparent_when: Some(d.transparent_when),
+            ctrl: d
+                .ctrl
+                .iter()
+                .map(|&n| {
+                    let c: Clk = rep.clocks[&n];
+                    CtrlNet { net: n, root: Some(c.root), inverted: c.phase }
+                })
+                .collect(),
+            data: d.data.clone(),
+            storage: vec![d.net],
+            out: outs.into_iter().collect(),
+            samples_clock: d.data.iter().any(|i| rep.clocks.contains_key(i) && !rep.dynamic.contains(i)),
+            divider: false,
+        });
     }
     out
 }

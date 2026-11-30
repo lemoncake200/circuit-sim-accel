@@ -3,6 +3,7 @@ use std::time::Instant;
 
 const USAGE: &str = "usage: latchfind FILE.cdl... [--top SUBCKT] [--config rules.cfg] --clock CK [--clock WCK]
                  [--latches OUT.jsonl|-] [--all] [--report] [--timing] [--cache FILE] [--cone]
+  --clock     TOP clock net; CK_t:CK_c declares a differential pair (one root, CK_c inverted)
   --latches   write one JSON line per clocked latch (data / ctrl / storage / out nets)
   --all       also list unclocked bistables (SR latches) in --latches
   --report    print the full loop/clock report (default when --latches is not given)

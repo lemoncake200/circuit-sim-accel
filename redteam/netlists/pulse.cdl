@@ -1,0 +1,91 @@
+* ---------------------------------------------------------------- pulses
+* P1. Chop with an RC delay (poly resistor + cap) instead of an inverter chain.
+.SUBCKT Q_RCCHOP CK D Q VDD VSS
+XI0 CK ckb VDD VSS INV
+R1 ckb rc 20k
+C1 rc VSS 50f
+XI1 rc rcd VDD VSS INV
+XI2 rcd rcdb VDD VSS INV
+XN CK rcdb PB VDD VSS NAND2
+XO PB P VDD VSS INV
+XL D Q P PB VDD VSS TGLAT
+.ENDS
+
+* P2. Chop whose delay path contains a Schmitt trigger (noise-immune delay).
+.SUBCKT Q_SCHCHOP CK D Q VDD VSS
+XS CK s1 VDD VSS SCHMITT
+XD1 s1 s2 VDD VSS DINV
+XD2 s2 s3 VDD VSS DINV
+XN CK s3 PB VDD VSS NAND2
+XO PB P VDD VSS INV
+XL D Q P PB VDD VSS TGLAT
+.ENDS
+
+* P3. Column pulse from a latched command: RD is captured by a DFF on CK, the
+*     captured level is chopped into a pulse (no clock in the stem), and the
+*     pulse clocks the column-address latch.
+.SUBCKT Q_CMDPULSE CK RD CA Q VDD VSS
+XF RD rdl CK VDD VSS DFF
+XD0 rdl e1 VDD VSS DINV
+XD1 e1 e2 VDD VSS DINV
+XD2 e2 e3 VDD VSS DINV
+XN rdl e3 PB VDD VSS NAND2
+XO PB P VDD VSS INV
+XL CA Q P PB VDD VSS TGLAT
+.ENDS
+
+* P4. Self-resetting CMOS (SRCMOS) pulse: a precharged node discharged by CK,
+*     its output delayed back to the precharge PMOS (Chappell, JSSC 1991).
+.SUBCKT Q_SRCMOS CK D Q VDD VSS
+MPR dn rstb VDD VDD pch W=2u L=0.1u
+MNE dn CK VSS VSS nch W=2u L=0.1u
+XO dn P VDD VSS INV
+XD0 P r1 VDD VSS DINV
+XD1 r1 r2 VDD VSS DINV
+XD2 r2 rstb VDD VSS DINV
+MPK dn P VDD VDD pch W=0.2u L=0.5u
+XPB P PB VDD VSS INV
+XL D Q P PB VDD VSS TGLAT
+.ENDS
+
+* P5. Chop with MOS-capacitor loaded delay stages (d = s MOS caps).
+.SUBCKT Q_MOSCAP CK D Q VDD VSS
+XD0 CK c1 VDD VSS INV
+MC1 VSS c1 VSS VSS nch W=4u L=1u
+XD1 c1 c2 VDD VSS INV
+MC2 VSS c2 VSS VSS nch W=4u L=1u
+XD2 c2 c3 VDD VSS INV
+MC3 VSS c3 VSS VSS nch W=4u L=1u
+XN CK c3 PB VDD VSS NAND2
+XO PB P VDD VSS INV
+XL D Q P PB VDD VSS TGLAT
+.ENDS
+
+* P6. Replica-delay timing: the pulse ends when a replica (precharged, slowly
+*     discharged) node crosses an inverter threshold (self-timed SAE in
+*     memories, Amrutur & Horowitz JSSC 1998).
+.SUBCKT Q_REPLICA CK D Q VDD VSS
+MPP rbl CK VDD VDD pch W=1u L=0.1u
+MND rbl CK VSS VSS nch W=0.2u L=1u
+C1 rbl VSS 100f
+XI rbl rd VDD VSS INV
+XIB rd rdb VDD VSS INV
+XN CK rdb PB VDD VSS NAND2
+XO PB P VDD VSS INV
+XL D Q P PB VDD VSS TGLAT
+.ENDS
+
+* P7. Pulse generator as target cell (amsplan): CK -> PGEN -> pulse clocks a
+*     latch; input data latched by a DFF.
+.SUBCKT PGEN CK P PB VDD VSS
+XD0 CK d1 VDD VSS DINV
+XD1 d1 d2 VDD VSS DINV
+XD2 d2 d3 VDD VSS DINV
+XN CK d3 PB VDD VSS NAND2
+XO PB P VDD VSS INV
+.ENDS
+.SUBCKT Q_PGTARGET CK D Q VDD VSS
+XPG CK P PB VDD VSS PGEN
+XF D dl CK VDD VSS DFF
+XL dl Q P PB VDD VSS TGLAT
+.ENDS
