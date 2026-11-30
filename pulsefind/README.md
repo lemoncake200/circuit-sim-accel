@@ -53,8 +53,5 @@ Net names are flat names (top-most name of each net, `inst/net` inside instances
 ## Limits
 
 - Pulse width is in stages, not ps; whether a short pulse survives needs W/L or simulation.
-- One driver feeding the pass-gate inputs of ~4+ latches merges them into one CCC above
-  latchfind's 14-input limit; those latches are lost (85/100 found at 4 per driver,
-  23/100 at 8). Fix belongs in latchfind's CCC tabulation.
-- Flat only; about 6.8 s for 1,600 latch instances on a buffer tree (slightly superlinear).
+- Flat only; 400 latch instances on a buffer tree take about 0.34 s (with one driver feeding 8 latches: all found, since latchfind cuts CCCs at static-gate outputs).
 - Domino/precharge pulses and loops inside a delay path (Schmitt) are not handled.
