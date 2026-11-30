@@ -1,0 +1,97 @@
+# Build + test with the company toolchain (rustc 1.88.0) and on an RHEL 8
+# compatible system (Rocky Linux 8, glibc 2.28, WebKitGTK 4.0).
+# Versions and package names live in ci/env.sh; the steps are plain scripts in ci/
+# so the same commands can be run by hand on a company machine.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  backend:
+    name: backend crates (ubuntu, rustc pinned)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install pinned toolchain
+        run: |
+          . ci/env.sh
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            **/target
+          key: backend-${{ runner.os }}-${{ hashFiles('ci/env.sh', '**/Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: backend-${{ runner.os }}-
+      - run: ci/crates.sh backend
+
+  el8:
+    name: RHEL 8 compatible (Rocky 8) build, test, GUI smoke
+    runs-on: ubuntu-latest
+    container: rockylinux:8
+    steps:
+      - uses: actions/checkout@v7
+      - name: System packages (dnf)
+        run: |
+          . ci/env.sh
+          dnf -y -q install $EL8_BUILD_PACKAGES $EL8_SMOKE_PACKAGES
+          cat /etc/redhat-release; ldd --version | head -1
+          pkg-config --modversion webkit2gtk-4.0 gtk+-3.0
+      - name: Rust toolchain (pinned)
+        run: |
+          . ci/env.sh
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain "$RUST_VERSION" -c clippy -c rustfmt
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            **/target
+          key: el8-${{ hashFiles('ci/env.sh', '**/Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: el8-
+      - name: Build and test all crates
+        run: ci/crates.sh all
+      - name: GUI lint (fmt, clippy)
+        working-directory: gui
+        run: |
+          . ../ci/env.sh
+          cargo "+$RUST_VERSION" fmt --check
+          cargo "+$RUST_VERSION" clippy --locked --all-targets -- -D warnings
+      - name: GUI release build
+        working-directory: gui
+        run: |
+          . ../ci/env.sh
+          cargo "+$RUST_VERSION" build --locked --release
+      - name: GUI smoke test (Xvfb)
+        run: ci/gui-smoke.sh gui/target/release/mlsgui
+      - name: Package
+        run: |
+          mkdir -p dist/mlsgui
+          cp gui/target/release/mlsgui dist/mlsgui/
+          cp -r gui/env/example dist/mlsgui/env
+          cp gui/env/README.md dist/mlsgui/env/
+          cp gui/README.md dist/mlsgui/
+          tar -C dist -czf mlsgui-el8-x86_64.tar.gz mlsgui
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mlsgui-el8-x86_64
+          path: mlsgui-el8-x86_64.tar.gz
+          retention-days: 30

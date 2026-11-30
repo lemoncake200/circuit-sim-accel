@@ -1,0 +1,36 @@
+[package]
+name = "mlsgui"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "Desktop GUI (Tauri v1) for choosing a target cell and boundary latches, and generating an AMS setup"
+publish = false
+
+# GUI-independent logic lives in the library (src/lib.rs, no Tauri types),
+# so it can be tested headless and later moved to its own crate.
+[lib]
+name = "mlsgui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mlsgui"
+path = "src/main.rs"
+
+[dependencies]
+latchfind = { path = "../latchfind" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Tauri v1 on purpose: v2 needs webkit2gtk-4.1, which RHEL 8 does not ship. See README.md.
+tauri = { version = "1.8", features = [] }
+
+[build-dependencies]
+tauri-build = { version = "1.5", features = [] }
+
+[features]
+# `custom-protocol` embeds ui/ into the binary, so `cargo build` alone gives a
+# working app (no Node, no tauri-cli, no dev server). Keep it on by default.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+strip = true
