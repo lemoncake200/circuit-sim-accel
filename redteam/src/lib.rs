@@ -19,7 +19,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 pub const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/netlists/");
 
 /// Files loaded for every case (cells first). Each case picks its own top cell.
-pub const FILES: &[&str] = &["lib.cdl", "clocking.cdl", "storage.cdl", "dram.cdl", "supply.cdl", "pulse.cdl", "tree.cdl"];
+pub const FILES: &[&str] = &["lib.cdl", "clocking.cdl", "storage.cdl", "dram.cdl", "supply.cdl", "pulse.cdl", "tree.cdl", "cone.cdl"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -313,4 +313,16 @@ pub fn cone_misses(top: &str, clocks: &[&str], rules: Option<&str>) -> Result<Ve
         .filter(|f| !cone.iter().any(|c| c.iter().any(|n| f.contains(n))))
         .map(|f| f.join("+"))
         .collect())
+}
+
+/// Instances `--cone` expands / leaves closed for a top cell.
+pub fn cone_stats(top: &str, clocks: &[&str]) -> Result<(usize, usize), String> {
+    let cfg = Config::parse(&std::fs::read_to_string(format!("{DIR}rules.cfg")).map_err(|e| e.to_string())?)?;
+    let texts: Vec<String> =
+        FILES.iter().map(|f| std::fs::read_to_string(format!("{DIR}{f}")).map_err(|e| format!("{f}: {e}"))).collect::<Result<_, _>>()?;
+    let clocks: Vec<String> = clocks.iter().map(|s| s.to_string()).collect();
+    let lib = cdl::parse_all(&texts)?;
+    let mut cache = latchfind::cache::CccCache::default();
+    let (_, _, st) = latchfind::cone::run(&lib, Some(top), &cfg, &clocks, &mut cache)?;
+    Ok((st.opened, st.closed))
 }
