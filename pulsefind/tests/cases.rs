@@ -164,6 +164,7 @@ fn mixed_flip_flop_pulsed_latch_and_plain_sr() {
     let master = latch_with_input(&c, &o, "DIN");
     assert_eq!((master.root.as_str(), master.transparent_when), ("CK", Some(false)));
 }
+<<<<<<< HEAD
 
 // ---------------- paths through muxes and tri-states ----------------
 
@@ -223,3 +224,5 @@ fn pulse_from_data_net_clocks_a_latch() {
     assert_eq!(o.latches[0].root, "PULSE0");
     assert_eq!(names(&c, &o.latches[0].data), ["DI"]);
 }
+=======
+>>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
