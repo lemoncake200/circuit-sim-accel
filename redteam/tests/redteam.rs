@@ -37,3 +37,14 @@ fn cone_matches_full() {
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+/// Cone size: K_UNCLOCKED is one DFF on CK beside 20 unclocked SR latches and 5
+/// free rings. The DFF needs about a dozen instances opened. Known: the SR latches
+/// lie on directed cycles through small cells and are opened too (about 60 extra).
+/// When that is fixed, this test fails: set `INFLATED` to false.
+#[test]
+fn cone_leaves_unclocked_logic_closed() {
+    const INFLATED: bool = true;
+    let (opened, _closed) = redteam::cone_stats("K_UNCLOCKED", &["CK"]).unwrap();
+    assert_eq!(opened > 20, INFLATED, "K_UNCLOCKED: cone opened {opened} instances");
+}
