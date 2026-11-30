@@ -1,0 +1,24 @@
+* PLL as one subckt (for --cone): its output clock is generated behind the
+* PFD latch, so the cone reaches it only through an `open = PLL` rule.
+.SUBCKT PLL CK DIN oc ocb VDD VSS
+XB1 CK ckb VDD VSS INV
+XB2 ckb ckbuf VDD VSS INV
+XD DIN dd VDD VSS INV
+XP dd up ckbuf ckb VDD VSS TGLAT
+XCP up cp VDD VSS INV
+R1 cp ctl 10k
+C1 ctl VSS 1p
+XV1 s3 s1 ctl VDD VSS CSINV
+XV2 s1 s2 ctl VDD VSS CSINV
+XV3 s2 s3 ctl VDD VSS CSINV
+XO1 s3 ocb VDD VSS INV
+XO2 ocb oc VDD VSS INV
+.ENDS
+.SUBCKT TOP CK DIN DIN2 Q3 VDD VSS
+XPLL CK DIN oc ocb VDD VSS PLL
+XD2 DIN2 dd2 VDD VSS INV
+XL dd2 Q3 oc ocb VDD VSS TGLAT
+XR1 r3 r1 VDD VSS INV
+XR2 r1 r2 VDD VSS INV
+XR3 r2 r3 VDD VSS INV
+.ENDS

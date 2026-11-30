@@ -512,7 +512,8 @@ impl Circuit {
             src_used[*s as usize] = true;
         }
         // black-box ports are observed by the macro: treat them as used outputs
-        for &(_, inst) in &flat.blackboxes {
+        // (closed instances of a cone run likewise)
+        for inst in flat.blackboxes.iter().map(|b| b.1).chain(flat.closed.iter().copied()) {
             for &(_, p) in &flat.instances[inst].ports {
                 src_used[p as usize] = true;
             }

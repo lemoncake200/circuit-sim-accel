@@ -11,6 +11,7 @@
 //! std_cell.NAND2 = SG_ND2.*
 //! std_cell       = SG_.*              # untyped standard cell
 //! blackbox       = ARRAY_.*|ANA_.*    # subckts not flattened (cell arrays, analog macros)
+//! open           = PLL_.*|DLL_.*      # --cone: always expand (clocks generated behind storage)
 //! ```
 //!
 //! A black-boxed instance is not flattened. Its ports are tied to one hub net
@@ -35,6 +36,9 @@ pub struct Config {
     /// (gate type, pattern); type is "" when untyped.
     pub std_cell: Vec<(String, Regex)>,
     pub blackbox: Vec<Regex>,
+    /// `--cone` mode: subckts always expanded (e.g. PLL/DLL, whose output clock
+    /// is generated behind storage and is not reached by clock propagation).
+    pub open: Vec<Regex>,
 }
 
 fn whole(p: &str) -> Result<Regex, String> {
@@ -43,7 +47,7 @@ fn whole(p: &str) -> Result<Regex, String> {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { supply: vec![whole("[Vv].*").unwrap()], nmos: vec![], pmos: vec![], std_cell: vec![], blackbox: vec![] }
+        Config { supply: vec![whole("[Vv].*").unwrap()], nmos: vec![], pmos: vec![], std_cell: vec![], blackbox: vec![], open: vec![] }
     }
 }
 
@@ -63,6 +67,7 @@ impl Config {
                 "pmos" => c.pmos.push(re),
                 "std_cell" => c.std_cell.push((String::new(), re)),
                 "blackbox" => c.blackbox.push(re),
+                "open" => c.open.push(re),
                 k if k.starts_with("std_cell.") => c.std_cell.push((k["std_cell.".len()..].to_string(), re)),
                 other => return Err(format!("line {}: unknown key {other}", no + 1)),
             }
@@ -86,6 +91,10 @@ impl Config {
             (false, true) => Some(true),
             _ => None,
         }
+    }
+
+    pub fn is_open(&self, subckt: &str) -> bool {
+        self.open.iter().any(|r| r.is_match(subckt))
     }
 
     pub fn is_blackbox(&self, subckt: &str) -> bool {
