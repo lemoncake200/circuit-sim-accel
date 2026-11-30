@@ -64,11 +64,8 @@ pub struct Finding {
     pub root: String,
     /// Stages from the root to the stem.
     pub stem_stage: u32,
-<<<<<<< HEAD
     /// The stem is a clock-tree net (else a data net, e.g. address-transition detector).
     pub from_clock: bool,
-=======
->>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
     /// Side-input values under which pulses occur, when not all of them do.
     pub condition: Option<String>,
     pub pulses: Vec<Pulse>,
@@ -77,26 +74,18 @@ pub struct Finding {
 }
 
 pub struct Options {
-<<<<<<< HEAD
     /// Search depth (stages) from clock-tree stems.
     pub depth: usize,
     /// Search depth from non-clock stems (pulses made from data, e.g. address-transition
     /// detectors); 0 disables.
     pub data_depth: usize,
-=======
-    pub depth: usize,
->>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
     pub max_side: usize,
     pub min_width_intentional: u32,
 }
 
 impl Default for Options {
     fn default() -> Self {
-<<<<<<< HEAD
         Options { depth: 48, data_depth: 16, max_side: 6, min_width_intentional: 3 }
-=======
-        Options { depth: 48, max_side: 6, min_width_intentional: 3 }
->>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
     }
 }
 
@@ -128,13 +117,10 @@ pub struct Detector<'a> {
     rep: &'a Report,
     opt: Options,
     stage: Vec<u32>,
-<<<<<<< HEAD
     /// net -> (successor, polarity): latchfind's edges plus structural ones.
     succ: Vec<Vec<(u32, Pol)>>,
     /// net -> (predecessor, polarity).
     pred: Vec<Vec<(u32, Pol)>>,
-=======
->>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
 }
 
 impl<'a> Detector<'a> {
@@ -158,7 +144,6 @@ impl<'a> Detector<'a> {
                 }
             }
         }
-<<<<<<< HEAD
         // latchfind's edges come from single-input sensitivity. An input that only acts
         // together with its complement (TG mux select S and !S, tri-state EN/ENB) can get no
         // edge at all, so every other input -> output pair of a tabulated CCC is added as a
@@ -186,9 +171,6 @@ impl<'a> Detector<'a> {
             }
         }
         Detector { ckt, g, rep, opt, stage, succ, pred }
-=======
-        Detector { ckt, g, rep, opt, stage }
->>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
     }
 
     fn in_loop(&self, n: u32) -> bool {
@@ -199,11 +181,7 @@ impl<'a> Detector<'a> {
         match self.rep.clocks.get(&n) {
             Some(c) if c.root != MULTI => self.rep.roots[c.root].clone(),
             Some(_) => "multi".into(),
-<<<<<<< HEAD
             None => "data".into(),
-=======
-            None => String::new(),
->>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
         }
     }
 
@@ -220,7 +198,6 @@ impl<'a> Detector<'a> {
     // ---------------- A/B ----------------
     fn open_loop(&self) -> Vec<Finding> {
         let ckt = self.ckt;
-<<<<<<< HEAD
         let mut best: BTreeMap<u32, ((u8, u8, u32), Finding)> = BTreeMap::new();
         let nn = ckt.flat.net_names.len() as u32;
         let stems: Vec<(u32, usize)> = (0..nn)
@@ -236,18 +213,6 @@ impl<'a> Detector<'a> {
             })
             .collect();
         for &(s, max_depth) in &stems {
-=======
-        let mut best: BTreeMap<u32, ((u8, u32), Finding)> = BTreeMap::new();
-        let mut stems: Vec<u32> = self
-            .rep
-            .clocks
-            .keys()
-            .copied()
-            .filter(|&n| !self.in_loop(n) && self.g.fanout[n as usize].len() >= 2)
-            .collect();
-        stems.sort();
-        for &s in &stems {
->>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
             let mut bitsm: BTreeMap<u32, u8> = BTreeMap::new();
             let mut depth: BTreeMap<u32, u32> = BTreeMap::new();
             bitsm.insert(s, 1);
@@ -255,7 +220,6 @@ impl<'a> Detector<'a> {
             let mut q = VecDeque::from([s]);
             while let Some(x) = q.pop_front() {
                 let dx = depth[&x];
-<<<<<<< HEAD
                 if dx as usize >= max_depth || (x != s && self.in_loop(x)) {
                     continue;
                 }
@@ -264,18 +228,6 @@ impl<'a> Detector<'a> {
                     let ob = bitsm.get(&o).copied().unwrap_or(0);
                     let od = depth.get(&o).copied().unwrap_or(u32::MAX);
                     let nb = ob | compose(bx, pol);
-=======
-                if dx as usize >= self.opt.depth || (x != s && self.in_loop(x)) {
-                    continue;
-                }
-                let bx = bitsm[&x];
-                for &e in &ckt.out_adj[x as usize] {
-                    let ed = &ckt.edges[e];
-                    let o = ed.to;
-                    let ob = bitsm.get(&o).copied().unwrap_or(0);
-                    let od = depth.get(&o).copied().unwrap_or(u32::MAX);
-                    let nb = ob | compose(bx, ed.pol);
->>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
                     let nd = od.min(dx + 1);
                     if nb != ob || nd != od {
                         bitsm.insert(o, nb);
@@ -289,46 +241,28 @@ impl<'a> Detector<'a> {
                     continue;
                 }
                 let Some(c) = ckt.ccc_of[r as usize] else { continue };
-<<<<<<< HEAD
                 // (parity bits of the input, bits after the gate)
                 let contrib: Vec<(u8, u8)> = self.pred[r as usize]
                     .iter()
                     .filter(|(f, _)| bitsm.contains_key(f) && (!self.in_loop(*f) || *f == s))
                     .map(|&(f, pol)| (bitsm[&f], compose(bitsm[&f], pol)))
                     .filter(|&(_, b)| b != 0)
-=======
-                let contrib: Vec<u8> = ckt.in_adj[r as usize]
-                    .iter()
-                    .map(|&e| &ckt.edges[e])
-                    .filter(|ed| bitsm.contains_key(&ed.from) && (!self.in_loop(ed.from) || ed.from == s))
-                    .map(|ed| compose(bitsm[&ed.from], ed.pol))
-                    .filter(|&b| b != 0)
->>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
                     .collect();
                 let _ = c;
                 if contrib.len() < 2 {
                     continue;
                 }
-<<<<<<< HEAD
                 let all = contrib.iter().fold(0, |a, b| a | b.1);
                 // First point where both parities meet: each branch arrives with one parity
                 // (a binate gate such as a mux with the stem as select may create both),
                 // so nets that merely inherit an earlier reconvergence are skipped.
                 let opposite = all == 3 && contrib.iter().all(|&(b, _)| b != 3);
-=======
-                let all = contrib.iter().fold(0, |a, b| a | b);
-                let opposite = all == 3 && contrib.iter().all(|&b| b != 3);
->>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
                 let same = all != 3;
                 if !(opposite || same) {
                     continue;
                 }
                 if let Some(f) = self.reconv(s, r, &bitsm, opposite) {
-<<<<<<< HEAD
                     let key = (rank(&f), f.from_clock as u8, self.stage[s as usize].min(10_000));
-=======
-                    let key = (rank(&f), self.stage[s as usize].min(10_000));
->>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
                     let keep = match best.get(&r) {
                         Some((k, _)) => key > *k,
                         None => true,
@@ -350,18 +284,12 @@ impl<'a> Detector<'a> {
             if x == s || !cone.insert(x) {
                 continue;
             }
-<<<<<<< HEAD
             for &(i, _) in &self.pred[x as usize] {
-=======
-            for &e in &ckt.in_adj[x as usize] {
-                let i = ckt.edges[e].from;
->>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
                 if i == s || (fwd.contains_key(&i) && !self.in_loop(i)) {
                     st.push(i);
                 }
             }
         }
-<<<<<<< HEAD
         let mut region: BTreeSet<usize> = cone.iter().filter_map(|&x| ckt.ccc_of[x as usize]).collect();
         let side_of = |region: &BTreeSet<usize>| -> Vec<u32> {
             let driven: HashSet<u32> = region.iter().flat_map(|&c| ckt.cccs[c].outputs.iter().copied()).collect();
@@ -397,19 +325,6 @@ impl<'a> Detector<'a> {
         }
         let side = side_of(&region);
         let region: Vec<usize> = region.into_iter().collect();
-=======
-        let region: Vec<usize> =
-            cone.iter().filter_map(|&x| ckt.ccc_of[x as usize]).collect::<BTreeSet<_>>().into_iter().collect();
-        let mut side: BTreeSet<u32> = BTreeSet::new();
-        for &c in &region {
-            for &i in &ckt.cccs[c].inputs {
-                if i != s && !cone.contains(&i) {
-                    side.insert(i);
-                }
-            }
-        }
-        let side: Vec<u32> = side.into_iter().collect();
->>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
         let enumerate = side.len() <= self.opt.max_side;
         let combos = if enumerate { 1usize << side.len() } else { 1 };
         let tmax = 4 * self.opt.depth as u32 + 16;
@@ -421,40 +336,24 @@ impl<'a> Detector<'a> {
             }
             sim.run(&ch, tmax).settled.then_some(sim)
         };
-<<<<<<< HEAD
         // Per side-input assignment ("mode"): is R's steady state independent of the stem,
         // and does a stem edge produce a pulse on R?
         let mut binary_modes = 0usize;
         let mut dep_modes = 0usize;
-=======
-        let mut dc_dep = false;
-        let mut dc_binary = false;
->>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
         let mut pulses: Vec<Pulse> = vec![];
         let mut enables: BTreeSet<String> = BTreeSet::new();
         let mut arrivals: Vec<(u32, u32)> = vec![];
         for sa in 0..combos {
-<<<<<<< HEAD
             let Some(s0) = settle(Val::Zero, sa) else { continue };
             let Some(s1) = settle(Val::One, sa) else { continue };
-=======
-            let s0 = settle(Val::Zero, sa)?;
-            let s1 = settle(Val::One, sa)?;
->>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
             let (r0, r1) = (s0.get(r), s1.get(r));
             if !r0.is_bin() || !r1.is_bin() {
                 continue;
             }
-<<<<<<< HEAD
             binary_modes += 1;
             let dep = r0 != r1;
             if dep {
                 dep_modes += 1;
-=======
-            dc_binary = true;
-            if r0 != r1 {
-                dc_dep = true;
->>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
             }
             let mut arr = (0, 0);
             for (edge, mut sim, to) in [(Edge::Rise, s0, Val::One), (Edge::Fall, s1, Val::Zero)] {
@@ -466,11 +365,7 @@ impl<'a> Detector<'a> {
                     Edge::Rise => arr.0 = last,
                     Edge::Fall => arr.1 = last,
                 }
-<<<<<<< HEAD
                 if let (false, Some((level, start, width))) = (dep, pulse_of(&w, init)) {
-=======
-                if let Some((level, start, width)) = pulse_of(&w, init) {
->>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
                     if !pulses.iter().any(|p| p.edge == edge) {
                         pulses.push(Pulse { edge, level, start, width });
                     }
@@ -481,7 +376,6 @@ impl<'a> Detector<'a> {
                     }
                 }
             }
-<<<<<<< HEAD
             if dep {
                 arrivals.push(arr);
             }
@@ -496,38 +390,18 @@ impl<'a> Detector<'a> {
         if !pulses.is_empty() && dep_modes > 0 {
             detail += ", passes the stem through in the other modes (mode-dependent)";
         }
-=======
-            arrivals.push(arr);
-        }
-        if !dc_binary {
-            return None;
-        }
-        let condition = (!enables.is_empty() && enables.len() < combos)
-            .then(|| enables.into_iter().collect::<Vec<_>>().join(" | "));
-        let mut detail = format!("{} side input(s)", side.len());
->>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
         if !enumerate {
             detail += " (not enumerated: X)";
         }
         let minw = pulses.iter().map(|p| p.width).min().unwrap_or(0);
-<<<<<<< HEAD
         let (kind, confidence) = if opposite && !pulses.is_empty() {
             if minw >= self.opt.min_width_intentional {
-=======
-        let (kind, confidence) = if opposite && !dc_dep {
-            if pulses.is_empty() {
-                (Kind::RedundantNoPulse, "low")
-            } else if minw >= self.opt.min_width_intentional {
->>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
                 (Kind::PulseGen, "high")
             } else {
                 (Kind::PulseGen, "low")
             }
-<<<<<<< HEAD
         } else if opposite && dep_modes == 0 {
             (Kind::RedundantNoPulse, "low")
-=======
->>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
         } else if opposite {
             (Kind::BinateLogic, "n/a")
         } else {
@@ -544,10 +418,7 @@ impl<'a> Detector<'a> {
             stem: Some(s),
             root: self.root_name(s),
             stem_stage: self.stage[s as usize],
-<<<<<<< HEAD
             from_clock: self.rep.clocks.contains_key(&s),
-=======
->>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
             condition,
             pulses,
             confidence,
@@ -610,10 +481,7 @@ impl<'a> Detector<'a> {
                 stem,
                 root: stem.map(|s| self.root_name(s)).unwrap_or_default(),
                 stem_stage: stem.map(|s| self.stage[s as usize]).unwrap_or(u32::MAX),
-<<<<<<< HEAD
                 from_clock: stem.is_some_and(|s| self.rep.clocks.contains_key(&s)),
-=======
->>>>>>> 0cf8e9436bda15ac3fdead5883ad638cb85fd18b
                 condition: None,
                 pulses,
                 confidence,
