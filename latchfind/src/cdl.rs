@@ -9,6 +9,7 @@
 //! Ignored: `D`, other elements, `$...` tokens, other dot-directives.
 
 use crate::config::Config;
+use crate::fx::FxHashMap;
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,8 +38,21 @@ pub struct Flat {
     pub is_supply: Vec<bool>,
     pub devices: Vec<Device>,
     pub top_ports: Vec<u32>,
+    /// Every subckt instance in the flattened hierarchy (depth-first order).
+    pub instances: Vec<Instance>,
+    /// Black-boxed instances (not flattened): hub net id + the instance index in `instances`.
+    pub blackboxes: Vec<(u32, usize)>,
     /// Instances of subckts matching `std_cell` patterns: (instance path, master, gate type).
     pub std_cells: Vec<(String, String, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Instance {
+    /// Hierarchical path, e.g. "XA/XB".
+    pub path: String,
+    pub master: String,
+    /// (master port name, flat net id), in port order.
+    pub ports: Vec<(String, u32)>,
 }
 
 impl Flat {
@@ -212,7 +226,7 @@ impl Library {
     /// the last subckt that nobody instantiates.
     pub fn flatten(&self, top: Option<&str>, cfg: &Config) -> Result<Flat, String> {
         let mut f = Flat::default();
-        let mut names: HashMap<String, u32> = HashMap::new();
+        let mut names: FxHashMap<String, u32> = FxHashMap::default();
         let top_sub: Subckt;
         let mut map = HashMap::new();
         let top_name = match top {
@@ -256,7 +270,7 @@ impl Library {
     fn inst(
         &self,
         f: &mut Flat,
-        names: &mut HashMap<String, u32>,
+        names: &mut FxHashMap<String, u32>,
         sub: &Subckt,
         prefix: &str,
         map: &HashMap<String, u32>,
@@ -266,7 +280,7 @@ impl Library {
         if depth > 200 {
             return Err("hierarchy too deep / recursive".into());
         }
-        let get = |f: &mut Flat, names: &mut HashMap<String, u32>, n: &str| -> u32 {
+        let get = |f: &mut Flat, names: &mut FxHashMap<String, u32>, n: &str| -> u32 {
             let id = if let Some(&id) = map.get(n) {
                 id
             } else if self.globals.iter().any(|g| g == n) {
@@ -305,8 +319,18 @@ impl Library {
                         }
                         sub_map.insert(p.clone(), id);
                     }
+                    f.instances.push(Instance {
+                        path: format!("{prefix}{name}"),
+                        master: master.clone(),
+                        ports: m.ports.iter().map(|p| (p.clone(), sub_map[p])).collect(),
+                    });
                     if let Some(t) = cfg.std_cell_type(master) {
                         f.std_cells.push((format!("{prefix}{name}"), master.clone(), t.to_string()));
+                    }
+                    if cfg.is_blackbox(master) {
+                        let hub = new_net(f, names, &format!("{prefix}{name}/__blackbox__"));
+                        f.blackboxes.push((hub, f.instances.len() - 1));
+                        continue;
                     }
                     self.inst(f, names, m, &format!("{prefix}{name}/"), &sub_map, depth + 1, cfg)?;
                 }
@@ -316,7 +340,7 @@ impl Library {
     }
 }
 
-fn new_net(f: &mut Flat, names: &mut HashMap<String, u32>, full: &str) -> u32 {
+fn new_net(f: &mut Flat, names: &mut FxHashMap<String, u32>, full: &str) -> u32 {
     if let Some(&id) = names.get(full) {
         return id;
     }

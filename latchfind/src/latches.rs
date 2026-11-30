@@ -1,0 +1,201 @@
+//! Latch list: the project's end product. For every clocked storage core,
+//! the nets a partitioner needs to cut at:
+//!
+//! - `ctrl`    : clock-like nets controlling the core, with root and phase
+//! - `data`    : where data enters. Channel entry first (the far side of a
+//!               clock-gated pass device, e.g. a TG input), else the gate
+//!               inputs the core is data-sensitive to (C2MOS input)
+//! - `storage` : the loop nets themselves
+//! - `out`     : nets driven from the storage nets outside the core's CCCs
+//!
+//! Output is JSON Lines (one latch per line), written without serde.
+
+use crate::analysis::{Clk, CoreClass, Report, MULTI};
+use crate::cdl::DevKind;
+use crate::circuit::Circuit;
+use std::collections::{BTreeSet, HashSet};
+
+#[derive(Debug, Clone)]
+pub struct CtrlNet {
+    pub net: u32,
+    pub root: Option<usize>,
+    /// Some(false): net = root, Some(true): net = !root, None: unknown
+    pub inverted: Option<bool>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LatchRecord {
+    pub loop_id: usize,
+    pub class: String,
+    pub root: Option<usize>,
+    pub transparent_when: Option<bool>,
+    pub ctrl: Vec<CtrlNet>,
+    pub data: Vec<u32>,
+    pub storage: Vec<u32>,
+    pub out: Vec<u32>,
+    pub samples_clock: bool,
+    pub divider: bool,
+}
+
+/// All storage cores that have at least one clock-like control input.
+/// `include_unclocked` also lists SR latches / bistables without clocks.
+pub fn latches(ckt: &Circuit, rep: &Report, include_unclocked: bool) -> Vec<LatchRecord> {
+    let mut out = vec![];
+    let sup = &ckt.flat.is_supply;
+    let devs = &ckt.flat.devices;
+    // channel degree of each net (for "is this an internal stack node")
+    let mut chan_deg = vec![0u32; sup.len()];
+    for d in devs {
+        match d.kind {
+            DevKind::Mos => {
+                chan_deg[d.pins[0] as usize] += 1;
+                chan_deg[d.pins[2] as usize] += 1;
+            }
+            DevKind::Res => {
+                chan_deg[d.pins[0] as usize] += 1;
+                chan_deg[d.pins[1] as usize] += 1;
+            }
+            DevKind::Cap => {}
+        }
+    }
+    let top: HashSet<u32> = ckt.flat.top_ports.iter().copied().collect();
+    let stack_node = |n: u32| !ckt.gate_used[n as usize] && !top.contains(&n) && chan_deg[n as usize] <= 2;
+
+    for (li, l) in rep.loops.iter().enumerate() {
+        if !l.storage() {
+            continue;
+        }
+        for core in &l.cores {
+            let (class, root, tw) = match &core.class {
+                CoreClass::TransparentLatch { root, transparent_when } => {
+                    ("TransparentLatch".to_string(), Some(*root), Some(*transparent_when))
+                }
+                CoreClass::Keeper { .. } => continue, // dynamic node keeper, not a latch
+                CoreClass::UnclockedBistable if !include_unclocked => continue,
+                other => (format!("{other:?}"), None, None),
+            };
+            if core.clock_inputs.is_empty() && !include_unclocked {
+                continue;
+            }
+            let set: HashSet<u32> = core.nets.iter().copied().collect();
+            let cccs: BTreeSet<usize> = core.nets.iter().filter_map(|&n| ckt.ccc_of[n as usize]).collect();
+            let ctrl_set: HashSet<u32> = core.clock_inputs.iter().copied().collect();
+            let ctrl: Vec<CtrlNet> = core
+                .clock_inputs
+                .iter()
+                .map(|&n| {
+                    let c: Clk = rep.clocks[&n];
+                    CtrlNet { net: n, root: (c.root != MULTI).then_some(c.root), inverted: c.phase }
+                })
+                .collect();
+            // data via channel: far side of devices gated by a ctrl net
+            let mut data: BTreeSet<u32> = BTreeSet::new();
+            for &c in &cccs {
+                for &d in &ckt.cccs[c].devs {
+                    let dv = &devs[d];
+                    if dv.kind != DevKind::Mos || !ctrl_set.contains(&dv.pins[1]) {
+                        continue;
+                    }
+                    for t in [dv.pins[0], dv.pins[2]] {
+                        if sup[t as usize] || set.contains(&t) || stack_node(t) || ctrl_set.contains(&t) {
+                            continue;
+                        }
+                        // a real data entry is driven from outside: some device on it is
+                        // neither clock-gated nor tied to the storage nets (excludes an SA tail)
+                        let driven = ckt.cccs[c].devs.iter().any(|&e| {
+                            let ev = &devs[e];
+                            let ch = if ev.kind == DevKind::Mos { [ev.pins[0], ev.pins[2]] } else { [ev.pins[0], ev.pins[1]] };
+                            ch.contains(&t)
+                                && !(ev.kind == DevKind::Mos && (ctrl_set.contains(&ev.pins[1]) || set.contains(&ev.pins[1])))
+                                && !ch.iter().any(|x| set.contains(x))
+                        });
+                        if driven {
+                            data.insert(t);
+                        }
+                    }
+                }
+            }
+            if data.is_empty() {
+                // data via gate: inputs of the core's CCCs that are not loop/ctrl/supply
+                for &c in &cccs {
+                    for &i in &ckt.cccs[c].inputs {
+                        if !set.contains(&i)
+                            && !ctrl_set.contains(&i)
+                            && !sup[i as usize]
+                            && rep.loop_of[i as usize] != Some(li)
+                        {
+                            data.insert(i);
+                        }
+                    }
+                }
+            }
+            let mut outs: BTreeSet<u32> = BTreeSet::new();
+            for &n in &core.nets {
+                for &e in &ckt.out_adj[n as usize] {
+                    let t = ckt.edges[e].to;
+                    if !set.contains(&t) && ckt.ccc_of[t as usize].is_some_and(|c| !cccs.contains(&c)) {
+                        outs.insert(t);
+                    }
+                }
+            }
+            out.push(LatchRecord {
+                loop_id: li,
+                class,
+                root,
+                transparent_when: tw,
+                ctrl,
+                data: data.into_iter().collect(),
+                storage: core.nets.clone(),
+                out: outs.into_iter().collect(),
+                samples_clock: core.samples_clock,
+                divider: l.divider,
+            });
+        }
+    }
+    out
+}
+
+fn js(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+/// One JSON object per line.
+pub fn to_jsonl(ckt: &Circuit, rep: &Report, recs: &[LatchRecord]) -> String {
+    let nm = |n: &u32| js(ckt.flat.name(*n));
+    let list = |v: &[u32]| format!("[{}]", v.iter().map(nm).collect::<Vec<_>>().join(","));
+    let root = |r: Option<usize>| r.map(|r| js(&rep.roots[r])).unwrap_or_else(|| "null".into());
+    let opt = |b: Option<bool>| b.map(|b| (b as u8).to_string()).unwrap_or_else(|| "null".into());
+    let mut s = String::new();
+    for r in recs {
+        let ctrl = r
+            .ctrl
+            .iter()
+            .map(|c| format!("{{\"net\":{},\"root\":{},\"inverted\":{}}}", nm(&c.net), root(c.root), opt(c.inverted)))
+            .collect::<Vec<_>>()
+            .join(",");
+        s.push_str(&format!(
+            "{{\"class\":{},\"root\":{},\"transparent_when\":{},\"ctrl\":[{}],\"data\":{},\"storage\":{},\"out\":{},\"samples_clock\":{},\"divider\":{}}}\n",
+            js(&r.class),
+            root(r.root),
+            opt(r.transparent_when),
+            ctrl,
+            list(&r.data),
+            list(&r.storage),
+            list(&r.out),
+            r.samples_clock,
+            r.divider
+        ));
+    }
+    s
+}

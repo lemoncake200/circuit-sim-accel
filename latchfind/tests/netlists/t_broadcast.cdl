@@ -1,0 +1,14 @@
+* one static driver broadcast into the TG inputs of 8 latches (DRAM address/data bus)
+.SUBCKT TOP CK DIN VDD VSS
+XB1 CK ckb VDD VSS INV
+XB2 ckb ckbuf VDD VSS INV
+XD DIN dd VDD VSS INV
+XL0 dd Q0 ckbuf ckb VDD VSS TGLAT
+XL1 dd Q1 ckbuf ckb VDD VSS TGLAT
+XL2 dd Q2 ckbuf ckb VDD VSS TGLAT
+XL3 dd Q3 ckbuf ckb VDD VSS TGLAT
+XL4 dd Q4 ckbuf ckb VDD VSS TGLAT
+XL5 dd Q5 ckbuf ckb VDD VSS TGLAT
+XL6 dd Q6 ckbuf ckb VDD VSS TGLAT
+XL7 dd Q7 ckbuf ckb VDD VSS TGLAT
+.ENDS

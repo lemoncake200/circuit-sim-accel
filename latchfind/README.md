@@ -18,7 +18,11 @@ nmos   = nch_.*                    # MOS model names
 pmos   = pch_.*
 std_cell.INV   = SG_INV.*|C_INV.*  # standard gates by type (subckt names)
 std_cell.NAND2 = SG_ND2.*
+blackbox = ARRAY_.*|ANA_.*         # not flattened: cell arrays, analog macros
 ```
+
+Black-boxed instances are not flattened; their ports are tied to a hub by influence-only
+edges (PLL reachability passes through, no loops, no clock propagation).
 
 Model patterns set P/N directly; structural inference still runs on every device, types
 devices no pattern covers, and reports disagreements (`model_mismatch`). A `V*` net that is no
@@ -42,7 +46,18 @@ Pipeline (see module docs in `src/circuit.rs`, `src/analysis.rs`):
 7. Storage SCCs are split into latch cores by clock-phase conditioning and classified:
    TransparentLatch (with transparent phase), ClockedRegenerative, Keeper, UnclockedBistable.
 
-Limits of the prototype: flat only (no hierarchical summaries / cache yet), CCC tables are
+Engine notes:
+
+- Static-driver cut: a pass device leaving the output of a complete static gate (INV, NAND,
+  AOI, ...) does not merge CCCs; the driver acts as a source of the far CCC (unidirectional
+  assumption). Without it, one driver feeding many TG latches merged them into one CCC.
+- CCC shape cache: tables are computed once per unique CCC shape; `--cache FILE` keeps them
+  across runs, so only changed cells are evaluated again.
+- Loop window checks are memoized by window shape (identical latches simulate once).
+- Output: `--latches out.jsonl` gives one record per clocked latch: `ctrl` (net, root,
+  inverted), `data`, `storage`, `out`, `class`, `transparent_when`, `samples_clock`, `divider`.
+
+Limits: flat only (no hierarchical summaries / cache yet), CCC tables are
 exhaustive (<= 14 inputs), window check <= 12 inputs / 10 loop nets. MSRV 1.88; one dependency (`regex`, MSRV 1.65).
 
 ## Performance (flat, release build, this container)

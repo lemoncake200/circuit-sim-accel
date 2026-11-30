@@ -7,7 +7,10 @@
 //!  5. per-CCC truth tables and a signed net->net dependency graph.
 
 use crate::cdl::{DevKind, Flat};
+use crate::cache::{CccCache, Shape};
 use crate::config::Config;
+use std::sync::Arc;
+use crate::fx::{FxHashMap, FxHashSet};
 use std::collections::{HashMap, HashSet};
 
 pub const MAX_CCC_INPUTS: usize = 14;
@@ -43,10 +46,13 @@ pub struct Edge {
 #[derive(Clone, Debug, Default)]
 pub struct Ccc {
     pub nets: Vec<u32>,
-    pub local: HashMap<u32, usize>,
+    pub local: FxHashMap<u32, usize>,
     pub devs: Vec<usize>,
     pub inputs: Vec<u32>,
     pub outputs: Vec<u32>,
+    /// Static-driver nets feeding this CCC through a cut pass device; they act
+    /// as ideal sources and are also listed in `inputs`.
+    pub sources: Vec<u32>,
 }
 
 /// Truth table over `inputs` (bit i of the row index = inputs[i]).
@@ -63,9 +69,12 @@ pub struct Circuit {
     pub gate_used: Vec<bool>,
     pub cccs: Vec<Ccc>,
     pub ccc_of: Vec<Option<usize>>,
-    pub tables: Vec<Option<Table>>,
+    pub tables: Vec<Option<Arc<Table>>>,
     pub can_be_z: Vec<bool>,
     pub edges: Vec<Edge>,
+    /// Parallel to `edges`: true for black-box hub edges (reachability only,
+    /// never loops, never clock propagation).
+    pub influence_only: Vec<bool>,
     pub out_adj: Vec<Vec<usize>>,
     pub in_adj: Vec<Vec<usize>>,
     /// Nets with a gate tied to its own CCC output (diode-connected): analog hint.
@@ -132,7 +141,12 @@ fn strength(w: f64, l: f64) -> f64 {
 }
 
 impl Circuit {
-    pub fn build(mut flat: Flat, cfg: &Config) -> Circuit {
+    pub fn build(flat: Flat, cfg: &Config) -> Circuit {
+        Circuit::build_cached(flat, cfg, &mut CccCache::default())
+    }
+
+    /// Like `build`, reusing (and filling) a CCC shape cache.
+    pub fn build_cached(mut flat: Flat, cfg: &Config, cache: &mut CccCache) -> Circuit {
         // V* also matches analog nets (VREF, VCTRL, VBIAS). Structural refinement:
         // a V* net that is the bulk of no MOS but drives some MOS gate is a
         // signal, not a rail. Real rails are bulk/well ties; virtual (gated)
@@ -159,7 +173,7 @@ impl Circuit {
         let mut uf = ParUf::new(devs.len());
         let mos: Vec<usize> = (0..devs.len()).filter(|&d| devs[d].kind == DevKind::Mos).collect();
         let mut stats = TypingStats { mos: mos.len(), ..Default::default() };
-        let mut by_bulk: HashMap<u32, usize> = HashMap::new();
+        let mut by_bulk: FxHashMap<u32, usize> = FxHashMap::default();
         for &d in &mos {
             let b = devs[d].pins[3];
             match by_bulk.get(&b) {
@@ -196,8 +210,8 @@ impl Circuit {
                 cuf[ra] = rb;
             }
         }
-        let mut by_go: HashMap<(u32, u32), Vec<(usize, u32)>> = HashMap::new();
-        let mut by_gc: HashMap<(u32, usize), Vec<(usize, u32)>> = HashMap::new();
+        let mut by_go: FxHashMap<(u32, u32), Vec<(usize, u32)>> = FxHashMap::default();
+        let mut by_gc: FxHashMap<(u32, usize), Vec<(usize, u32)>> = FxHashMap::default();
         for &d in &mos {
             let p = &devs[d].pins;
             for (x, y) in [(p[0], p[2]), (p[2], p[0])] {
@@ -304,6 +318,144 @@ impl Circuit {
         for &d in &mos {
             gate_used[devs[d].pins[1] as usize] = true;
         }
+        let chan = |d: usize| -> Option<(u32, u32)> {
+            match devs[d].kind {
+                DevKind::Mos => Some((devs[d].pins[0], devs[d].pins[2])),
+                DevKind::Res => Some((devs[d].pins[0], devs[d].pins[1])),
+                DevKind::Cap => None,
+            }
+        };
+        let top: FxHashSet<u32> = flat.top_ports.iter().copied().collect();
+        // channel adjacency
+        let mut ch_adj: Vec<Vec<usize>> = vec![vec![]; nn];
+        for d in 0..devs.len() {
+            if let Some((a, b)) = chan(d) {
+                ch_adj[a as usize].push(d);
+                if b != a {
+                    ch_adj[b as usize].push(d);
+                }
+            }
+        }
+        let stack = |n: u32| {
+            let n = n as usize;
+            !sup[n] && !gate_used[n] && !top.contains(&(n as u32)) && ch_adj[n].len() <= 2
+        };
+        // ---- static drivers (unidirectional assumption) ----
+        // A net is a static driver when the devices on its rail paths (through
+        // internal stack nodes only) always connect it to some rail: the output
+        // of a complete static gate (INV, NAND, NOR, AOI...). A pass device from
+        // a static driver into another net is cut: the driver becomes a *source*
+        // of the far CCC. This keeps e.g. one driver feeding the TG inputs of
+        // many latches from merging all those latches into one huge CCC.
+        let other = |d: usize, x: u32| -> u32 {
+            let (a, b) = chan(d).unwrap();
+            if a == x { b } else { a }
+        };
+        let is_static_driver = |x: u32| -> bool {
+            if sup[x as usize] || stack(x) {
+                return false;
+            }
+            // collect rail-path devices: DFS from x through stack nodes
+            let mut pdevs: Vec<usize> = vec![];
+            let mut seen: Vec<u32> = vec![x];
+            let mut st = vec![x];
+            let mut reaches_rail = [false; 2];
+            while let Some(n) = st.pop() {
+                for &d in &ch_adj[n as usize] {
+                    if devs[d].kind != DevKind::Mos || pdevs.contains(&d) {
+                        continue;
+                    }
+                    let y = other(d, n);
+                    if sup[y as usize] {
+                        if let Some(v) = rail[y as usize] {
+                            pdevs.push(d);
+                            reaches_rail[v as usize] = true;
+                        }
+                    } else if n == x && !stack(y) {
+                        continue; // a pass device to another real net: not part of the gate
+                    } else if stack(y) && !seen.contains(&y) {
+                        seen.push(y);
+                        pdevs.push(d);
+                        st.push(y);
+                    } else if seen.contains(&y) && n != x {
+                        pdevs.push(d);
+                    }
+                    if pdevs.len() > 16 {
+                        return false;
+                    }
+                }
+            }
+            if !(reaches_rail[0] && reaches_rail[1]) || pdevs.iter().any(|&d| is_p[d].is_none()) {
+                return false;
+            }
+            let mut gates: Vec<u32> = pdevs.iter().map(|&d| devs[d].pins[1]).filter(|g| !sup[*g as usize]).collect();
+            gates.sort();
+            gates.dedup();
+            if gates.len() > 8 || gates.contains(&x) {
+                return false;
+            }
+            // x must reach a rail through ON devices for every gate assignment
+            for row in 0..(1usize << gates.len()) {
+                let on = |d: usize| -> bool {
+                    let g = devs[d].pins[1];
+                    let gv = if sup[g as usize] {
+                        match rail[g as usize] {
+                            Some(v) => v,
+                            None => return false,
+                        }
+                    } else {
+                        row >> gates.iter().position(|&q| q == g).unwrap() & 1 == 1
+                    };
+                    gv != is_p[d].unwrap()
+                };
+                let mut vis: Vec<u32> = vec![x];
+                let mut st = vec![x];
+                let mut ok = false;
+                while let Some(n) = st.pop() {
+                    for &d in pdevs.iter().filter(|&&d| on(d)) {
+                        let (a, b) = chan(d).unwrap();
+                        if a != n && b != n {
+                            continue;
+                        }
+                        let y = if a == n { b } else { a };
+                        if sup[y as usize] {
+                            ok = true;
+                        } else if !vis.contains(&y) {
+                            vis.push(y);
+                            st.push(y);
+                        }
+                    }
+                }
+                if !ok {
+                    return false;
+                }
+            }
+            true
+        };
+        let mut driver = vec![false; nn];
+        for (x, dv) in driver.iter_mut().enumerate() {
+            if !ch_adj[x].is_empty() {
+                *dv = is_static_driver(x as u32);
+            }
+        }
+        // cut[d] = Some(source net) for a pass device leaving a static driver
+        let mut cut: Vec<Option<u32>> = vec![None; devs.len()];
+        for d in 0..devs.len() {
+            if devs[d].kind != DevKind::Mos {
+                continue;
+            }
+            let (a, b) = chan(d).unwrap();
+            if sup[a as usize] || sup[b as usize] {
+                continue;
+            }
+            let (da, db) = (driver[a as usize], driver[b as usize]);
+            if da != db {
+                let (src, far) = if da { (a, b) } else { (b, a) };
+                if !stack(far) {
+                    cut[d] = Some(src);
+                }
+            }
+        }
         let mut nuf: Vec<usize> = (0..nn).collect();
         fn root(u: &mut [usize], mut x: usize) -> usize {
             while u[x] != x {
@@ -312,14 +464,10 @@ impl Circuit {
             }
             x
         }
-        let chan = |d: usize| -> Option<(u32, u32)> {
-            match devs[d].kind {
-                DevKind::Mos => Some((devs[d].pins[0], devs[d].pins[2])),
-                DevKind::Res => Some((devs[d].pins[0], devs[d].pins[1])),
-                DevKind::Cap => None,
-            }
-        };
         for d in 0..devs.len() {
+            if cut[d].is_some() {
+                continue;
+            }
             if let Some((a, b)) = chan(d) {
                 if !sup[a as usize] && !sup[b as usize] {
                     let (ra, rb) = (root(&mut nuf, a as usize), root(&mut nuf, b as usize));
@@ -327,20 +475,30 @@ impl Circuit {
                 }
             }
         }
-        let mut ccc_id: HashMap<usize, usize> = HashMap::new();
+        let mut ccc_id: FxHashMap<usize, usize> = FxHashMap::default();
         let mut cccs: Vec<Ccc> = vec![];
         let mut ccc_of = vec![None; nn];
         for d in 0..devs.len() {
             if let Some((a, b)) = chan(d) {
-                let anchor = if !sup[a as usize] { a } else if !sup[b as usize] { b } else { continue };
+                let anchor = match cut[d] {
+                    Some(src) => if a == src { b } else { a },
+                    None if !sup[a as usize] => a,
+                    None if !sup[b as usize] => b,
+                    None => continue,
+                };
                 let r = root(&mut nuf, anchor as usize);
                 let id = *ccc_id.entry(r).or_insert_with(|| {
                     cccs.push(Ccc::default());
                     cccs.len() - 1
                 });
                 cccs[id].devs.push(d);
+                if let Some(src) = cut[d] {
+                    if !cccs[id].sources.contains(&src) {
+                        cccs[id].sources.push(src);
+                    }
+                }
                 for t in [a, b] {
-                    if !sup[t as usize] && ccc_of[t as usize].is_none() {
+                    if !sup[t as usize] && Some(t) != cut[d] && ccc_of[t as usize].is_none() {
                         ccc_of[t as usize] = Some(id);
                         let ln = cccs[id].nets.len();
                         cccs[id].local.insert(t, ln);
@@ -349,19 +507,40 @@ impl Circuit {
                 }
             }
         }
-        let top: HashSet<u32> = flat.top_ports.iter().copied().collect();
+        let mut src_used = vec![false; nn];
+        for s in cut.iter().flatten() {
+            src_used[*s as usize] = true;
+        }
+        // black-box ports are observed by the macro: treat them as used outputs
+        for &(_, inst) in &flat.blackboxes {
+            for &(_, p) in &flat.instances[inst].ports {
+                src_used[p as usize] = true;
+            }
+        }
         for c in cccs.iter_mut() {
-            let mut ins: Vec<u32> = c
-                .devs
-                .iter()
-                .filter(|&&d| devs[d].kind == DevKind::Mos)
-                .map(|&d| devs[d].pins[1])
-                .filter(|&g| !sup[g as usize])
-                .collect();
-            ins.sort();
-            ins.dedup();
+            // first-appearance order (gates, then driver sources): identical
+            // instances get identical input order, which the CCC cache relies on
+            let mut ins: Vec<u32> = vec![];
+            for &d in &c.devs {
+                if devs[d].kind == DevKind::Mos {
+                    let g = devs[d].pins[1];
+                    if !sup[g as usize] && !ins.contains(&g) {
+                        ins.push(g);
+                    }
+                }
+                if let Some(src) = cut[d] {
+                    if !ins.contains(&src) {
+                        ins.push(src);
+                    }
+                }
+            }
             c.inputs = ins;
-            c.outputs = c.nets.iter().copied().filter(|&n| gate_used[n as usize] || top.contains(&n)).collect();
+            c.outputs = c
+                .nets
+                .iter()
+                .copied()
+                .filter(|&n| gate_used[n as usize] || src_used[n as usize] || top.contains(&n))
+                .collect();
         }
 
         let mut ckt = Circuit {
@@ -375,12 +554,13 @@ impl Circuit {
             tables: vec![],
             can_be_z: vec![false; nn],
             edges: vec![],
+            influence_only: vec![],
             out_adj: vec![vec![]; nn],
             in_adj: vec![vec![]; nn],
             self_loops: HashSet::new(),
             demoted_supplies: demoted,
         };
-        ckt.build_tables_and_edges();
+        ckt.build_tables_and_edges(cache);
         ckt
     }
 
@@ -402,8 +582,14 @@ impl Circuit {
                     Some(v) => T::R(v),
                     None => T::Float,
                 }
+            } else if let Some(&l) = cc.local.get(&net) {
+                T::L(l)
             } else {
-                T::L(cc.local[&net])
+                // a static-driver source: behaves like a rail at its current value
+                match gate(net) {
+                    Some(v) => T::R(v),
+                    None => T::Float,
+                }
             }
         };
         let gval = |net: u32| -> Option<bool> {
@@ -495,71 +681,161 @@ impl Circuit {
         a.iter().zip(b).map(|(x, y)| if *x == y { y } else { Val::X }).collect()
     }
 
-    fn build_tables_and_edges(&mut self) {
-        let mut tables = vec![];
+    /// Shape signature of a CCC: everything its table depends on, nothing else.
+    pub fn signature(&self, c: usize) -> Vec<u8> {
+        let cc = &self.cccs[c];
+        let devs = &self.flat.devices;
+        let sup = &self.flat.is_supply;
+        let mut s: Vec<u8> = Vec::with_capacity(16 + cc.devs.len() * 24);
+        let p32 = |s: &mut Vec<u8>, x: u32| s.extend_from_slice(&x.to_le_bytes());
+        p32(&mut s, cc.nets.len() as u32);
+        p32(&mut s, cc.inputs.len() as u32);
+        p32(&mut s, cc.outputs.len() as u32);
+        for o in &cc.outputs {
+            p32(&mut s, cc.local[o] as u32);
+        }
+        let inp = |n: u32| cc.inputs.iter().position(|&x| x == n).map(|i| i as u32);
+        let term = |s: &mut Vec<u8>, n: u32| {
+            if sup[n as usize] {
+                s.push(1);
+                s.push(self.rail[n as usize].map_or(2, |v| v as u8));
+            } else if let Some(&l) = cc.local.get(&n) {
+                s.push(0);
+                s.extend_from_slice(&(l as u32).to_le_bytes());
+            } else {
+                s.push(3);
+                s.extend_from_slice(&inp(n).unwrap_or(u32::MAX).to_le_bytes());
+            }
+        };
+        for &d in &cc.devs {
+            let dv = &devs[d];
+            match dv.kind {
+                DevKind::Mos => {
+                    s.push(match self.is_p[d] {
+                        Some(true) => 1,
+                        Some(false) => 2,
+                        None => 3,
+                    });
+                    term(&mut s, dv.pins[0]);
+                    term(&mut s, dv.pins[2]);
+                    let g = dv.pins[1];
+                    if sup[g as usize] {
+                        s.push(1);
+                        s.push(self.rail[g as usize].map_or(2, |v| v as u8));
+                    } else {
+                        s.push(4);
+                        s.extend_from_slice(&inp(g).unwrap_or(u32::MAX).to_le_bytes());
+                    }
+                    s.extend_from_slice(&strength(dv.w, dv.l).to_bits().to_le_bytes());
+                }
+                DevKind::Res => {
+                    s.push(5);
+                    term(&mut s, dv.pins[0]);
+                    term(&mut s, dv.pins[1]);
+                }
+                DevKind::Cap => {}
+            }
+        }
+        s
+    }
+
+    /// Evaluate one CCC shape from scratch (the expensive part the cache saves).
+    fn compute_shape(&self, c: usize) -> Shape {
+        let cc = &self.cccs[c];
+        let k = cc.inputs.len();
+        if k > MAX_CCC_INPUTS {
+            let mut edges = vec![];
+            for ii in 0..k {
+                for oi in 0..cc.outputs.len() {
+                    edges.push((ii as u16, oi as u16, Pol::Unk, false));
+                }
+            }
+            return Shape { table: None, edges, z_outs: vec![], self_outs: vec![] };
+        }
+        let outs: Vec<usize> = cc.outputs.iter().map(|o| cc.local[o]).collect();
+        let no = outs.len();
+        let mut vals = Vec::with_capacity((1 << k) * no);
+        let idx: FxHashMap<u32, usize> = cc.inputs.iter().enumerate().map(|(i, &n)| (n, i)).collect();
+        for row in 0..(1usize << k) {
+            let r = self.eval(c, &|net| idx.get(&net).map(|&i| row >> i & 1 == 1));
+            for &o in &outs {
+                vals.push(r[o]);
+            }
+        }
+        let z_outs =
+            (0..no).filter(|&oi| (0..1usize << k).any(|r| vals[r * no + oi] == Val::Z)).map(|oi| oi as u16).collect();
+        let mut edges = vec![];
+        let mut self_outs = vec![];
+        for (ii, &i) in cc.inputs.iter().enumerate() {
+            for (oi, &o) in cc.outputs.iter().enumerate() {
+                let (mut p, mut n, mut wp, mut wn) = (false, false, false, false);
+                for r in 0..(1usize << k) {
+                    if r >> ii & 1 == 1 {
+                        continue;
+                    }
+                    match (vals[r * no + oi], vals[(r | 1 << ii) * no + oi]) {
+                        (Val::Zero, Val::One) => p = true,
+                        (Val::One, Val::Zero) => n = true,
+                        (Val::One, Val::Z) | (Val::Z, Val::Zero) => wn = true,
+                        (Val::Zero, Val::Z) | (Val::Z, Val::One) => wp = true,
+                        _ => {}
+                    }
+                }
+                let (pp, nn_, weak) = if p || n { (p, n, false) } else { (wp, wn, true) };
+                if !(pp || nn_) {
+                    continue;
+                }
+                if i == o {
+                    self_outs.push(oi as u16);
+                    continue;
+                }
+                let pol = match (pp, nn_) {
+                    (true, true) => Pol::Bin,
+                    (true, false) => Pol::Pos,
+                    _ => Pol::Neg,
+                };
+                edges.push((ii as u16, oi as u16, pol, weak));
+            }
+        }
+        Shape { table: Some(Arc::new(Table { vals })), edges, z_outs, self_outs }
+    }
+
+    fn build_tables_and_edges(&mut self, cache: &mut CccCache) {
+        let mut tables = Vec::with_capacity(self.cccs.len());
         let mut edges = vec![];
         for c in 0..self.cccs.len() {
+            let sig = self.signature(c);
+            let shape = match cache.get(&sig) {
+                Some(s) => s,
+                None => {
+                    let s = Arc::new(self.compute_shape(c));
+                    cache.insert(sig, s.clone());
+                    s
+                }
+            };
             let cc = &self.cccs[c];
-            let k = cc.inputs.len();
-            if k > MAX_CCC_INPUTS {
-                for &i in &cc.inputs {
-                    for &o in &cc.outputs {
-                        edges.push(Edge { from: i, to: o, pol: Pol::Unk, weak: false });
-                    }
-                }
-                tables.push(None);
-                continue;
+            for &oi in &shape.z_outs {
+                self.can_be_z[cc.outputs[oi as usize] as usize] = true;
             }
-            let outs: Vec<usize> = cc.outputs.iter().map(|o| cc.local[o]).collect();
-            let mut vals = Vec::with_capacity((1 << k) * outs.len());
-            let idx: HashMap<u32, usize> = cc.inputs.iter().enumerate().map(|(i, &n)| (n, i)).collect();
-            for row in 0..(1usize << k) {
-                let r = self.eval(c, &|net| idx.get(&net).map(|&i| row >> i & 1 == 1));
-                for &o in &outs {
-                    vals.push(r[o]);
-                }
+            for &oi in &shape.self_outs {
+                self.self_loops.insert(cc.outputs[oi as usize]);
             }
-            let no = outs.len();
-            for (oi, &o) in cc.outputs.iter().enumerate() {
-                if (0..1usize << k).any(|r| vals[r * no + oi] == Val::Z) {
-                    self.can_be_z[o as usize] = true;
-                }
+            for &(ii, oi, pol, weak) in &shape.edges {
+                edges.push(Edge { from: cc.inputs[ii as usize], to: cc.outputs[oi as usize], pol, weak });
             }
-            for (ii, &i) in cc.inputs.iter().enumerate() {
-                for (oi, &o) in cc.outputs.iter().enumerate() {
-                    let (mut p, mut n, mut wp, mut wn) = (false, false, false, false);
-                    for r in 0..(1usize << k) {
-                        if r >> ii & 1 == 1 {
-                            continue;
-                        }
-                        let a = vals[r * no + oi];
-                        let b = vals[(r | 1 << ii) * no + oi];
-                        match (a, b) {
-                            (Val::Zero, Val::One) => p = true,
-                            (Val::One, Val::Zero) => n = true,
-                            (Val::One, Val::Z) | (Val::Z, Val::Zero) => wn = true,
-                            (Val::Zero, Val::Z) | (Val::Z, Val::One) => wp = true,
-                            _ => {}
-                        }
-                    }
-                    let (pp, nn_, weak) = if p || n { (p, n, false) } else { (wp, wn, true) };
-                    if !(pp || nn_) {
-                        continue;
-                    }
-                    if i == o {
-                        self.self_loops.insert(o);
-                        continue;
-                    }
-                    let pol = match (pp, nn_) {
-                        (true, true) => Pol::Bin,
-                        (true, false) => Pol::Pos,
-                        _ => Pol::Neg,
-                    };
-                    edges.push(Edge { from: i, to: o, pol, weak });
-                }
-            }
-            tables.push(Some(Table { vals }));
+            tables.push(shape.table.clone());
         }
+        let n_logic = edges.len();
+        for &(hub, inst) in &self.flat.blackboxes {
+            for &(_, p) in &self.flat.instances[inst].ports {
+                if self.flat.is_supply[p as usize] {
+                    continue;
+                }
+                edges.push(Edge { from: p, to: hub, pol: Pol::Unk, weak: false });
+                edges.push(Edge { from: hub, to: p, pol: Pol::Unk, weak: false });
+            }
+        }
+        self.influence_only = (0..edges.len()).map(|i| i >= n_logic).collect();
         for (e_i, e) in edges.iter().enumerate() {
             self.out_adj[e.from as usize].push(e_i);
             self.in_adj[e.to as usize].push(e_i);
