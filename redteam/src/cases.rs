@@ -194,7 +194,7 @@ pub fn all() -> Vec<Case> {
             top: "C_DCC",
             clocks: &["CK"],
             rules: None,
-            status: Known("clock stops at a current-starved stage: rows with the analog bias off float the output, so it looks dynamic"),
+            status: Pass,
             check: |c| vec![c.clock("c3", "CK"), c.latch("XL/N1", Some("CK"), None)],
         },
         Case {
