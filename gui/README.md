@@ -1,85 +1,84 @@
 # mlsgui
 
-Desktop GUI for the partition flow, a thin window over [`amsplan`](../amsplan):
+분할 흐름을 위한 데스크톱 GUI입니다. [`amsplan`](../amsplan) 위의 얇은 창입니다.
 
-1. load CDL + TOP clocks (+ optional latchfind rules file) and analyze;
-2. pick a **target cell**; the nearest latches before / after it are suggested
-   and pre-checked (change them freely, or choose whether they run analog);
-3. the **analog region** updates live: SPICE instances, boundary nets with
-   direction (d2a / a2d), supplies, warnings;
-4. **generate** the AMS setup into an output directory through the site
-   environment directory (see `../amsplan/env/README.md`).
+1. CDL + TOP clock(+ 선택 사항인 latchfind rules 파일)을 불러와 분석합니다.
+2. **target cell**을 고르면 그 앞 / 뒤의 가장 가까운 latch가 추천되어 미리 체크됩니다
+   (자유롭게 바꿀 수 있고, latch를 analog로 돌릴지도 고를 수 있습니다).
+3. **analog 영역**이 바로바로 갱신됩니다: SPICE instance, 방향(d2a / a2d)이 붙은 경계 net,
+   supply, 경고.
+4. 사이트 환경 디렉터리를 통해 출력 디렉터리에 AMS setup을 **생성**합니다
+   (`../amsplan/env/README.md` 참고).
 
 ```
 gui/
-  src/main.rs     Tauri shell: env_info, analyze, suggest, partition, generate -> amsplan
-  ui/             plain HTML/CSS/JS, no npm, no bundler
+  src/main.rs     Tauri 셸: env_info, analyze, suggest, partition, generate -> amsplan
+  ui/             순수 HTML/CSS/JS, npm 없음, bundler 없음
 ```
 
-The same flow without a display: the `amsplan` CLI.
+화면 없이 같은 흐름을 쓰려면 `amsplan` CLI를 사용합니다.
 
-## Why Tauri v1 (and not gpui or Tauri v2)
+## Tauri v1을 고른 이유 (gpui, Tauri v2가 아닌)
 
-Target: RHEL 8.1 (glibc 2.28, GTK 3.22.30, WebKitGTK 2.24 as `webkit2gtk3`),
-rustc 1.88.0, usually used over remote X / VNC without a GPU.
+대상: RHEL 8.1 (glibc 2.28, GTK 3.22.30, `webkit2gtk3`인 WebKitGTK 2.24),
+rustc 1.88.0, 주로 GPU 없이 remote X / VNC로 사용.
 
-| option | what it needs on Linux | on RHEL 8.1 |
+| 선택지 | Linux에서 필요한 것 | RHEL 8.1에서 |
 | --- | --- | --- |
-| gpui (Zed) | Vulkan GPU driver (blade-graphics), recent stable Rust | no: no Vulkan on remote X/VNC, Mesa 19 has no software Vulkan (lavapipe), crate tracks newer Rust |
-| Tauri v2 | `webkit2gtk-4.1` (libsoup3), rustc >= 1.92 for current 2.x | no: RHEL 8 ships only the 4.0 API (`webkit2gtk3`) |
-| **Tauri v1.8** | `webkit2gtk-4.0` >= 2.22, GTK >= 3.22, rustc >= 1.60 | **yes**: all in RHEL 8 AppStream; software rendering works over X11 |
+| gpui (Zed) | Vulkan GPU 드라이버 (blade-graphics), 최신 stable Rust | 불가: remote X/VNC에 Vulkan 없음, Mesa 19에는 소프트웨어 Vulkan(lavapipe) 없음, crate가 더 새로운 Rust를 따라감 |
+| Tauri v2 | `webkit2gtk-4.1` (libsoup3), 현재 2.x는 rustc >= 1.92 | 불가: RHEL 8은 4.0 API(`webkit2gtk3`)만 제공 |
+| **Tauri v1.8** | `webkit2gtk-4.0` >= 2.22, GTK >= 3.22, rustc >= 1.60 | **가능**: 모두 RHEL 8 AppStream에 있음; X11에서 소프트웨어 렌더링 동작 |
 
-Tauri v1 only gets maintenance fixes upstream. When the company moves to RHEL 9
-(which has `webkit2gtk4.1`), moving to Tauri v2 is a contained change: `Cargo.toml`,
-`tauri.conf.json` format, and the `invoke` import in `ui/app.js`. `amsplan`
-does not change.
+Tauri v1은 upstream에서 유지보수 수정만 받습니다. 회사가 RHEL 9(`webkit2gtk4.1` 있음)로
+옮기면 Tauri v2로의 전환은 범위가 정해진 작업입니다: `Cargo.toml`, `tauri.conf.json` 형식,
+`ui/app.js`의 `invoke` import. `amsplan`은 바뀌지 않습니다.
 
-## Build and run
+## 빌드와 실행
 
-System packages (RHEL/Rocky/Alma 8, needs root once):
+시스템 패키지 (RHEL/Rocky/Alma 8, root 권한 한 번 필요):
 
 ```
 dnf install gcc gcc-c++ make pkgconf-pkg-config webkit2gtk3-devel
 ```
 
-At run time only the shared libraries are needed (`webkit2gtk3`, `gtk3`), which
-are usually already on desktop/VNC hosts.
+실행할 때는 공유 라이브러리(`webkit2gtk3`, `gtk3`)만 있으면 되고, 데스크톱/VNC 호스트에는
+보통 이미 설치되어 있습니다.
 
 ```
 cd gui
 cargo +1.88.0 build --locked --release
-./target/release/mlsgui                 # uses env/ next to the binary, else ../amsplan/env/example
+./target/release/mlsgui                 # 바이너리 옆의 env/를 쓰고, 없으면 ../amsplan/env/example
 ./target/release/mlsgui --env /path/to/company_env
 ```
 
-Tests of the logic live in `../amsplan` (headless).
+로직 테스트는 `../amsplan`에 있습니다 (headless).
 
-No Node/npm and no `tauri-cli`: the `custom-protocol` feature (on by default)
-embeds `ui/` into the binary at compile time.
+Node/npm과 `tauri-cli`가 필요 없습니다: 기본으로 켜진 `custom-protocol` feature가
+컴파일할 때 `ui/`를 바이너리에 넣습니다.
 
-Remote X / VNC: if the window is blank or slow, run with
-`WEBKIT_DISABLE_COMPOSITING_MODE=1` (forces software compositing).
+Remote X / VNC: 창이 비어 있거나 느리면 `WEBKIT_DISABLE_COMPOSITING_MODE=1`로
+실행합니다 (소프트웨어 compositing 강제).
 
-## Offline / proxy builds (company)
+## 오프라인 / 프록시 빌드 (회사)
 
-- `Cargo.lock` is committed and was resolved for rustc 1.88
+- `Cargo.lock`은 커밋되어 있고 rustc 1.88 기준으로 resolve되었습니다
   (`CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo +1.88.0 generate-lockfile`).
-  Always build with `--locked`.
-- crates.io through a proxy: set it in `~/.cargo/config.toml`
-  (`[source.crates-io] replace-with = "company"` and `[source.company] registry = "sparse+https://..."`),
-  or vendor once with `cargo vendor` on a machine with access and copy `vendor/`.
-  Nothing in this repository hard-codes a registry.
+  항상 `--locked`로 빌드합니다.
+- 프록시를 통한 crates.io: `~/.cargo/config.toml`에 설정합니다
+  (`[source.crates-io] replace-with = "company"`와 `[source.company] registry = "sparse+https://..."`),
+  또는 접근 가능한 머신에서 `cargo vendor`로 한 번 vendor한 뒤 `vendor/`를 복사합니다.
+  이 저장소에는 registry가 하드코딩되어 있지 않습니다.
 
-## Where the company-specific parts go
+## 회사별 부분의 위치
 
-| part | location | what to change |
+| 부분 | 위치 | 바꿀 것 |
 | --- | --- | --- |
-| AMS / VCS / PrimeSim setup files | `../amsplan/env/<site>/` (templates + `env.json`) | see `../amsplan/env/README.md`; no Rust changes needed |
-| toolchain version, dnf package names | `../ci/env.sh` | used by CI and by hand |
-| name rules (supply, nmos/pmos, std cells) | latchfind rules file, entered in the GUI | see `../latchfind/README.md` |
+| AMS / VCS / PrimeSim setup 파일 | `../amsplan/env/<site>/` (템플릿 + `env.json`) | `../amsplan/env/README.md` 참고; Rust 수정 불필요 |
+| 툴체인 버전, dnf 패키지 이름 | `../ci/env.sh` | CI와 수동 빌드에서 사용 |
+| 이름 규칙 (supply, nmos/pmos, std cell, blackbox) | latchfind rules 파일, GUI에서 입력 | `../latchfind/README.md` 참고 |
 
-## Limits
+## 한계
 
-- Lists show at most 2000 rows; use the filters on big chips.
-- File paths are typed; a native file dialog can be added with Tauri's
-  `dialog-open` feature.
+- 목록은 최대 2000행까지 표시합니다; 큰 칩에서는 필터를 쓰세요.
+- 파일 경로는 직접 입력합니다; Tauri의 `dialog-open` feature로 네이티브 파일 대화상자를
+  추가할 수 있습니다.
