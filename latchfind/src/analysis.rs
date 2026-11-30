@@ -17,6 +17,12 @@ use crate::circuit::{Circuit, Pol, Val};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 pub const MAX_WINDOW_INPUTS: usize = 12;
+/// Windows with more inputs (up to this) are checked by sampling: a found
+/// memory / oscillation witness is a proof; finding none leaves the loop
+/// Undetermined but marked `sampled` (treated as non-storage, clocks pass).
+/// Samples: all-0 / all-1 and their 1- and 2-bit flips, plus pseudo-random.
+pub const MAX_SAMPLED_INPUTS: usize = 24;
+const SAMPLE_VECTORS: usize = 512;
 pub const MAX_LOOP_STATE: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,11 +74,15 @@ pub struct Loop {
     pub osc_from_top: bool,
     pub divider: bool,
     pub cores: Vec<Core>,
+    /// Window too large to enumerate; sampled without finding a memory or
+    /// oscillation witness (likely a level shifter / false loop).
+    pub sampled: bool,
 }
 
 impl Loop {
     pub fn storage(&self) -> bool {
-        self.verdict == Verdict::Memory || (self.verdict == Verdict::Undetermined && self.parity != Parity::Odd)
+        self.verdict == Verdict::Memory
+            || (self.verdict == Verdict::Undetermined && self.parity != Parity::Odd && !self.sampled)
     }
 }
 
@@ -214,15 +224,17 @@ pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -
             osc_from_top: false,
             divider: false,
             cores: vec![],
+            sampled: false,
         });
     }
     // ------------------------------------------------ 2. window check
     // identical loops (same window shape) share one simulation
     let mut memo: crate::fx::FxHashMap<Vec<u8>, WindowResult> = Default::default();
     for li in 0..loops.len() {
-        let (v, ins, synth) = window_check(ckt, &loops[li].nets, &loop_of, li, &mut memo);
+        let (v, ins, synth, sampled) = window_check(ckt, &loops[li].nets, &loop_of, li, &mut memo);
         let l = &mut loops[li];
         l.verdict = v;
+        l.sampled = sampled;
         l.window_inputs = ins;
         l.synth = synth;
         l.oscillator =
@@ -384,8 +396,8 @@ fn window_check(
     loop_of: &[Option<usize>],
     me: usize,
     memo: &mut crate::fx::FxHashMap<Vec<u8>, WindowResult>,
-) -> (Verdict, Vec<u32>, Vec<(u32, u32, Pol)>) {
-    let und = (Verdict::Undetermined, vec![], vec![]);
+) -> (Verdict, Vec<u32>, Vec<(u32, u32, Pol)>, bool) {
+    let und = (Verdict::Undetermined, vec![], vec![], false);
     if nets.len() > MAX_LOOP_STATE || nets.iter().any(|&n| ckt.ccc_of[n as usize].is_none()) {
         return und;
     }
@@ -416,7 +428,7 @@ fn window_check(
         w = cand;
     }
     let inputs = window_inputs(ckt, &w);
-    if inputs.len() > MAX_WINDOW_INPUTS {
+    if inputs.len() > MAX_SAMPLED_INPUTS {
         return und;
     }
     // ---- index-space window: slots = window inputs, then produced state nets
@@ -472,9 +484,9 @@ fn window_check(
         push32(&mut key, slot[n] as u32);
     }
     let loop_slots: Vec<usize> = nets.iter().map(|n| slot[n]).collect();
-    let to_nets = |r: &WindowResult| -> (Verdict, Vec<u32>, Vec<(u32, u32, Pol)>) {
+    let to_nets = |r: &WindowResult| -> (Verdict, Vec<u32>, Vec<(u32, u32, Pol)>, bool) {
         let synth = r.synth.iter().map(|&(b, j, p)| (inputs[b], nets[j], p)).collect();
-        (r.verdict, inputs.clone(), synth)
+        (r.verdict, inputs.clone(), synth, r.sampled)
     };
     if let Some(r) = memo.get(&key) {
         return to_nets(r);
@@ -491,6 +503,7 @@ fn window_check(
 pub struct WindowResult {
     verdict: Verdict,
     synth: Vec<(usize, usize, Pol)>,
+    sampled: bool,
 }
 
 fn simulate_window(
@@ -504,11 +517,44 @@ fn simulate_window(
     let m = loop_slots.len();
     let nstate = nslots - k;
     let (mut osc, mut mem, mut xf) = (false, false, false);
-    let mut finals: Vec<Option<Vec<bool>>> = vec![None; 1 << k];
+    let sampled = k > MAX_WINDOW_INPUTS;
+    // input vectors: all, or a deterministic sample (all-0, all-1, pseudo-random)
+    let vectors: Vec<usize> = if sampled {
+        let all = (1usize << k) - 1;
+        let mut v = vec![0, all];
+        // all-0 / all-1 with one or two bits flipped: reaches "every enable on,
+        // one control off" corners that uniform sampling almost never hits
+        for a in 0..k {
+            for b in a..k {
+                let f = 1 << a | 1 << b;
+                v.push(f);
+                v.push(all ^ f);
+            }
+        }
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        while v.len() < 2 * k * k + SAMPLE_VECTORS {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            v.push((x as usize) & ((1 << k) - 1));
+        }
+        v
+    } else {
+        (0..1usize << k).collect()
+    };
+    // initial loop states: all, or all-0 / all-1 / alternating when sampling
+    let states: Vec<usize> = if sampled && m > 4 {
+        let all = (1usize << m) - 1;
+        let alt = (0..m).filter(|b| b % 2 == 0).fold(0, |a, b| a | 1 << b);
+        vec![0, all, alt, all ^ alt]
+    } else {
+        (0..1usize << m).collect()
+    };
+    let mut finals: Vec<Option<Vec<bool>>> = vec![None; if sampled { 0 } else { 1 << k }];
     let mut val: Vec<Option<bool>> = vec![None; nslots];
-    for v in 0..(1usize << k) {
+    for &v in &vectors {
         let mut outs: Vec<Vec<bool>> = vec![];
-        for s in 0..(1usize << m) {
+        for &s in &states {
             // Asynchronous single-event semantics: each step commits exactly one
             // changed state net (fan-in CCCs first). A cross-coupled pair then
             // settles instead of ping-ponging, while a real ring never settles.
@@ -588,7 +634,7 @@ fn simulate_window(
         }
         if outs.len() > 1 {
             mem = true;
-        } else if outs.len() == 1 {
+        } else if outs.len() == 1 && !sampled {
             finals[v] = outs.pop();
         }
     }
@@ -596,7 +642,7 @@ fn simulate_window(
         Verdict::Oscillates
     } else if mem {
         Verdict::Memory
-    } else if xf {
+    } else if xf || sampled {
         Verdict::Undetermined
     } else {
         Verdict::Comb
@@ -628,7 +674,7 @@ fn simulate_window(
             }
         }
     }
-    WindowResult { verdict, synth }
+    WindowResult { sampled: sampled && verdict == Verdict::Undetermined, verdict, synth }
 }
 
 /// Give every net of a loop the root, with phases from a BFS over unate edges.
@@ -1017,9 +1063,10 @@ impl Report {
         for (i, l) in self.loops.iter().enumerate() {
             let _ = writeln!(
                 s,
-                "loop#{i} {:?} {:?}{}{}{} nets={:?}",
+                "loop#{i} {:?} {:?}{}{}{}{} nets={:?}",
                 l.parity,
                 l.verdict,
+                if l.sampled { "(sampled: no memory found)" } else { "" },
                 if l.oscillator { " OSC" } else { "" },
                 if l.osc_from_top { "(from TOP clock)" } else { "" },
                 if l.divider { " DIVIDER" } else { "" },
