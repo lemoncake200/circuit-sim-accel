@@ -433,8 +433,8 @@ impl<'a> Detector<'a> {
         for (li, l) in self.rep.loops.iter().enumerate() {
             let touches_clock = l.nets.iter().any(|n| self.rep.clocks.contains_key(n) || self.rep.reach_top[*n as usize]);
             let (even, odd, complete) = cycle_parities(ckt, self.rep, li);
-            if !odd {
-                continue; // storage: latchfind's business
+            if !odd || l.counter || l.divider {
+                continue; // storage (incl. clocked counters / dividers): latchfind's business
             }
             let in_loop: HashSet<u32> = l.nets.iter().copied().collect();
             let loop_cccs: BTreeSet<usize> = l.nets.iter().filter_map(|&n| ckt.ccc_of[n as usize]).collect();

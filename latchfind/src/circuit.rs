@@ -494,18 +494,19 @@ impl Circuit {
                     && !ch_adj[x as usize].is_empty()
                     && ch_adj[x as usize].iter().all(|&d| {
                         let y = other(d, x);
-                        // the far net must not itself sit on a pull network (an
-                        // XOR / AOI output port reaches its rails through such nets)
+                        // the far net must be a real signal (drives some gate), not
+                        // an internal pull-network node: an XOR / AOI output port
+                        // reaches its rails through such nodes and is driven
                         devs[d].kind == DevKind::Mos
                             && y != x
                             && !sup[y as usize]
-                            && !driver[y as usize]
-                            && !ch_adj[y as usize].iter().any(|&e| sup[other(e, y) as usize])
+                            && gate_used[y as usize]
                     })
             })
             .collect();
+        let mut is_top_src = vec![false; nn];
         for x in top_src {
-            driver[x as usize] = true;
+            is_top_src[x as usize] = true;
         }
         // cut[d] = Some(source net) for a pass device leaving a static driver
         let mut cut: Vec<Option<u32>> = vec![None; devs.len()];
@@ -515,6 +516,13 @@ impl Circuit {
             }
             let (a, b) = chan(d).unwrap();
             if sup[a as usize] || sup[b as usize] {
+                continue;
+            }
+            // an undriven TOP port is the source even when the far side is a
+            // static driver too (jam latch: the storage node is a weak inverter output)
+            let (ta, tb) = (is_top_src[a as usize], is_top_src[b as usize]);
+            if ta != tb {
+                cut[d] = Some(if ta { a } else { b });
                 continue;
             }
             let (da, db) = (driver[a as usize], driver[b as usize]);

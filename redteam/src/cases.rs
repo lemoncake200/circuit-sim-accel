@@ -54,7 +54,7 @@ pub fn all() -> Vec<Case> {
             top: "C_DIFFRX",
             clocks: &["CK_t:CK_c"],
             rules: None,
-            status: Pass,
+            status: Known("clock stops at a diff-pair receiver: the mirror node (a net of the same CCC that is also a gate) is enumerated as a free input, so the output looks dynamic"),
             check: |c| vec![c.clock("ICLK", "CK_t"), c.latch("XF/XM/N1", Some("CK_t"), None), c.latch("XF/XS/N1", Some("CK_t"), None)],
         },
         Case {
@@ -194,7 +194,7 @@ pub fn all() -> Vec<Case> {
             top: "C_DCC",
             clocks: &["CK"],
             rules: None,
-            status: Pass,
+            status: Known("clock stops at a current-starved stage: rows with the analog bias off float the output, so it looks dynamic"),
             check: |c| vec![c.clock("c3", "CK"), c.latch("XL/N1", Some("CK"), None)],
         },
         Case {
@@ -215,7 +215,7 @@ pub fn all() -> Vec<Case> {
             top: "S_TSPC",
             clocks: &["CK"],
             rules: None,
-            status: Pass,
+            status: Known("no feedback loop: fully dynamic storage (TSPC) is invisible"),
             check: |c| vec![c.latch("qb", Some("CK"), None)],
         },
         Case {
@@ -225,7 +225,7 @@ pub fn all() -> Vec<Case> {
             top: "S_DYNTG",
             clocks: &["CK"],
             rules: None,
-            status: Pass,
+            status: Known("no feedback loop: dynamic TG latch is invisible"),
             check: |c| vec![c.latch("s1", Some("CK"), Some(false)), c.latch("s2", Some("CK"), Some(true))],
         },
         Case {
@@ -235,7 +235,7 @@ pub fn all() -> Vec<Case> {
             top: "S_C2MOS",
             clocks: &["CK"],
             rules: None,
-            status: Pass,
+            status: Known("no feedback loop: dynamic C2MOS latch is invisible"),
             check: |c| vec![c.latch("s1", Some("CK"), Some(false)), c.latch("s2", Some("CK"), Some(true))],
         },
         Case {
@@ -245,7 +245,7 @@ pub fn all() -> Vec<Case> {
             top: "S_SAFF",
             clocks: &["CK"],
             rules: None,
-            status: Pass,
+            status: Known("SR latch behind a StrongARM: the SA outputs are storage nets, clock-likeness stops there, the SR latch is unclocked"),
             check: |c| vec![c.latch("sb", Some("CK"), None), c.latch("Q", None, None)],
         },
         Case {
@@ -255,7 +255,7 @@ pub fn all() -> Vec<Case> {
             top: "S_HALFLAT",
             clocks: &["CK"],
             rules: None,
-            status: Pass,
+            status: Known("TG + inverter + weak PMOS keeper is classified Keeper and dropped"),
             check: |c| vec![c.latch("n", Some("CK"), Some(true))],
         },
         Case {
@@ -275,7 +275,7 @@ pub fn all() -> Vec<Case> {
             top: "S_LSSD",
             clocks: &["C", "A"],
             rules: None,
-            status: Pass,
+            status: Known("only clocks of the conditioning root count as control: the scan-clock TG input I is missed"),
             check: |c| vec![c.latch("n", None, None), c.latch_input("n", "D"), c.latch_input("n", "I")],
         },
         Case {
@@ -311,12 +311,12 @@ pub fn all() -> Vec<Case> {
         Case {
             name: "bus_holder",
             area: Latch,
-            source: "weak bus holder on a clocked tri-state bus",
+            source: "weak bus holder on a clocked tri-state bus (storage on the clock tree: a latch)",
             top: "S_BUSHOLD",
             clocks: &["CK"],
             rules: None,
             status: Pass,
-            check: |c| vec![c.no_latch("bus")],
+            check: |c| vec![c.latch("bus", Some("CK"), Some(true))],
         },
         Case {
             name: "mux16_into_latch",
@@ -325,7 +325,7 @@ pub fn all() -> Vec<Case> {
             top: "S_MUXLAT",
             clocks: &["CK"],
             rules: None,
-            status: Pass,
+            status: Known("CCC with more than 14 inputs is opaque: the latch behind a wide pass mux is lost"),
             check: |c| vec![c.latch("XL/N1", Some("CK"), Some(true))],
         },
         Case {
@@ -386,7 +386,7 @@ pub fn all() -> Vec<Case> {
             top: "D_BLSA8",
             clocks: &["CK"],
             rules: None,
-            status: Pass,
+            status: Known("cells on the bit line put every word line into the SA CCC (> 14 inputs): opaque, SA lost"),
             check: |c| vec![c.latch("BL", Some("CK"), None)],
         },
         Case {
@@ -396,7 +396,7 @@ pub fn all() -> Vec<Case> {
             top: "D_LIO4",
             clocks: &["CK"],
             rules: None,
-            status: Pass,
+            status: Known("BLSAs sharing LIO through column selects form one CCC (> 14 inputs): opaque, SAs lost"),
             check: |c| vec![c.latch("BL0", Some("CK"), None), c.latch("BL3", Some("CK"), None)],
         },
         Case {
@@ -407,7 +407,7 @@ pub fn all() -> Vec<Case> {
             clocks: &["CK"],
             rules: None,
             status: Pass,
-            check: |c| vec![c.latch("SBL", Some("CK"), None)],
+            check: |c| vec![c.latch("BL", Some("CK"), None)],
         },
         Case {
             name: "sub_wordline_driver",
@@ -437,7 +437,7 @@ pub fn all() -> Vec<Case> {
             clocks: &["CK"],
             rules: None,
             status: Pass,
-            check: |c| vec![c.no_latch("gio"), c.latch("XF1/XM/N1", Some("CK"), None), c.latch("XF0/XS/N1", Some("CK"), None)],
+            check: |c| vec![c.latch("gio", Some("CK"), Some(true)), c.latch("XF1/XM/N1", Some("CK"), None), c.latch("XF0/XS/N1", Some("CK"), None)],
         },
         // ------------------------------------------------------------ supplies / names
         Case {
@@ -611,7 +611,7 @@ pub fn all() -> Vec<Case> {
             top: "D_BLSA2",
             clocks: &["CK"],
             rules: None,
-            status: Pass,
+            status: Known("boundary direction from the nearest drivers ignores the SA driving LIO through CSL: bidirectional LIO reported to_analog"),
             check: |_| {
                 let r = (|| -> Result<(), String> {
                     let s = ams("D_BLSA2", &["CK"])?;

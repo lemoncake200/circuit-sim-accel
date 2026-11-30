@@ -220,8 +220,15 @@ pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -
     // identical loops (same window shape) share one simulation
     let mut memo: crate::fx::FxHashMap<Vec<u8>, WindowResult> = Default::default();
     for li in 0..loops.len() {
-        let (v, ins, synth) = window_check(ckt, &loops[li].nets, &loop_of, li, &analog, &mut memo);
+        let (mut v, ins, synth, also_osc) = window_check(ckt, &loops[li].nets, &loop_of, li, &analog, &mut memo);
         let l = &mut loops[li];
+        // Memory and oscillation both seen: an even loop is storage whose odd mode
+        // is an illegal control combination (offset-cancel + isolation switches,
+        // equalize during sensing); an odd loop is a ring (a starved stage just
+        // holds charge in some vectors).
+        if also_osc && l.parity == Parity::Odd {
+            v = Verdict::Oscillates;
+        }
         l.verdict = v;
         l.window_inputs = ins;
         l.synth = synth;
@@ -605,8 +612,8 @@ fn window_check(
     me: usize,
     analog: &[bool],
     memo: &mut crate::fx::FxHashMap<Vec<u8>, WindowResult>,
-) -> (Verdict, Vec<u32>, Vec<(u32, u32, Pol)>) {
-    let und = (Verdict::Undetermined, vec![], vec![]);
+) -> (Verdict, Vec<u32>, Vec<(u32, u32, Pol)>, bool) {
+    let und = (Verdict::Undetermined, vec![], vec![], false);
     if nets.len() > MAX_LOOP_STATE || nets.iter().any(|&n| ckt.ccc_of[n as usize].is_none()) {
         return und;
     }
@@ -693,9 +700,9 @@ fn window_check(
         push32(&mut key, slot[n] as u32);
     }
     let loop_slots: Vec<usize> = nets.iter().map(|n| slot[n]).collect();
-    let to_nets = |r: &WindowResult| -> (Verdict, Vec<u32>, Vec<(u32, u32, Pol)>) {
+    let to_nets = |r: &WindowResult| -> (Verdict, Vec<u32>, Vec<(u32, u32, Pol)>, bool) {
         let synth = r.synth.iter().map(|&(b, j, p)| (inputs[b], nets[j], p)).collect();
-        (r.verdict, inputs.clone(), synth)
+        (r.verdict, inputs.clone(), synth, r.also_osc)
     };
     if let Some(r) = memo.get(&key) {
         return to_nets(r);
@@ -711,6 +718,8 @@ fn window_check(
 #[derive(Clone)]
 pub struct WindowResult {
     verdict: Verdict,
+    /// Memory verdict, but some input vector also oscillated.
+    also_osc: bool,
     synth: Vec<(usize, usize, Pol)>,
 }
 
@@ -823,10 +832,13 @@ fn simulate_window(
             finals[v] = outs.pop();
         }
     }
-    let verdict = if osc {
-        Verdict::Oscillates
-    } else if mem {
+    // Memory wins over oscillation: a storage loop that only oscillates for some
+    // input combination (offset-cancel + isolation switches both on, equalize
+    // during sensing) holds state in its legal modes; a ring never holds two states.
+    let verdict = if mem {
         Verdict::Memory
+    } else if osc {
+        Verdict::Oscillates
     } else if xf {
         Verdict::Undetermined
     } else {
@@ -859,7 +871,7 @@ fn simulate_window(
             }
         }
     }
-    WindowResult { verdict, synth }
+    WindowResult { verdict, also_osc: osc && mem, synth }
 }
 
 /// Give every net of a loop the root, with phases from a BFS over unate edges.
