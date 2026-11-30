@@ -277,3 +277,40 @@ impl Ctx {
         }
     }
 }
+
+// ------------------------------------------------------------------ cone mode
+/// Latches (by storage net names) that latchfind finds on the full flat netlist
+/// but not with `--cone` (only the instances the clock reaches flattened).
+/// A non-empty result means the cone dropped a latch: a false negative.
+pub fn cone_misses(top: &str, clocks: &[&str], rules: Option<&str>) -> Result<Vec<String>, String> {
+    let rules_text = match rules {
+        Some(r) => r.to_string(),
+        None => std::fs::read_to_string(format!("{DIR}rules.cfg")).map_err(|e| e.to_string())?,
+    };
+    let cfg = Config::parse(&rules_text)?;
+    let texts: Vec<String> =
+        FILES.iter().map(|f| std::fs::read_to_string(format!("{DIR}{f}")).map_err(|e| format!("{f}: {e}"))).collect::<Result<_, _>>()?;
+    let clocks: Vec<String> = clocks.iter().map(|s| s.to_string()).collect();
+    let lib = cdl::parse_all(&texts)?;
+    let names = |ckt: &Circuit, recs: &[latches::LatchRecord]| -> Vec<Vec<String>> {
+        recs.iter()
+            .map(|r| {
+                let mut v: Vec<String> = r.storage.iter().map(|&n| ckt.flat.name(n).to_string()).collect();
+                v.sort();
+                v
+            })
+            .collect()
+    };
+    let full_ckt = Circuit::build(lib.flatten(Some(top), &cfg)?, &cfg);
+    let full_rep = latchfind::analysis::analyze(&full_ckt, &clocks)?;
+    let full = names(&full_ckt, &latches::latches(&full_ckt, &full_rep, false));
+    let mut cache = latchfind::cache::CccCache::default();
+    let (cone_ckt, cone_rep, _) = latchfind::cone::run(&lib, Some(top), &cfg, &clocks, &mut cache)?;
+    let cone = names(&cone_ckt, &latches::latches(&cone_ckt, &cone_rep, false));
+    // a latch is kept when some cone latch shares a storage net name with it
+    Ok(full
+        .into_iter()
+        .filter(|f| !cone.iter().any(|c| c.iter().any(|n| f.contains(n))))
+        .map(|f| f.join("+"))
+        .collect())
+}
