@@ -114,7 +114,8 @@ async function chooseTarget(t) {
     $("sugInfo").textContent =
       `inputs: ${g.target_inputs.join(" ") || "-"} | outputs: ${g.target_outputs.join(" ") || "-"}` +
       (g.top_ports.length ? ` | open to TOP ports: ${g.top_ports.join(" ")}` : "") +
-      (g.clocks.length ? ` | clocks: ${g.clocks.join(" ")}` : "");
+      (g.clocks.length ? ` | clocks: ${g.clocks.join(" ")}` : "") +
+      (g.black_boxes.length ? ` | stops at black boxes: ${g.black_boxes.join(" ")}` : "");
     useSuggested();
   } catch (err) {
     $("sugInfo").textContent = String(err);

@@ -81,6 +81,8 @@ pub struct Session {
     pub latch_of_net: HashMap<u32, usize>,
     /// latch index -> its storage net ids.
     pub latch_nets: Vec<Vec<u32>>,
+    /// Black-box hub net -> index in `ckt.flat.instances` (latchfind `blackbox` rule).
+    pub hub_inst: HashMap<u32, usize>,
 }
 
 impl std::fmt::Debug for Session {
@@ -142,7 +144,9 @@ impl Session {
                 net_devs[p as usize].push((d as u32, role));
             }
         }
+        let hub_inst = ckt.flat.blackboxes.iter().copied().collect();
         Session {
+            hub_inst,
             request,
             summary,
             ckt,
@@ -151,6 +155,28 @@ impl Session {
             latch_of_net,
             latch_nets,
         }
+    }
+
+    /// Edge `e` is a black-box hub edge (reachability only): walks skip it.
+    pub fn influence_only(&self, e: usize) -> bool {
+        self.ckt.influence_only.get(e).copied().unwrap_or(false)
+    }
+
+    /// Paths of the black-box instances whose ports include net `n`.
+    pub fn black_boxes_at(&self, n: u32) -> impl Iterator<Item = String> + '_ {
+        self.ckt.out_adj[n as usize]
+            .iter()
+            .filter(|&&e| self.influence_only(e))
+            .filter_map(|&e| self.hub_inst.get(&self.ckt.edges[e].to))
+            .map(|&i| self.ckt.flat.instances[i].path.clone())
+    }
+
+    /// The black-box instance that is `path` or contains it, if any.
+    pub fn black_box_of(&self, path: &str) -> Option<&str> {
+        self.hub_inst
+            .values()
+            .map(|&i| self.ckt.flat.instances[i].path.as_str())
+            .find(|b| under(path, b))
     }
 
     pub fn latch(&self, id: &str) -> Option<&LatchInfo> {

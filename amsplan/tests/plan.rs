@@ -201,3 +201,44 @@ fn missing_supply_voltage_is_a_warning() {
     );
     let _ = std::fs::remove_dir_all(&out);
 }
+
+fn boxed_session() -> Session {
+    let m = env!("CARGO_MANIFEST_DIR");
+    Session::analyze(AnalyzeRequest {
+        netlists: vec![
+            format!("{m}/../latchfind/tests/netlists/cells.cdl"),
+            format!("{m}/tests/netlists/blackbox.cdl"),
+        ],
+        top: "TOP".into(),
+        clocks: vec!["CK".into()],
+        rules: format!("{m}/tests/netlists/blackbox.rules"),
+    })
+    .unwrap()
+}
+
+#[test]
+fn walks_stop_at_black_boxes() {
+    let s = boxed_session();
+    // XL9 sits behind the black box XM: only reachable through its hub, so not suggested.
+    let g = region::suggest(&s, "XT").unwrap();
+    assert_eq!(g.before, vec![latch(&s, "XL1")]);
+    assert_eq!(g.after, vec![latch(&s, "XL2")]);
+    assert_eq!(g.black_boxes, vec!["XM"]);
+    let p = region::partition(&plan(&s, &["XL1"], &["XL2"], LatchSide::Mls), &s).unwrap();
+    assert_eq!(p.analog_insts, vec!["XG1", "XG2", "XG3", "XT"]);
+    assert!(
+        p.warnings.iter().any(|w| w.contains("black box XM")),
+        "{:?}",
+        p.warnings
+    );
+    // Choosing the latch behind the box finds no path through it.
+    let p = region::partition(&plan(&s, &["XL1"], &["XL9"], LatchSide::Mls), &s).unwrap();
+    assert!(p.warnings.iter().any(|w| w.contains("no signal path")));
+}
+
+#[test]
+fn black_box_cannot_be_the_target() {
+    let s = boxed_session();
+    let e = region::suggest(&s, "XM").unwrap_err();
+    assert!(e.contains("black box"), "{e}");
+}
