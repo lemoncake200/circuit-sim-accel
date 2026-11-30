@@ -34,26 +34,62 @@
           <input id="instFilter" placeholder="filter">
           <select id="instances" size="16"></select>
           <p>Target: <code id="target">(none)</code></p>
+          <p id="sugInfo" class="muted"></p>
         </div>
         <div class="grow">
-          <h3>Latches <small class="muted">B = before target, A = after target</small></h3>
-          <input id="latchFilter" placeholder="filter by instance / net / class">
+          <h3>Latches <small class="muted">B = before target, A = after target, &#9733; = nearest (suggested)</small></h3>
+          <div class="row">
+            <input id="latchFilter" placeholder="filter by instance / net / class">
+            <label class="inline"><input type="checkbox" id="onlyNear" checked> only suggested + chosen</label>
+          </div>
           <div class="tablewrap">
             <table>
-              <thead><tr><th>B</th><th>A</th><th>id</th><th>instance</th><th>class</th><th>clocks</th><th>nets</th></tr></thead>
+              <thead><tr><th>B</th><th>A</th><th></th><th>id</th><th>instance</th><th>class</th><th>clocks</th><th>storage nets</th></tr></thead>
               <tbody id="latches"></tbody>
             </table>
+          </div>
+          <div class="row">
+            <label class="inline">Chosen latches
+              <select id="latchSide">
+                <option value="mls">stay digital (cut at the latch cells)</option>
+                <option value="analog">run analog with the target</option>
+              </select>
+            </label>
+            <button id="useSuggested" class="secondary">Use suggested</button>
           </div>
         </div>
       </div>
       <details><summary>Backend report</summary><pre id="report"></pre></details>
     </section>
 
+    <section id="region" hidden>
+      <h2>3. Analog region</h2>
+      <p id="regionStats" class="muted"></p>
+      <ul id="regionWarn" class="error"></ul>
+      <div class="cols">
+        <div>
+          <h3>Analog instances (SPICE)</h3>
+          <ul id="analogInsts" class="mono"></ul>
+          <h3>Supplies</h3>
+          <ul id="supplies" class="mono"></ul>
+        </div>
+        <div class="grow">
+          <h3>Boundary nets</h3>
+          <div class="tablewrap">
+            <table>
+              <thead><tr><th>direction</th><th>net</th><th>notes</th><th>analog instances</th></tr></thead>
+              <tbody id="boundary"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section id="gen" hidden>
-      <h2>3. Generate AMS setup</h2>
+      <h2>4. Generate AMS setup</h2>
       <label>Output directory <input id="outDir" placeholder="/path/to/run_dir"></label>
       <button id="generate">Generate</button>
-      <ul id="written"></ul>
+      <ul id="written" class="mono"></ul>
     </section>
   </main>
   <script src="app.js"></script>

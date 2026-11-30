@@ -33,6 +33,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "amsplan"
+version = "0.1.0"
+dependencies = [
+ "latchfind",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "android_system_properties"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1806,9 +1815,8 @@ dependencies = [
 name = "mlsgui"
 version = "0.1.0"
 dependencies = [
- "latchfind",
+ "amsplan",
  "serde",
- "serde_json",
  "tauri",
  "tauri-build",
 ]

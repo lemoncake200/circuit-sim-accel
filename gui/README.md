@@ -1,20 +1,22 @@
-# mlsgui (skeleton)
+# mlsgui
 
-Desktop GUI for the partition flow: load CDL, run latchfind, pick a **target cell**
-(analog) and the **latches before / after** it, then generate an AMS setup from
-site templates.
+Desktop GUI for the partition flow, a thin window over [`amsplan`](../amsplan):
+
+1. load CDL + TOP clocks (+ optional latchfind rules file) and analyze;
+2. pick a **target cell**; the nearest latches before / after it are suggested
+   and pre-checked (change them freely, or choose whether they run analog);
+3. the **analog region** updates live: SPICE instances, boundary nets with
+   direction (d2a / a2d), supplies, warnings;
+4. **generate** the AMS setup into an output directory through the site
+   environment directory (see `../amsplan/env/README.md`).
 
 ```
 gui/
-  src/lib.rs, session.rs, ams.rs   GUI-independent core (no Tauri types, tested headless)
-  src/main.rs                      Tauri shell: 3 commands (env_info, analyze, generate)
-  ui/                              plain HTML/CSS/JS, no npm, no bundler
-  env/example/                     site adapter: env.json + templates (see env/README.md)
-  tests/core.rs                    headless tests on latchfind's test netlists
+  src/main.rs     Tauri shell: env_info, analyze, suggest, partition, generate -> amsplan
+  ui/             plain HTML/CSS/JS, no npm, no bundler
 ```
 
-Separate crate on purpose: there is no root workspace, so building or testing the
-backend (`latchfind/`) never needs WebKitGTK.
+The same flow without a display: the `amsplan` CLI.
 
 ## Why Tauri v1 (and not gpui or Tauri v2)
 
@@ -29,8 +31,8 @@ rustc 1.88.0, usually used over remote X / VNC without a GPU.
 
 Tauri v1 only gets maintenance fixes upstream. When the company moves to RHEL 9
 (which has `webkit2gtk4.1`), moving to Tauri v2 is a contained change: `Cargo.toml`,
-`tauri.conf.json` format, and the `invoke` import in `ui/app.js`. The core in
-`src/lib.rs` does not change.
+`tauri.conf.json` format, and the `invoke` import in `ui/app.js`. `amsplan`
+does not change.
 
 ## Build and run
 
@@ -46,10 +48,11 @@ are usually already on desktop/VNC hosts.
 ```
 cd gui
 cargo +1.88.0 build --locked --release
-./target/release/mlsgui                 # uses env/ next to the binary, else env/example
+./target/release/mlsgui                 # uses env/ next to the binary, else ../amsplan/env/example
 ./target/release/mlsgui --env /path/to/company_env
-cargo +1.88.0 test --locked             # headless, no display needed
 ```
+
+Tests of the logic live in `../amsplan` (headless).
 
 No Node/npm and no `tauri-cli`: the `custom-protocol` feature (on by default)
 embeds `ui/` into the binary at compile time.
@@ -71,17 +74,12 @@ Remote X / VNC: if the window is blank or slow, run with
 
 | part | location | what to change |
 | --- | --- | --- |
-| AMS / VCS / PrimeSim setup files | `env/<site>/` (templates + `env.json`) | see `env/README.md`; no Rust changes needed |
+| AMS / VCS / PrimeSim setup files | `../amsplan/env/<site>/` (templates + `env.json`) | see `../amsplan/env/README.md`; no Rust changes needed |
 | toolchain version, dnf package names | `../ci/env.sh` | used by CI and by hand |
 | name rules (supply, nmos/pmos, std cells) | latchfind rules file, entered in the GUI | see `../latchfind/README.md` |
 
-## Skeleton limits (next steps)
+## Limits
 
-- Each Analyze flattens and analyzes the whole netlist. The hierarchy cache from
-  latchfind will replace this; the instance list then comes from the hierarchy
-  instead of flat device paths.
-- Latches are listed globally (filterable). Suggesting the latches that actually
-  bound the chosen target (fan-in / fan-out search to the nearest latches) is a
-  backend function to add to latchfind, then shown pre-checked here.
+- Lists show at most 2000 rows; use the filters on big chips.
 - File paths are typed; a native file dialog can be added with Tauri's
   `dialog-open` feature.

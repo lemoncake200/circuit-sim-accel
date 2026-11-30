@@ -1,0 +1,49 @@
+# Partition chosen with amsplan ({{ENV_NAME}})
+top            : {{TOP}}
+netlists       : {{NETLISTS}}
+TOP clocks     : {{CLOCKS}}
+target         : {{TARGET}}  ->  {{TARGET_V}}
+latches before : {{LATCHES_BEFORE}}
+latches after  : {{LATCHES_AFTER}}
+latch side     : {{LATCH_SIDE}}
+latches inside : {{LATCHES_INSIDE}}
+
+analog instances (SPICE):
+{{#ANALOG_INSTS}}
+  {{path}}  ({{master}})  ->  {{vpath}}
+{{/ANALOG_INSTS}}
+
+digital -> analog (d2a):
+{{#D2A}}
+  {{net}}{{#clock}}  [clock]{{/clock}}{{#top_port}}  [TOP port]{{/top_port}}
+{{/D2A}}
+{{^D2A}}
+  (none)
+{{/D2A}}
+analog -> digital (a2d):
+{{#A2D}}
+  {{net}}{{#top_port}}  [TOP port]{{/top_port}}
+{{/A2D}}
+{{^A2D}}
+  (none)
+{{/A2D}}
+both directions:
+{{#BIDIR}}
+  {{net}}
+{{/BIDIR}}
+{{^BIDIR}}
+  (none)
+{{/BIDIR}}
+
+supplies:
+{{#SUPPLIES}}
+  {{net}}  rail={{rail}}  volt={{volt}}
+{{/SUPPLIES}}
+
+warnings:
+{{#WARNINGS}}
+  - {{.}}
+{{/WARNINGS}}
+{{^WARNINGS}}
+  (none)
+{{/WARNINGS}}
