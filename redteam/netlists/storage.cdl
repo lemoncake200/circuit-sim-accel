@@ -1,0 +1,187 @@
+* ---------------------------------------------------------------- latches / storage
+* L1. TSPC positive-edge flip-flop (Yuan & Svensson, JSSC 1989): fully
+*     dynamic, single clock, no feedback loop.
+.SUBCKT S_TSPC CK D Q VDD VSS
+MP1 p1 D VDD VDD pch W=2u L=0.1u
+MP2 x CK p1 VDD pch W=2u L=0.1u
+MN1 x D VSS VSS nch W=1u L=0.1u
+MP3 y CK VDD VDD pch W=2u L=0.1u
+MN2 y x n2 VSS nch W=1u L=0.1u
+MN3 n2 CK VSS VSS nch W=1u L=0.1u
+MP4 qb y VDD VDD pch W=2u L=0.1u
+MN4 qb CK n3 VSS nch W=1u L=0.1u
+MN5 n3 y VSS VSS nch W=1u L=0.1u
+XO qb Q VDD VSS INV
+.ENDS
+
+* L2. Dynamic TG latch pipeline (no feedback; serializer / high-speed
+*     pipelines, Weste & Harris 10.3.6)
+.SUBCKT S_DYNTG CK D Q VDD VSS
+XI CK CKB VDD VSS INV
+XT1 D s1 CKB CK VDD VSS TG
+XI1 s1 m VDD VSS INV
+XT2 m s2 CK CKB VDD VSS TG
+XI2 s2 Q VDD VSS INV
+.ENDS
+
+* L3. Dynamic C2MOS master-slave (no feedback)
+.SUBCKT S_C2MOS CK D Q VDD VSS
+XI CK CKB VDD VSS INV
+XT1 D s1 CKB CK VDD VSS TINV
+XT2 s1 s2 CK CKB VDD VSS TINV
+XO s2 Q VDD VSS INV
+.ENDS
+
+* L4. Sense-amplifier flip-flop: StrongARM latch + NAND SR latch (Nikolic
+*     et al., JSSC 2000; DQ/CA receivers, IOSA). CK=1 evaluates.
+.SUBCKT S_SAFF CK INP INN Q QB VDD VSS
+MP1 sb CK VDD VDD pch W=1u L=0.1u
+MP2 rb CK VDD VDD pch W=1u L=0.1u
+MP3 sb rb VDD VDD pch W=1u L=0.1u
+MP4 rb sb VDD VDD pch W=1u L=0.1u
+MN3 sb rb x1 VSS nch W=1u L=0.1u
+MN4 rb sb x2 VSS nch W=1u L=0.1u
+MN1 x1 INP t VSS nch W=2u L=0.1u
+MN2 x2 INN t VSS nch W=2u L=0.1u
+MP5 x1 CK VDD VDD pch W=0.5u L=0.1u
+MP6 x2 CK VDD VDD pch W=0.5u L=0.1u
+MT t CK VSS VSS nch W=4u L=0.1u
+XS sb QB Q VDD VSS NAND2
+XR rb Q QB VDD VSS NAND2
+.ENDS
+
+* L5. Half-latch with PMOS keeper (pulsed-latch style: TG input, inverter,
+*     weak PMOS from the output back to the node). Holds 1 statically, 0 dynamically.
+.SUBCKT S_HALFLAT CK D Q VDD VSS
+XI CK CKB VDD VSS INV
+XT D n CK CKB VDD VSS TG
+XO n Q VDD VSS INV
+MK n Q VDD VDD pch W=0.2u L=0.5u
+.ENDS
+
+* L6. Mux-D scan flip-flop (scan enable selects SI or D)
+.SUBCKT S_SCANFF CK SE D SI Q VDD VSS
+XI SE SEB VDD VSS INV
+XT0 D dm SEB SE VDD VSS TG
+XT1 SI dm SE SEB VDD VSS TG
+XB dm dmb VDD VSS INV
+XF dmb Q CK VDD VSS DFF
+.ENDS
+
+* L7. LSSD L1 latch with system clock C and scan clock A (both TOP clocks):
+*     two TG inputs into one storage node.
+.SUBCKT S_LSSD C A D I Q VDD VSS
+XC C CB VDD VSS INV
+XA A AB VDD VSS INV
+XN C A hb VDD VSS NOR2
+XH hb h VDD VSS INV
+XT0 D n C CB VDD VSS TG
+XT1 I n A AB VDD VSS TG
+XI n n2 VDD VSS INV
+XF n2 n hb h VDD VSS TINV
+XO n2 Q VDD VSS INV
+.ENDS
+
+* L8. Retention (balloon) flop: DFF on switchable VDDS plus an always-on
+*     balloon latch on VDD loaded by SAVE, restored by RESTORE.
+.SUBCKT S_RETN CK SAVE RESTORE D Q VDDS VDD VSS
+XF D Q CK VDDS VSS DFF
+XS SAVE SAVEB VDD VSS INV
+XB Q bal SAVE SAVEB VDD VSS TGLAT
+XR bal Q RESTORE RESTOREB VDD VSS TG
+XRI RESTORE RESTOREB VDD VSS INV
+.ENDS
+
+* L9. Jam latch with NMOS-only pass gate (DRAM column/command latches:
+*     NMOS pass + weak cross-coupled pair).
+.SUBCKT S_NJAM CK D Q VDD VSS
+MN1 D CK n VSS nch W=2u L=0.1u
+MP1 m n VDD VDD pch W=1u L=0.1u
+MN2 m n VSS VSS nch W=0.5u L=0.1u
+MP2 n m VDD VDD pch W=0.2u L=0.3u
+MN3 n m VSS VSS nch W=0.1u L=0.3u
+XO m Q VDD VSS INV
+.ENDS
+
+* L10. Domino AND2 with keeper feeding a TG latch on the next phase (the
+*      keeper must not be a latch; the latch must be).
+.SUBCKT S_DOMINO CK A B D Q VDD VSS
+MPc dn CK VDD VDD pch W=2u L=0.1u
+MNa dn A x1 VSS nch W=1u L=0.1u
+MNb x1 B x2 VSS nch W=1u L=0.1u
+MNf x2 CK VSS VSS nch W=1u L=0.1u
+XO dn dout VDD VSS INV
+MPk dn dout VDD VDD pch W=0.3u L=0.1u
+XI CK CKB VDD VSS INV
+XL dout Q CKB CK VDD VSS TGLAT
+.ENDS
+
+* L11. Bus holder on a tri-state bus (two weak inverters) with a clocked
+*      tri-state driver: a holder, not a clocked latch.
+.SUBCKT S_BUSHOLD CK D Q VDD VSS
+XI CK CKB VDD VSS INV
+XT D bus CK CKB VDD VSS TINV
+MP1 hb bus VDD VDD pch W=0.2u L=0.5u
+MN1 hb bus VSS VSS nch W=0.1u L=0.5u
+MP2 bus hb VDD VDD pch W=0.2u L=0.5u
+MN2 bus hb VSS VSS nch W=0.1u L=0.5u
+XO bus Q VDD VSS INV
+.ENDS
+
+* L12. TG latch whose data comes through a 16:1 pass-gate column mux
+*      (no buffer between mux and latch): one CCC with 32 select gates.
+.SUBCKT S_MUXLAT CK D0 D1 D2 D3 D4 D5 D6 D7 D8 D9 D10 D11 D12 D13 D14 D15 S0 S1 S2 S3 S4 S5 S6 S7 S8 S9 S10 S11 S12 S13 S14 S15 Q VDD VSS
+XI CK CKB VDD VSS INV
+MS0 D0 S0 m VSS nch W=1u L=0.1u
+MS1 D1 S1 m VSS nch W=1u L=0.1u
+MS2 D2 S2 m VSS nch W=1u L=0.1u
+MS3 D3 S3 m VSS nch W=1u L=0.1u
+MS4 D4 S4 m VSS nch W=1u L=0.1u
+MS5 D5 S5 m VSS nch W=1u L=0.1u
+MS6 D6 S6 m VSS nch W=1u L=0.1u
+MS7 D7 S7 m VSS nch W=1u L=0.1u
+MS8 D8 S8 m VSS nch W=1u L=0.1u
+MS9 D9 S9 m VSS nch W=1u L=0.1u
+MS10 D10 S10 m VSS nch W=1u L=0.1u
+MS11 D11 S11 m VSS nch W=1u L=0.1u
+MS12 D12 S12 m VSS nch W=1u L=0.1u
+MS13 D13 S13 m VSS nch W=1u L=0.1u
+MS14 D14 S14 m VSS nch W=1u L=0.1u
+MS15 D15 S15 m VSS nch W=1u L=0.1u
+XL m Q CK CKB VDD VSS TGLAT
+.ENDS
+
+* L13. CDC synchronizer: WCK-domain data sampled by two CK-domain DFFs.
+.SUBCKT S_SYNC CK WCK D Q VDD VSS
+XW D a WCK VDD VSS DFF
+XS1 a b CK VDD VSS DFF
+XS2 b Q CK VDD VSS DFF
+.ENDS
+
+* L14. 1:4 deserializer on DQS rising/falling edges (DQS given as a pair).
+.SUBCKT S_DESER DQS_t DQS_c DQ Q0 Q1 Q2 Q3 VDD VSS
+XR DQ r0 DQS_t VDD VSS DFF
+XF DQ f0 DQS_c VDD VSS DFF
+XR1 r0 Q0 DQS_t VDD VSS DFF
+XR2 f0 Q1 DQS_t VDD VSS DFF
+XF1 r0 Q2 DQS_c VDD VSS DFF
+XF2 f0 Q3 DQS_c VDD VSS DFF
+.ENDS
+
+* L15. SR latch set by a clocked pulse-domino node (self-resetting output
+*      latch of a pulsed decoder).
+.SUBCKT S_SETRESET CK EN RB Q VDD VSS
+XN CK EN sb VDD VSS NAND2
+XL0 sb qb Q VDD VSS NAND2
+XL1 RB Q qb VDD VSS NAND2
+.ENDS
+
+* L16. Latch whose feedback inverter shares its clock with a NOR-based async
+*      set (common in pipeline reset): TG in, NOR feedback.
+.SUBCKT S_SETLAT CK SET D Q VDD VSS
+XI CK CKB VDD VSS INV
+XT D n CK CKB VDD VSS TG
+XN n SET nb VDD VSS NOR2
+XF nb n CKB CK VDD VSS TINV
+XO nb Q VDD VSS INV
+.ENDS

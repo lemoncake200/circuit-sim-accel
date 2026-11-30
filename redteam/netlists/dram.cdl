@@ -1,0 +1,128 @@
+* ---------------------------------------------------------------- DRAM core
+* Keeth/Baker "DRAM Circuit Design"; Kim et al. ISSCC 2013 (OCSA).
+* Cell: access NMOS (bulk VBB) + storage cap to plate VPLT.
+.SUBCKT CELL BL WL VPLT VBB
+MA BL WL SN VBB nch W=0.05u L=0.05u
+C1 SN VPLT 20f
+.ENDS
+* conventional latch-type BLSA with equalizer and column select
+.SUBCKT BLSA BL BLB LA LAB EQ CSL LIO LIOB VBLP VDD VSS
+MQ1 BL EQ BLB VSS nch W=0.5u L=0.1u
+MQ2 BL EQ VBLP VSS nch W=0.5u L=0.1u
+MQ3 BLB EQ VBLP VSS nch W=0.5u L=0.1u
+MP1 BL BLB LA VDD pch W=0.5u L=0.1u
+MP2 BLB BL LA VDD pch W=0.5u L=0.1u
+MN1 BL BLB LAB VSS nch W=1u L=0.1u
+MN2 BLB BL LAB VSS nch W=1u L=0.1u
+MC1 BL CSL LIO VSS nch W=1u L=0.1u
+MC2 BLB CSL LIOB VSS nch W=1u L=0.1u
+.ENDS
+* SA drivers + LA/LAB equalize, LIO precharge, control from CK
+.SUBCKT SACTL CK LA LAB EQ VBLP VDD VSS
+XI1 CK san VDD VSS INV
+XI2 san sanb VDD VSS INV
+XI3 sanb sapb VDD VSS INV
+MPD LA sapb VDD VDD pch W=4u L=0.1u
+MND LAB sanb VSS VSS nch W=4u L=0.1u
+XE san EQ VDD VSS INV
+MQ4 LA EQ LAB VSS nch W=0.5u L=0.1u
+MQ5 LA EQ VBLP VSS nch W=0.5u L=0.1u
+.ENDS
+
+* D1. BLSA, two cells, CSL from a buffered column pulse, IOSA-less LIO pair
+*     precharged by PMOS. The SA (BL/BLB) must be a clocked storage element.
+.SUBCKT D_BLSA2 CK WL0 WL1 CSLIN LIOPCB LIO LIOB VBLP VPLT VBB VDD VSS
+XC0 BL WL0 VPLT VBB CELL
+XC1 BLB WL1 VPLT VBB CELL
+XCT CK LA LAB EQ VBLP VDD VSS SACTL
+XS BL BLB LA LAB EQ CSL LIO LIOB VBLP VDD VSS BLSA
+XCB CSLIN cslb VDD VSS INV
+XCB2 cslb CSL VDD VSS INV
+MPL1 LIO LIOPCB VDD VDD pch W=1u L=0.1u
+MPL2 LIOB LIOPCB VDD VDD pch W=1u L=0.1u
+.ENDS
+
+* D2. Same with 8 word lines per bitline pair (real arrays: 256-1024).
+.SUBCKT D_BLSA8 CK WL0 WL1 WL2 WL3 WL4 WL5 WL6 WL7 CSLIN LIOPCB LIO LIOB VBLP VPLT VBB VDD VSS
+XC0 BL WL0 VPLT VBB CELL
+XC1 BLB WL1 VPLT VBB CELL
+XC2 BL WL2 VPLT VBB CELL
+XC3 BLB WL3 VPLT VBB CELL
+XC4 BL WL4 VPLT VBB CELL
+XC5 BLB WL5 VPLT VBB CELL
+XC6 BL WL6 VPLT VBB CELL
+XC7 BLB WL7 VPLT VBB CELL
+XCT CK LA LAB EQ VBLP VDD VSS SACTL
+XS BL BLB LA LAB EQ CSL LIO LIOB VBLP VDD VSS BLSA
+XCB CSLIN cslb VDD VSS INV
+XCB2 cslb CSL VDD VSS INV
+MPL1 LIO LIOPCB VDD VDD pch W=1u L=0.1u
+MPL2 LIOB LIOPCB VDD VDD pch W=1u L=0.1u
+.ENDS
+
+* D3. Four BLSAs sharing one LIO pair through column selects CSL0..3.
+.SUBCKT D_LIO4 CK CSL0 CSL1 CSL2 CSL3 LIOPCB LIO LIOB VBLP VDD VSS
+XCT CK LA LAB EQ VBLP VDD VSS SACTL
+XS0 BL0 BLB0 LA LAB EQ CSL0 LIO LIOB VBLP VDD VSS BLSA
+XS1 BL1 BLB1 LA LAB EQ CSL1 LIO LIOB VBLP VDD VSS BLSA
+XS2 BL2 BLB2 LA LAB EQ CSL2 LIO LIOB VBLP VDD VSS BLSA
+XS3 BL3 BLB3 LA LAB EQ CSL3 LIO LIOB VBLP VDD VSS BLSA
+MPL1 LIO LIOPCB VDD VDD pch W=1u L=0.1u
+MPL2 LIOB LIOPCB VDD VDD pch W=1u L=0.1u
+.ENDS
+
+* D4. Offset-cancellation SA (OCSA): inverter pair with separate sensing
+*     nodes, ISO switches (BL<->SBL) and OC switches that diode-connect each
+*     inverter during offset cancellation.
+.SUBCKT D_OCSA CK OC ISO BL BLB VDD VSS
+XCT CK LA LAB EQ VBLP VDD VSS SACTL
+MP1 SBLB BL LA VDD pch W=0.5u L=0.1u
+MN1 SBLB BL LAB VSS nch W=1u L=0.1u
+MP2 SBL BLB LA VDD pch W=0.5u L=0.1u
+MN2 SBL BLB LAB VSS nch W=1u L=0.1u
+MI1 BL ISO SBL VSS nch W=1u L=0.1u
+MI2 BLB ISO SBLB VSS nch W=1u L=0.1u
+MO1 BL OC SBLB VSS nch W=1u L=0.1u
+MO2 BLB OC SBL VSS nch W=1u L=0.1u
+.ENDS
+
+* D5. Sub-wordline driver (VPP / negative VNWL) after a row-address latch,
+*     NAND decoder and VPP level shifter (PMOS bulk VPP, NMOS bulk VBB).
+.SUBCKT D_SWD CK RA0 RA1 PXID PXIB WL VPP VNWL VBB VDD VSS
+XL0 RA0 ra0l CK VDD VSS DFF
+XL1 RA1 ra1l CK VDD VSS DFF
+XN ra0l ra1l dec VDD VSS NAND2
+XI dec decb VDD VSS INV
+MLN1 l1 decb VSS VBB nch W=2u L=0.1u
+MLN2 l2 dec VSS VBB nch W=2u L=0.1u
+MLP1 l1 l2 VPP VPP pch W=0.5u L=0.1u
+MLP2 l2 l1 VPP VPP pch W=0.5u L=0.1u
+MWP WL l1 PXID VPP pch W=1u L=0.1u
+MWN WL l1 VNWL VBB nch W=0.5u L=0.1u
+MWK WL PXIB VNWL VBB nch W=0.3u L=0.1u
+.ENDS
+
+* D6. DQ input receiver against VREFDQ (gate-only V* net), clocked by DQS
+*     via DFF. VREFDQ must be a signal, not a supply.
+.SUBCKT D_DQRX DQS DQ VREFDQ EN Q VDD VSS
+MP1 m m VDD VDD pch W=2u L=0.2u
+MP2 o m VDD VDD pch W=2u L=0.2u
+MN1 m DQ t VSS nch W=2u L=0.1u
+MN2 o VREFDQ t VSS nch W=2u L=0.1u
+MNT t EN VSS VSS nch W=2u L=0.2u
+XB o ob VDD VSS INV
+XF ob Q DQS VDD VSS DFF
+.ENDS
+
+* D7. Global I/O pipeline: GIO driven by a tri-state driver from the IOSA
+*     latch, received by a DFF; GIO has a weak bus keeper.
+.SUBCKT D_GIO CK D Q VDD VSS
+XF0 D q0 CK VDD VSS DFF
+XI CK CKB VDD VSS INV
+XT q0 gio CK CKB VDD VSS TINV
+MP1 hb gio VDD VDD pch W=0.2u L=0.5u
+MN1 hb gio VSS VSS nch W=0.1u L=0.5u
+MP2 gio hb VDD VDD pch W=0.2u L=0.5u
+MN2 gio hb VSS VSS nch W=0.1u L=0.5u
+XF1 gio Q CK VDD VSS DFF
+.ENDS

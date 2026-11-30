@@ -119,7 +119,7 @@ impl<'a> Detector<'a> {
         let nn = ckt.flat.net_names.len();
         let mut stage = vec![u32::MAX; nn];
         let mut q = VecDeque::new();
-        for t in top {
+        for t in top.iter().flat_map(|t| t.split(':')) {
             if let Some(n) = ckt.flat.net(t) {
                 stage[n as usize] = 0;
                 q.push_back(n);

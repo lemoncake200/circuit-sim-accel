@@ -67,12 +67,15 @@ pub struct Loop {
     pub oscillator: bool,
     pub osc_from_top: bool,
     pub divider: bool,
+    /// Odd SCC too large for the window check whose odd cycles all open in each
+    /// phase of a clock from outside (counter, Johnson divider): clocked storage.
+    pub counter: bool,
     pub cores: Vec<Core>,
 }
 
 impl Loop {
     pub fn storage(&self) -> bool {
-        self.verdict == Verdict::Memory || (self.verdict == Verdict::Undetermined && self.parity != Parity::Odd)
+        self.verdict == Verdict::Memory || (self.verdict == Verdict::Undetermined && self.parity != Parity::Odd) || self.counter
     }
 }
 
@@ -209,6 +212,7 @@ pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -
             oscillator: false,
             osc_from_top: false,
             divider: false,
+            counter: false,
             cores: vec![],
         });
     }
@@ -234,12 +238,22 @@ pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -
     let mut clocks: HashMap<u32, Clk> = HashMap::new();
     let mut reach = vec![false; nn];
     let mut q = VecDeque::new();
-    for name in top_clocks {
-        let n = ckt.flat.net(name).ok_or(format!("clock net {name} not found"))?;
+    for spec in top_clocks {
+        // `CK_t:CK_c` = differential pair: one root, the second net inverted
+        let mut parts = spec.split(':');
+        let name = parts.next().unwrap_or("").to_string();
         roots.push(name.clone());
-        clocks.insert(n, Clk { root: roots.len() - 1, phase: Some(false) });
+        let r = roots.len() - 1;
+        let n = ckt.flat.net(&name).ok_or(format!("clock net {name} not found"))?;
+        clocks.insert(n, Clk { root: r, phase: Some(false) });
         reach[n as usize] = true;
         q.push_back(n);
+        for comp in parts {
+            let m = ckt.flat.net(comp).ok_or(format!("clock net {comp} not found"))?;
+            clocks.insert(m, Clk { root: r, phase: Some(true) });
+            reach[m as usize] = true;
+            q.push_back(m);
+        }
     }
     while let Some(n) = q.pop_front() {
         for &e in &ckt.out_adj[n as usize] {
@@ -248,6 +262,18 @@ pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -
                 reach[t] = true;
                 q.push_back(t as u32);
             }
+        }
+    }
+    // Large odd SCCs (window check gave up) reached from a TOP clock may be
+    // counters / dividers rather than rings: provisionally clocked storage,
+    // decided after the first clock propagation (`clocked_even`).
+    let mut pending: Vec<usize> = vec![];
+    for li in 0..loops.len() {
+        let l = &loops[li];
+        if l.oscillator && l.verdict == Verdict::Undetermined && l.nets.iter().any(|&n| reach[n as usize]) {
+            loops[li].oscillator = false;
+            loops[li].counter = true;
+            pending.push(li);
         }
     }
     for li in 0..loops.len() {
@@ -267,6 +293,23 @@ pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -
     // ------------------------------------------------ 4-7. propagate / classify / dividers
     for _iter in 0..8 {
         propagate(ckt, &mut rep);
+        let mut reverted = false;
+        for li in std::mem::take(&mut pending) {
+            if !clocked_even(ckt, &rep, li) {
+                let l = &mut rep.loops[li];
+                l.counter = false;
+                l.oscillator = true;
+                l.osc_from_top = true;
+                rep.roots.push(format!("OSC{li}"));
+                let r = rep.roots.len() - 1;
+                let nets = rep.loops[li].nets.clone();
+                seed_loop_root(ckt, &nets, r, &mut rep.clocks);
+                reverted = true;
+            }
+        }
+        if reverted {
+            propagate(ckt, &mut rep);
+        }
         for li in 0..rep.loops.len() {
             if rep.loops[li].storage() {
                 rep.loops[li].cores = split_cores(ckt, &rep, li);
@@ -290,7 +333,7 @@ pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -
                     !set.contains(i) && !rep.clocks.contains_key(i) && !ckt.flat.is_supply[*i as usize]
                 })
             });
-            if !external {
+            if !external || toggles_autonomously(ckt, &rep, li) {
                 rep.loops[li].divider = true;
                 rep.roots.push(format!("DIV{li}"));
                 let r = rep.roots.len() - 1;
@@ -304,6 +347,181 @@ pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -
         }
     }
     Ok(rep)
+}
+
+/// For an odd SCC too large for the window check: condition on the clock root
+/// that reaches it from outside; true when, in both clock phases, every cycle
+/// left (edges still sensitive in that phase) has even inversion parity, i.e.
+/// the odd cycles all pass through clock-opened latches (counter, Johnson
+/// divider), not a free ring.
+fn clocked_even(ckt: &Circuit, rep: &Report, li: usize) -> bool {
+    let l = &rep.loops[li];
+    let cccs = loop_cccs(ckt, &l.nets);
+    let mut clk_in: Vec<u32> = cccs
+        .iter()
+        .flat_map(|&c| ckt.cccs[c].inputs.iter().copied())
+        .filter(|i| rep.clocks.contains_key(i) && rep.loop_of[*i as usize] != Some(li))
+        .collect();
+    clk_in.sort();
+    clk_in.dedup();
+    let Some((_, list)) = clock_condition(rep, &clk_in) else { return false };
+    let set: HashSet<u32> = l.nets.iter().copied().collect();
+    let idx: HashMap<u32, usize> = l.nets.iter().enumerate().map(|(i, &n)| (n, i)).collect();
+    for r in [false, true] {
+        let fixed = assign(&list, r);
+        let mut adj = vec![vec![]; l.nets.len()];
+        let mut sedges: Vec<(usize, usize, Pol)> = vec![];
+        for &n in &l.nets {
+            for &e in &ckt.out_adj[n as usize] {
+                let ed = &ckt.edges[e];
+                if !set.contains(&ed.to) || ckt.influence_only[e] {
+                    continue;
+                }
+                let c = ckt.ccc_of[ed.to as usize].unwrap();
+                if ckt.sens(c, ed.to, ed.from, &fixed) {
+                    adj[idx[&n]].push(idx[&ed.to] as u32);
+                    sedges.push((idx[&n], idx[&ed.to], ed.pol));
+                }
+            }
+        }
+        for comp in tarjan(&adj) {
+            if comp.len() < 2 {
+                continue;
+            }
+            let inc: HashSet<usize> = comp.iter().map(|&i| i as usize).collect();
+            let mut nbr: HashMap<usize, Vec<(usize, u8)>> = HashMap::new();
+            for &(a, b, p) in &sedges {
+                if inc.contains(&a) && inc.contains(&b) {
+                    let sg = match p {
+                        Pol::Pos => 0,
+                        Pol::Neg => 1,
+                        _ => return false, // binate / opaque: cannot prove anything
+                    };
+                    nbr.entry(a).or_default().push((b, sg));
+                    nbr.entry(b).or_default().push((a, sg));
+                }
+            }
+            let mut col: HashMap<usize, u8> = HashMap::new();
+            let s0 = comp[0] as usize;
+            col.insert(s0, 0);
+            let mut q = VecDeque::from([s0]);
+            while let Some(x) = q.pop_front() {
+                let cx = col[&x];
+                for &(y, sg) in nbr.get(&x).map(|v| v.as_slice()).unwrap_or(&[]) {
+                    match col.get(&y) {
+                        None => {
+                            col.insert(y, cx ^ sg);
+                            q.push_back(y);
+                        }
+                        Some(&cy) if cy != cx ^ sg => return false,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Clocked check for dividers / counters with reset or enable inputs: hold every
+/// non-clock input of the loop constant (exhaustive up to 6 of them), run the
+/// conditioning root 0 -> 1 for a few cycles with the asynchronous single-event
+/// relaxation of the window check, and report whether the loop state still
+/// changes from one cycle to the next (autonomous toggling) for some input value.
+fn toggles_autonomously(ckt: &Circuit, rep: &Report, li: usize) -> bool {
+    use crate::circuit::Val;
+    let l = &rep.loops[li];
+    let w = loop_cccs(ckt, &l.nets);
+    if w.iter().any(|&c| ckt.tables[c].is_none()) {
+        return false;
+    }
+    let inputs = window_inputs(ckt, &w);
+    let clk: Vec<u32> =
+        inputs.iter().copied().filter(|i| rep.clocks.contains_key(i) && rep.loop_of[*i as usize] != Some(li)).collect();
+    let Some((_, list)) = clock_condition(rep, &clk) else { return false };
+    let ext: Vec<u32> = inputs.iter().copied().filter(|i| !list.iter().any(|(n, _)| n == i)).collect();
+    if ext.len() > 6 {
+        return false;
+    }
+    let mut slot: HashMap<u32, usize> = HashMap::new();
+    for &i in ext.iter().chain(list.iter().map(|(n, _)| n)) {
+        let k = slot.len();
+        slot.insert(i, k);
+    }
+    let first_state = slot.len();
+    for &c in &w {
+        for &n in &ckt.cccs[c].nets {
+            if !slot.contains_key(&n) {
+                let k = slot.len();
+                slot.insert(n, k);
+            }
+        }
+    }
+    let nslots = slot.len();
+    let loop_slots: Vec<usize> = l.nets.iter().map(|n| slot[n]).collect();
+    for v in 0..(1usize << ext.len()) {
+        let mut val: Vec<Option<bool>> = vec![Some(false); nslots];
+        for (b, _) in ext.iter().enumerate() {
+            val[b] = Some(v >> b & 1 == 1);
+        }
+        let mut trace: Vec<Vec<Option<bool>>> = vec![];
+        let mut ok = true;
+        'cycles: for _cyc in 0..10 {
+            for r in [false, true] {
+                for (k, &(_, p)) in list.iter().enumerate() {
+                    val[ext.len() + k] = Some(r ^ p);
+                }
+                let mut settled = false;
+                for _ in 0..64 * (nslots - first_state + 1) {
+                    let mut commit: Option<(usize, Option<bool>)> = None;
+                    'scan: for &c in &w {
+                        let cc = &ckt.cccs[c];
+                        let get = |n: u32| -> Option<bool> {
+                            if ckt.flat.is_supply[n as usize] {
+                                ckt.rail[n as usize]
+                            } else {
+                                slot.get(&n).and_then(|&k| val[k])
+                            }
+                        };
+                        let r = ckt.eval(c, &get);
+                        for &o in &cc.outputs {
+                            let nv = match r[cc.local[&o]] {
+                                Val::One => Some(true),
+                                Val::Zero => Some(false),
+                                Val::Z => continue,
+                                Val::X => None,
+                            };
+                            let k = slot[&o];
+                            if val[k] != nv {
+                                commit = Some((k, nv));
+                                break 'scan;
+                            }
+                        }
+                    }
+                    match commit {
+                        Some((k, nv)) => val[k] = nv,
+                        None => {
+                            settled = true;
+                            break;
+                        }
+                    }
+                }
+                if !settled {
+                    ok = false;
+                    break 'cycles;
+                }
+            }
+            trace.push(loop_slots.iter().map(|&k| val[k]).collect());
+        }
+        if !ok || trace.iter().flatten().any(|x| x.is_none()) {
+            continue;
+        }
+        let t = trace.len();
+        if trace[t - 1] != trace[t - 2] && trace[t - 2] != trace[t - 3] {
+            return true;
+        }
+    }
+    false
 }
 
 /// Signed balance check: Even if every cycle has an even number of inversions.

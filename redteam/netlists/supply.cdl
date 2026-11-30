@@ -1,0 +1,84 @@
+* ---------------------------------------------------------------- supplies / naming
+* Cells with DRAM-style bulks: NMOS bulk VBB (back bias), PMOS bulk VDD.
+.SUBCKT INVBB A Y VDD VSS VBB
+MP Y A VDD VDD pch W=2u L=0.1u
+MN Y A VSS VBB nch W=1u L=0.1u
+.ENDS
+.SUBCKT TGLATBB D Q CK CKB VDD VSS VBB
+MN1 D CK n1 VBB nch W=1u L=0.1u
+MP1 D CKB n1 VDD pch W=2u L=0.1u
+XI1 n1 n2 VDD VSS VBB INVBB
+MP2 p1 n2 VDD VDD pch W=2u L=0.1u
+MP3 n1 CK p1 VDD pch W=2u L=0.1u
+MN3 n1 CKB s1 VBB nch W=1u L=0.1u
+MN2 s1 n2 VSS VBB nch W=1u L=0.1u
+XI2 n2 Q VDD VSS VBB INVBB
+.ENDS
+
+* S1. NMOS bulk = VBB, so VSS is no bulk; one tie-low gate (PMOS gate on VSS:
+*     always-on pull-up / tie cell). VSS must stay a supply.
+.SUBCKT P_VBBTIE CK D Q PU VDD VSS VBB
+XI CK CKB VDD VSS VBB INVBB
+XL D Q CK CKB VDD VSS VBB TGLATBB
+MT PU VSS VDD VDD pch W=0.2u L=1u
+MD PU D VSS VBB nch W=1u L=0.1u
+.ENDS
+
+* S2. Internal regulated rail VINT from a unity-gain regulator (OTA output
+*     drives a PMOS pass device, VINT fed back to the OTA gate); logic on VINT.
+.SUBCKT P_VINT CK VREF D Q VDD VSS
+MP1 m m VDD VDD pch W=2u L=0.5u
+MP2 g m VDD VDD pch W=2u L=0.5u
+MN1 m VREF t VSS nch W=2u L=0.5u
+MN2 g VINT t VSS nch W=2u L=0.5u
+MNT t VREF VSS VSS nch W=1u L=1u
+MPASS VINT g VDD VDD pch W=50u L=0.1u
+C1 VINT VSS 100p
+XF D Q CK VINT VSS DFF
+.ENDS
+
+* S3. A driver cell whose output port is named VOUT (signal), feeding a TG
+*     latch input only through the channel.
+.SUBCKT DRVV VIN VOUT VDD VSS
+MP VOUT VIN VDD VDD pch W=2u L=0.1u
+MN VOUT VIN VSS VSS nch W=1u L=0.1u
+.ENDS
+.SUBCKT P_VPORT CK D Q VDD VSS
+XD D dq VDD VSS DRVV
+XI CK CKB VDD VSS INV
+XL dq Q CK CKB VDD VSS TGLAT
+.ENDS
+
+* S4. Internal net with a lowercase v name inside a latch cell (default
+*     supply rule [Vv].* matches it).
+.SUBCKT TGLATV D Q CK CKB VDD VSS
+XT D vn CK CKB VDD VSS TG
+XI vn vfb VDD VSS INV
+XF vfb vn CKB CK VDD VSS TINV
+XO vfb Q VDD VSS INV
+.ENDS
+.SUBCKT P_LOWV CK D Q VDD VSS
+XI CK CKB VDD VSS INV
+XL D Q CK CKB VDD VSS TGLATV
+.ENDS
+
+* S5. Ground called GND (not V*).
+.SUBCKT P_GND CK D Q VDD GND
+XI CK CKB VDD GND INV
+XL D Q CK CKB VDD GND TGLAT
+.ENDS
+
+* S6. Power-gated latch: header PMOS (SLEEP) makes virtual rail VDDG.
+.SUBCKT P_PGATE CK SLEEP D Q VDD VSS
+MH VDDG SLEEP VDD VDD pch W=10u L=0.1u
+XF D Q CK VDDG VSS DFF
+.ENDS
+
+* S7. Without model rules: NMOS-only pass network (no complementary pairs
+*     reach it) between two latches; polarity of the pass devices from bulk only.
+.SUBCKT P_NPASS CK S0 S1 D0 D1 Q VDD VSS
+MS0 D0 S0 m VSS nch W=1u L=0.1u
+MS1 D1 S1 m VSS nch W=1u L=0.1u
+XB m mb VDD VSS INV
+XF mb Q CK VDD VSS DFF
+.ENDS

@@ -16,6 +16,8 @@ use std::collections::{HashMap, HashSet};
 pub const MAX_CCC_INPUTS: usize = 14;
 /// A path must be this many times stronger to win a fight (ratioed logic).
 pub const RATIO: f64 = 2.0;
+/// Strength of a resistor from a rail into a CCC: weaker than any MOS.
+pub const RES_LOAD: f64 = 1e-3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Val {
@@ -147,20 +149,59 @@ impl Circuit {
 
     /// Like `build`, reusing (and filling) a CCC shape cache.
     pub fn build_cached(mut flat: Flat, cfg: &Config, cache: &mut CccCache) -> Circuit {
-        // V* also matches analog nets (VREF, VCTRL, VBIAS). Structural refinement:
-        // a V* net that is the bulk of no MOS but drives some MOS gate is a
-        // signal, not a rail. Real rails are bulk/well ties; virtual (gated)
-        // rails are not gates, so they stay supplies.
+        // V* also matches analog nets (VREF, VCTRL, VBIAS) and, through port
+        // names, signals (a cell output port called VOUT). Structural refinement:
+        // a V* net that is the bulk of no MOS is demoted to a signal when
+        //  - it drives some MOS gate (bias / reference / control nets), or
+        //  - it is the output of a complementary pair: two MOS with the same gate,
+        //    on different bulks, connecting it to two different other supplies
+        //    (an inverter output),
+        // unless it is the rail of some complementary gate (P on this net and N on
+        // another supply, or the reverse, with the same gate and output): that is
+        // what a rail does. Without that guard VSS was demoted as soon as NMOS
+        // bulks sit on VBB (DRAM) and one gate is tied low. Virtual (gated) rails
+        // are not gates, so they stay supplies.
         let mut demoted = vec![];
         {
             let n = flat.net_names.len();
-            let (mut bulk, mut gate) = (vec![false; n], vec![false; n]);
+            let (mut bulk, mut gate) = (vec![false; n], vec![0u32; n]);
+            // (gate, output net) -> [(bulk, other channel terminal)]
+            let mut pair: FxHashMap<(u32, u32), Vec<(u32, u32)>> = FxHashMap::default();
+            // (gate, non-supply output) -> [(bulk, supply side)]
+            let mut gate_out: FxHashMap<(u32, u32), Vec<(u32, u32)>> = FxHashMap::default();
             for d in flat.devices.iter().filter(|d| d.kind == DevKind::Mos) {
-                bulk[d.pins[3] as usize] = true;
-                gate[d.pins[1] as usize] = true;
+                let p = &d.pins;
+                bulk[p[3] as usize] = true;
+                gate[p[1] as usize] += 1;
+                for (x, y) in [(p[0], p[2]), (p[2], p[0])] {
+                    if flat.is_supply[x as usize] && flat.is_supply[y as usize] && x != y {
+                        pair.entry((p[1], x)).or_default().push((p[3], y));
+                    }
+                    if flat.is_supply[x as usize] && !flat.is_supply[y as usize] {
+                        gate_out.entry((p[1], y)).or_default().push((p[3], x));
+                    }
+                }
+            }
+            let mut comp_out = vec![false; n];
+            for ((_, x), v) in &pair {
+                if v.iter().any(|a| v.iter().any(|b| a.0 != b.0 && a.1 != b.1)) {
+                    comp_out[*x as usize] = true;
+                }
+            }
+            let mut rail_of_gate = vec![false; n];
+            for v in gate_out.values() {
+                for a in v {
+                    if v.iter().any(|b| a.0 != b.0 && a.1 != b.1) {
+                        rail_of_gate[a.1 as usize] = true;
+                    }
+                }
             }
             for i in 0..n {
-                if flat.is_supply[i] && !bulk[i] && gate[i] {
+                if flat.is_supply[i]
+                    && !bulk[i]
+                    && !rail_of_gate[i]
+                    && (gate[i] > 0 || comp_out[i])
+                {
                     flat.is_supply[i] = false;
                     demoted.push(i as u32);
                 }
@@ -438,6 +479,28 @@ impl Circuit {
                 *dv = is_static_driver(x as u32);
             }
         }
+        // An undriven TOP port (every channel device on it is a MOS pass device to
+        // a non-supply, non-driver net) is driven from outside the netlist: it is a
+        // source too. Otherwise a TOP clock or data input feeding a TG joins the
+        // latch's CCC as a floating net, gets no out-edges, and the latch sees no
+        // data (or a fake loop runs back through the port).
+        let top_src: Vec<u32> = flat
+            .top_ports
+            .iter()
+            .copied()
+            .filter(|&x| {
+                !sup[x as usize]
+                    && !driver[x as usize]
+                    && !ch_adj[x as usize].is_empty()
+                    && ch_adj[x as usize].iter().all(|&d| {
+                        let y = other(d, x);
+                        devs[d].kind == DevKind::Mos && y != x && !sup[y as usize] && !driver[y as usize]
+                    })
+            })
+            .collect();
+        for x in top_src {
+            driver[x as usize] = true;
+        }
         // cut[d] = Some(source net) for a pass device leaving a static driver
         let mut cut: Vec<Option<u32>> = vec![None; devs.len()];
         for d in 0..devs.len() {
@@ -607,7 +670,13 @@ impl Circuit {
                     };
                     list.push((term(dv.pins[0]), term(dv.pins[2]), strength(dv.w, dv.l), on));
                 }
-                DevKind::Res => list.push((term(dv.pins[0]), term(dv.pins[1]), 1e9, Some(true))),
+                DevKind::Res => {
+                    // between two signal nets: a short; from a rail: a load that
+                    // loses to any MOS (CML / resistor-load stages, pull-ups)
+                    let (a, b) = (term(dv.pins[0]), term(dv.pins[1]));
+                    let g = if matches!((a, b), (T::R(_), _) | (_, T::R(_))) { RES_LOAD } else { 1e9 };
+                    list.push((a, b, g, Some(true)))
+                }
                 DevKind::Cap => {}
             }
         }

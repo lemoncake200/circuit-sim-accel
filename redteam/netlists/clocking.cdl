@@ -1,0 +1,230 @@
+* ---------------------------------------------------------------- clocking
+* C1. Differential TOP clock used directly: TG latch with CK_t on the NMOS and
+*     CK_c on the PMOS (LPDDR WCK_t/WCK_c, DQS_t/DQS_c). Both are TOP clocks.
+.SUBCKT C_DIFFCK CK_t CK_c D Q VDD VSS
+XL D Q CK_t CK_c VDD VSS TGLAT
+.ENDS
+
+* C2. Differential CK receiver (NMOS diff pair, PMOS mirror load, tail biased
+*     by VBIAS) -> single-ended ICLK -> DFF. (JEDEC CK_t/CK_c input buffer)
+.SUBCKT C_DIFFRX CK_t CK_c VBIAS D Q VDD VSS
+MP1 m m VDD VDD pch W=2u L=0.2u
+MP2 o m VDD VDD pch W=2u L=0.2u
+MN1 m CK_t t VSS nch W=2u L=0.1u
+MN2 o CK_c t VSS nch W=2u L=0.1u
+MNT t VBIAS VSS VSS nch W=2u L=0.2u
+XB1 o ib VDD VSS INV
+XB2 ib ICLK VDD VSS INV
+XF D Q ICLK VDD VSS DFF
+.ENDS
+
+* C3. Divide-by-2 with synchronous reset (DFF, D = NAND(Q, RSTB)) and
+*     a latch on the divided clock. Real WCK/CK dividers always have a reset.
+.SUBCKT C_DIV2RST CK RSTB D Q VDD VSS
+XF DN QD CK VDD VSS DFF
+XN QD RSTB DN VDD VSS NAND2
+XB QD CKD VDD VSS INV
+XC CKD CKDB VDD VSS INV
+XL D Q CKDB CKD VDD VSS TGLAT
+.ENDS
+
+* C4. Same divider with async-reset DFFs (reset inside the storage loops)
+.SUBCKT C_DIV2ARST CK RB D Q VDD VSS
+XF QDB QD CK RB VDD VSS DFFR
+XI QD QDB VDD VSS INV
+XB QD CKD VDD VSS INV
+XC CKD CKDB VDD VSS INV
+XL D Q CKDB CKD VDD VSS TGLAT
+.ENDS
+
+* C5. Quadrature divider: 2-stage Johnson counter (WCK 4-phase generation),
+*     reset on both stages, each phase clocks a latch.
+.SUBCKT C_JOHNSON CK RB D0 D1 Q0 Q1 VDD VSS
+XF0 J1B J0 CK RB VDD VSS DFFR
+XF1 J0 J1 CK RB VDD VSS DFFR
+XI J1 J1B VDD VSS INV
+XB0 J0 P0 VDD VSS INV
+XB1 J1 P1 VDD VSS INV
+XC0 P0 P0B VDD VSS INV
+XC1 P1 P1B VDD VSS INV
+XL0 D0 Q0 P0 P0B VDD VSS TGLAT
+XL1 D1 Q1 P1 P1B VDD VSS TGLAT
+.ENDS
+
+* C6. CML latch pair as divide-by-2 (resistor loads, tail current source with
+*     analog bias). WCK paths at 3-4 GHz use CML (Razavi, "Design of
+*     Integrated Circuits for Optical Communications"; JSSC LPDDR5 WCK dividers).
+.SUBCKT CMLLAT D DB Q QB CK CKB VBN VDD VSS
+R1 VDD QB 2k
+R2 VDD Q 2k
+M1 QB D a VSS nch W=2u L=0.1u
+M2 Q DB a VSS nch W=2u L=0.1u
+M3 QB Q b VSS nch W=2u L=0.1u
+M4 Q QB b VSS nch W=2u L=0.1u
+M5 a CK t VSS nch W=4u L=0.1u
+M6 b CKB t VSS nch W=4u L=0.1u
+MT t VBN VSS VSS nch W=4u L=0.2u
+.ENDS
+.SUBCKT C_CMLDIV WCK VBN D Q VDD VSS
+XI WCK WCKB VDD VSS INV
+XM QSB QS QM QMB WCK WCKB VBN VDD VSS CMLLAT
+XS QM QMB QS QSB WCKB WCK VBN VDD VSS CMLLAT
+XB QS CKD VDD VSS INV
+XC CKD CKDB VDD VSS INV
+XL D Q CKD CKDB VDD VSS TGLAT
+.ENDS
+
+* C7. Phase interpolator: two tri-state inverter banks (weights W0/W1, static
+*     codes) summing on one node; inputs CK and CK delayed. (Sidiropoulos &
+*     Horowitz, JSSC 1997; DDR DLL/DCC fine delay)
+.SUBCKT C_PI CK W0 W0B W1 W1B D Q VDD VSS
+XD0 CK d1 VDD VSS DINV
+XD1 d1 d2 VDD VSS DINV
+XT0 CK pi W0 W0B VDD VSS TINV
+XT1 d2 pi W1 W1B VDD VSS TINV
+XT2 CK pi W0 W0B VDD VSS TINV
+XT3 d2 pi W1 W1B VDD VSS TINV
+XB pi pck VDD VSS INV
+XC pck pckb VDD VSS INV
+XL D Q pck pckb VDD VSS TGLAT
+.ENDS
+
+* C8. DLL: NAND-based digitally controlled delay line (enables E1..E3),
+*     TG output mux, phase detector DFF sampling the reference with the
+*     delayed clock (Kim et al., JSSC; DDR3/4 DLL).
+.SUBCKT C_DLL CK E1 E2 E3 S SB D Q PD VDD VSS
+XN1 CK E1 a1 VDD VSS NAND2
+XN2 a1 VDD b1 VDD VSS NAND2
+XN3 b1 E2 a2 VDD VSS NAND2
+XN4 a2 VDD b2 VDD VSS NAND2
+XN5 b2 E3 a3 VDD VSS NAND2
+XN6 a3 VDD b3 VDD VSS NAND2
+XM0 b1 m S SB VDD VSS TG
+XM1 b3 m SB S VDD VSS TG
+XB m dck VDD VSS INV
+XC dck dckb VDD VSS INV
+XL D Q dckb dck VDD VSS TGLAT
+XP CK PD dck VDD VSS DFF
+.ENDS
+
+* C9. Clock-gating cell (ICG: latch transparent at CK=0 + AND) -> DFF.
+.SUBCKT C_ICG CK EN D Q VDD VSS
+XI CK CKB VDD VSS INV
+XL EN ENL CKB CK VDD VSS TGLAT
+XN ENL CK GB VDD VSS NAND2
+XG GB GCK VDD VSS INV
+XF D Q GCK VDD VSS DFF
+.ENDS
+
+* C10. 8:1 clock select mux of TGs (DLL coarse phase select from an 8-tap
+*      line); decoded selects SEL0..7 / SELB0..7 -> latch.
+.SUBCKT C_MUX8 CK SEL0 SEL1 SEL2 SEL3 SEL4 SEL5 SEL6 SEL7 SELB0 SELB1 SELB2 SELB3 SELB4 SELB5 SELB6 SELB7 D Q VDD VSS
+XD0 CK t0 VDD VSS DINV
+XD1 t0 t1 VDD VSS DINV
+XD2 t1 t2 VDD VSS DINV
+XD3 t2 t3 VDD VSS DINV
+XD4 t3 t4 VDD VSS DINV
+XD5 t4 t5 VDD VSS DINV
+XD6 t5 t6 VDD VSS DINV
+XD7 t6 t7 VDD VSS DINV
+XM0 t0 m SEL0 SELB0 VDD VSS TG
+XM1 t1 m SEL1 SELB1 VDD VSS TG
+XM2 t2 m SEL2 SELB2 VDD VSS TG
+XM3 t3 m SEL3 SELB3 VDD VSS TG
+XM4 t4 m SEL4 SELB4 VDD VSS TG
+XM5 t5 m SEL5 SELB5 VDD VSS TG
+XM6 t6 m SEL6 SELB6 VDD VSS TG
+XM7 t7 m SEL7 SELB7 VDD VSS TG
+XB m mck VDD VSS INV
+XC mck mckb VDD VSS INV
+XL D Q mck mckb VDD VSS TGLAT
+.ENDS
+
+* C11. Clock receiver with Schmitt trigger -> DFF.
+.SUBCKT C_SCHMITT CK D Q VDD VSS
+XS CK sck VDD VSS SCHMITT
+XB sck ick VDD VSS INV
+XF D Q ick VDD VSS DFF
+.ENDS
+
+* C12. PLL macro black-boxed (ANA_ rule): its output clocks a DFF. No TOP
+*      clock reaches the DFF except through the black box.
+.SUBCKT ANA_PLL REF OUT VDD VSS
+XI REF OUT VDD VSS INV
+.ENDS
+.SUBCKT C_BBPLL CK D Q VDD VSS
+XP CK pllout VDD VSS ANA_PLL
+XF D Q pllout VDD VSS DFF
+.ENDS
+
+* C13. Pseudo-differential 4-stage ring VCO with cross-coupled inverters
+*      between the two rails of each stage (Razavi PLL VCO), current-starved
+*      by VCTRL from a charge pump driven by a PFD on CK.
+.SUBCKT DSTAGE A AB Y YB VC VDD VSS
+XI0 A Y VC VDD VSS CSI
+XI1 AB YB VC VDD VSS CSI
+MP1 Y YB VDD VDD pch W=0.5u L=0.1u
+MN1 Y YB VSS VSS nch W=0.25u L=0.1u
+MP2 YB Y VDD VDD pch W=0.5u L=0.1u
+MN2 YB Y VSS VSS nch W=0.25u L=0.1u
+.ENDS
+.SUBCKT CSI A Y VC VDD VSS
+MP Y A VDD VDD pch W=2u L=0.1u
+MN Y A m VSS nch W=1u L=0.1u
+MC m VC VSS VSS nch W=1u L=0.1u
+.ENDS
+.SUBCKT C_DVCO CK VCTRL D Q VDD VSS
+XS0 o3b o3 o0 o0b VCTRL VDD VSS DSTAGE
+XS1 o0 o0b o1 o1b VCTRL VDD VSS DSTAGE
+XS2 o1 o1b o2 o2b VCTRL VDD VSS DSTAGE
+XS3 o2 o2b o3 o3b VCTRL VDD VSS DSTAGE
+XP CK up o3 VDD VSS DFF
+MCP VCTRL up VDD VDD pch W=1u L=0.1u
+MCN VCTRL up VSS VSS nch W=0.5u L=0.1u
+C1 VCTRL VSS 1p
+XB o0 vck VDD VSS INV
+XC vck vckb VDD VSS INV
+XL D Q vck vckb VDD VSS TGLAT
+.ENDS
+
+* C14. 11-stage gated ring oscillator (self-refresh / pump timer), no TOP
+*      clock; its output clocks a DFF (counter stage).
+.SUBCKT C_RING11 CK EN D Q VDD VSS
+XN EN r10 r0 VDD VSS NAND2
+XR1 r0 r1 VDD VSS INV
+XR2 r1 r2 VDD VSS INV
+XR3 r2 r3 VDD VSS INV
+XR4 r3 r4 VDD VSS INV
+XR5 r4 r5 VDD VSS INV
+XR6 r5 r6 VDD VSS INV
+XR7 r6 r7 VDD VSS INV
+XR8 r7 r8 VDD VSS INV
+XR9 r8 r9 VDD VSS INV
+XR10 r9 r10 VDD VSS INV
+XB r10 ock VDD VSS INV
+XF D Q ock VDD VSS DFF
+.ENDS
+
+* C15. Duty-cycle corrector: current-starved inverter pair controlled by an
+*      integrated (RC) version of the output clock (Ogawa, JSSC 2003 style).
+.SUBCKT C_DCC CK D Q VDD VSS
+XS0 CK c1 vc VDD VSS CSI
+XS1 c1 c2 vc VDD VSS CSI
+XB c2 c3 VDD VSS INV
+R1 c3 vi 50k
+C1 vi VSS 2p
+MA vc vi VDD VDD pch W=1u L=1u
+MB vc vc VSS VSS nch W=1u L=1u
+XC c3 c3b VDD VSS INV
+XL D Q c3 c3b VDD VSS TGLAT
+.ENDS
+
+* C16. Shorted clock mesh: two buffer branches drive one grid net in parallel.
+.SUBCKT C_MESH CK D0 D1 Q0 Q1 VDD VSS
+XA CK a1 VDD VSS INV
+XB CK b1 VDD VSS INV
+XA2 a1 g VDD VSS INV
+XB2 b1 g VDD VSS INV
+XF0 D0 Q0 g VDD VSS DFF
+XF1 D1 Q1 g VDD VSS DFF
+.ENDS
