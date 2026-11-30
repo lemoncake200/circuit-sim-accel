@@ -1,12 +1,14 @@
-use latchfind::{analysis, cdl, circuit::Circuit, config::Config, latches};
+use latchfind::{analysis, cache::CccCache, cdl, circuit::Circuit, config::Config, latches};
 use std::time::Instant;
 
 const USAGE: &str = "usage: latchfind FILE.cdl... [--top SUBCKT] [--config rules.cfg] --clock CK [--clock WCK]
-                 [--latches OUT.jsonl|-] [--all] [--report] [--timing]
+                 [--latches OUT.jsonl|-] [--all] [--report] [--timing] [--cache FILE]
   --latches   write one JSON line per clocked latch (data / ctrl / storage / out nets)
   --all       also list unclocked bistables (SR latches) in --latches
   --report    print the full loop/clock report (default when --latches is not given)
-  --timing    per-phase wall time on stderr";
+  --timing    per-phase wall time on stderr
+  --cache     CCC shape cache file: loaded if present, saved after the run
+              (unchanged cells are not re-evaluated on the next run)";
 
 fn main() {
     let mut files = vec![];
@@ -14,6 +16,7 @@ fn main() {
     let mut top = None;
     let mut cfg = Config::default();
     let (mut latch_out, mut all, mut report, mut timing) = (None, false, false, false);
+    let mut cache_path: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -28,6 +31,7 @@ fn main() {
             "--all" => all = true,
             "--report" => report = true,
             "--timing" => timing = true,
+            "--cache" => cache_path = Some(args.next().expect("--cache FILE")),
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return;
@@ -50,8 +54,29 @@ fn main() {
     let texts: Vec<String> = files.iter().map(|f| std::fs::read_to_string(f).expect("read")).collect();
     let flat = cdl::load(&texts, top.as_deref(), &cfg).unwrap_or_else(|e| panic!("{e}"));
     lap("parse", &mut t);
-    let ckt = Circuit::build(flat, &cfg);
+    let mut cache = match &cache_path {
+        Some(p) => CccCache::load(p).unwrap_or_else(|e| panic!("{p}: {e}")),
+        None => CccCache::default(),
+    };
+    lap("cache load", &mut t);
+    let ckt = Circuit::build_cached(flat, &cfg, &mut cache);
     lap("build", &mut t);
+    if timing {
+        eprintln!(
+            "[cache] {} CCCs: {} hits, {} evaluated, {} shapes ({} loaded from file)",
+            ckt.cccs.len(),
+            cache.hits,
+            cache.misses,
+            cache.len(),
+            cache.loaded
+        );
+    }
+    if let Some(p) = &cache_path {
+        if cache.misses > 0 {
+            cache.save(p).unwrap_or_else(|e| panic!("{p}: {e}"));
+        }
+        lap("cache save", &mut t);
+    }
     let rep = analysis::analyze(&ckt, &clocks).unwrap_or_else(|e| panic!("{e}"));
     lap("analyze", &mut t);
     if report || latch_out.is_none() {

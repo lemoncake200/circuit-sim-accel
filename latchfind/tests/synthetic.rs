@@ -174,3 +174,15 @@ fn latch_records_name_data_ctrl_and_out_nets() {
     assert_eq!(ff.ports.len(), 5);
     assert!(c.flat.instances.iter().any(|i| i.path == "XF/XM" && i.master == "TGLAT"));
 }
+
+#[test]
+fn broadcast_driver_does_not_merge_latches() {
+    // without the static-driver cut all 8 latches share one CCC (> MAX_CCC_INPUTS) and vanish
+    let (c, r) = run("t_broadcast", &["CK"]);
+    for i in 0..8 {
+        assert_eq!(latch(&c, &r, &format!("XL{i}/n1")), ("CK".into(), true));
+    }
+    let recs = latchfind::latches::latches(&c, &r, false);
+    assert_eq!(recs.len(), 8);
+    assert!(recs.iter().all(|x| rec_names(&c, &x.data) == ["dd"]));
+}
