@@ -77,8 +77,13 @@ Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집�
   CCC를 합치지 않습니다; driver가 먼 쪽 CCC의 source 역할을 합니다 (단방향 가정). 이것이 없으면
   여러 TG latch를 구동하는 driver 하나가 그 latch들을 한 CCC로 합쳐 버렸습니다.
 - CCC 모양 cache: 진리표는 고유한 CCC 모양마다 한 번만 계산합니다; `--cache FILE`로 실행 간에
-  보관합니다. 단, 지금 건너뛰는 것은 진리표 계산뿐이고 parse/flatten/build/analyze는 매번 다시
-  돕니다 (진짜 incremental update는 아직 없음).
+  보관합니다. `--cone`이면 `FILE.cone`에 cell별 loop 요약도 subtree 내용 hash를 키로 보관해서,
+  바뀐 cell과 그 상위 cell만 다시 요약합니다. parse/flatten/build/analyze는 매번 다시 돕니다:
+  clock 전파는 cell 경계를 넘으므로 cell 하나만 바뀌어도 그 아래쪽 clock이 어디서든 바뀔 수
+  있습니다 (이전 cone에서 시작하는 방식도 시험했지만, 처음 몇 라운드는 작아서 아낀 것이 없고
+  instance가 하나 더 열리는 수정에서는 큰 라운드가 한 번 더 돌아 오히려 느렸습니다).
+- Parse는 netlist를 약 1 MB 단위로 나눠 모든 core에서 token화하고 순서대로 합칩니다 (결과는
+  순차 parse와 같음, `cdl::tests`).
 - Loop window 검사는 window 모양으로 memo합니다 (같은 latch는 한 번만 시뮬레이션).
 - 출력: `--latches out.jsonl`은 clock되는 latch마다 레코드 하나를 줍니다: `ctrl` (net, root,
   inverted), `data`, `storage`, `out`, `class`, `transparent_when`, `samples_clock`, `divider`,
@@ -97,10 +102,19 @@ clock tree와 거기 연결된 latch만 필요하므로, `--cone`은 clock이 �
 - port가 clock-like net 또는 clock되는 latch의 storage net에 연결됨
 - port가 clock 입력이 있는 CCC의 net이고, instance 안에서 그 port가 소자 channel에 닿음
   (CCC가 경계를 넘어 이어짐), 또는 그 net을 읽고 clock CCC의 입력을 구동함 (경계를 넘는 loop)
-- 소자 256개 이하의 작은 instance가 보이는 회로의 directed cycle 위에 있음 (gate로 읽는 port ->
-  channel로 구동하는 port). ring oscillator 단이나 self-reset one-shot의 delay chain처럼 loop가
-  닫힌 cell을 지나면 loop 전체가 펼쳐져야 oscillator / one-shot root로 잡힙니다. 큰 블록을
-  지나는 loop는 따라가지 않으니 `open =` 규칙을 쓰세요.
+- TOP clock이 닿는(닫힌 cell은 요약으로 통과) 홀수 loop: 안에 홀수 loop(ring oscillator,
+  self-reset one-shot)가 있는 cell, 그리고 보이는 회로의 홀수 loop 위에 있는 소자 256개 이하의
+  작은 cell (여러 cell에 걸친 ring). loop 전체가 펼쳐져야 oscillator / one-shot root로 잡힙니다.
+
+cell별 요약(`src/summary.rs`)은 master마다 한 번 만듭니다: 작은 cell은 통째로, 큰 cell은 자기
+층만 펼치고 자식은 요약으로 대신합니다. 요약은 홀수 loop 여부, 작은 cell의 port 간 경로와 그
+극성(반전 / 비반전), 그리고 port 간 도달 관계입니다. 짝수 loop(SR latch, level shifter)는 clock을
+만들지 않으므로 열지 않습니다. 극성이 다른 입력에 따라 바뀌는 경로(XOR, sense amp의
+equalizer)와 opaque CCC는 극성을 모르므로 loop 판정에서 뺍니다; 그렇지 않으면 sense amp마다
+"홀수"로 보여 전부 열립니다. 그 대가로 XOR이나 opaque CCC로만 닫히는 ring은 보지 못합니다.
+clock이 닿지 않는 oscillator(enable이 pin에서 오는 timer)는 열지 않습니다: latchfind는 TOP
+clock에서 출발해 clock tree를 찾으므로 full flatten에서도 그런 ring은 root가 되지 않습니다
+(pulsefind의 FREEOSC는 full flatten 결과에서 봐야 합니다).
 
 pad의 직렬 저항 뒤가 바로 닫힌 cell이어도, 닫힌 instance의 port를 "읽는 쪽"으로 보아 TOP
 clock이 저항 너머로 이어집니다.
@@ -111,13 +125,13 @@ clock이 저항 너머로 이어집니다.
 않습니다. 시험 netlist 전부에서 full flatten과 같은 latch 목록이 나옵니다 (`tests/cone.rs`).
 
 예: REG16 2,000개(DFF 32k) + clock과 무관한 NAND 200만 개 (약 880만 MOS)에서 full flatten
-37.9 s, `--cone` 4.5 s (4회 반복, latch 64,000개, 결과 동일; 2026-11-30 측정). 이 예의 logic은
-loop가 없어서, 작은 cell loop를 여는 규칙의 비용은 이 숫자에 거의 드러나지 않습니다.
+37.9 s, `--cone` 3.3 s (4회 반복, latch 64,000개, 결과 동일; 2026-11-30 측정, 4 core).
 
 red-team 70개 사례 전부에서 `--cone`이 full flatten과 같은 latch를 찾습니다
 (`redteam/tests/redteam.rs`의 `cone_matches_full`).
 
-한계: 계층 요약 / incremental update 아직 없음, CCC 진리표는 전수 계산 (입력 <= 14개),
+한계: 분석 자체는 incremental이 아님 (위 cache 항목), 큰 cell(소자 256개 초과)을 지나는 loop의
+극성은 따라가지 않음 (`open =` 규칙 사용), CCC 진리표는 전수 계산 (입력 <= 14개),
 window 검사는 입력 <= 12개 / loop net <= 10개. MSRV 1.88; 의존성 하나 (`regex`, MSRV 1.65).
 
 ## 성능 (flat, release 빌드, 이 컨테이너)
@@ -126,11 +140,11 @@ window 검사는 입력 <= 12개 / loop net <= 10개. MSRV 1.88; 의존성 하�
 
 | 블록 N | MOS | 시간 | 찾은 latch |
 | --- | --- | --- | --- |
-| 1,000 | 30k | 0.22 s | 1,999 |
-| 10,000 | 300k | 2.3 s | 19,999 |
-| 50,000 | 1.5M | 13.4 s | 99,999 |
+| 1,000 | 30k | 0.09 s | 2,000 |
+| 10,000 | 300k | 0.97 s | 20,000 |
+| 50,000 | 1.5M | 6.1 s | 100,000 |
 
-거의 선형입니다. (실행마다 "빠진" latch 하나는 첫 master이며, 생성기에서 `d0` 입력이 구동되지
-않아 data 입력이 없으므로 ClockedOther로 보고됩니다.)
-Full chip은 flat으로 돌리지 않습니다: 내용 hash를 키로 하는 master별 요약을 계획하고 있어,
-비용은 *고유한* subckt 수와 바뀐 cell에만 비례하게 됩니다.
+거의 선형입니다 (2026-11-30, 4 core). 약 450만 MOS flat netlist는 24.5 s에서 20.7 s로 줄었습니다
+(parse 병렬화, flatten의 net 이름 처리, FxHash, 종료 시 메모리 해제 생략).
+Full chip은 flat으로 돌리지 않고 `--cone`으로 돌립니다: 비용은 clock cone의 크기와 *고유한*
+subckt 수에 비례합니다.

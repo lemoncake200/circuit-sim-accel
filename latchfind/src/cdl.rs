@@ -176,141 +176,34 @@ pub fn parse_eng(s: &str) -> Option<f64> {
 }
 
 impl Library {
+    /// Parse one netlist text into the library. The text is cut at line
+    /// boundaries into chunks of about [`PARSE_CHUNK`] bytes that are tokenized
+    /// on all cores; the results are then assembled in order (same result as a
+    /// sequential parse).
     pub fn parse(&mut self, text: &str) -> Result<(), String> {
-        let mut lines: Vec<String> = Vec::new();
-        for raw in text.lines() {
-            let ts = raw.split('$').next().unwrap_or("").trim();
-            if ts.is_empty() || ts.starts_with('*') {
-                continue;
-            }
-            if let Some(rest) = ts.strip_prefix('+') {
-                if let Some(last) = lines.last_mut() {
-                    last.push(' ');
-                    last.push_str(rest);
-                }
-                continue;
-            }
-            lines.push(ts.to_string());
-        }
+        self.parse_chunked(text, PARSE_CHUNK)
+    }
+
+    fn parse_chunked(&mut self, text: &str, target: usize) -> Result<(), String> {
+        let chunks = split_chunks(text, target);
+        let parsed = par_map(&chunks, |c| logical_lines(c).iter().map(|l| parse_line(l)).collect::<Result<Vec<Line>, String>>());
         let mut cur: Option<(String, Subckt)> = None;
-        for line in lines {
-            let toks: Vec<&str> = line
-                .split_whitespace()
-                .filter(|t| !t.starts_with('$'))
-                .collect();
-            if toks.is_empty() {
-                continue;
-            }
-            let head = toks[0].to_ascii_lowercase();
-            if head == ".subckt" {
-                let name = toks.get(1).ok_or("SUBCKT without name")?.to_string();
-                let ports = toks[2..].iter().filter(|t| !t.contains('=')).flat_map(|s| expand_bus(s)).collect();
-                cur = Some((name, Subckt { ports, elems: vec![] }));
-                continue;
-            }
-            if head == ".ends" {
-                if let Some((n, s)) = cur.take() {
-                    self.order.push(n.clone());
-                    self.subckts.insert(n, s);
-                }
-                continue;
-            }
-            if head == ".global" {
-                self.globals.extend(toks[1..].iter().map(|s| s.to_string()));
-                continue;
-            }
-            if head.starts_with('.') {
-                continue;
-            }
-            let first = head.chars().next().unwrap();
-            let params = |from: usize| -> (f64, f64) {
-                let (mut w, mut l) = (1.0, 1.0);
-                for t in &toks[from.min(toks.len())..] {
-                    if let Some((k, v)) = t.split_once('=') {
-                        match k.to_ascii_lowercase().as_str() {
-                            "w" => w = parse_eng(v).unwrap_or(w),
-                            "l" => l = parse_eng(v).unwrap_or(l),
-                            _ => {}
+        for part in parsed {
+            for line in part? {
+                match line {
+                    Line::Skip => {}
+                    Line::Subckt(name, ports) => cur = Some((name, Subckt { ports, elems: vec![] })),
+                    Line::Ends => {
+                        if let Some((n, s)) = cur.take() {
+                            self.order.push(n.clone());
+                            self.subckts.insert(n, s);
                         }
                     }
-                }
-                (w, l)
-            };
-            let elem = match first {
-                'm' if toks.len() >= 5 && toks[1] == toks[3] => {
-                    // MOS capacitor (d == s): gate-to-channel capacitance only
-                    Some(Elem::Dev {
-                        name: toks[0].into(),
-                        kind: DevKind::Cap,
-                        nodes: vec![toks[2].to_string(), toks[1].to_string()],
-                        w: 1.0,
-                        l: 1.0,
-                        model: String::new(),
-                    })
-                }
-                'm' => {
-                    if toks.len() < 5 {
-                        return Err(format!("bad MOS line: {line}"));
-                    }
-                    let (w, l) = params(5);
-                    Some(Elem::Dev {
-                        name: toks[0].into(),
-                        kind: DevKind::Mos,
-                        nodes: toks[1..5].iter().map(|s| s.to_string()).collect(),
-                        w,
-                        l,
-                        model: toks.get(5).filter(|t| !t.contains('=')).map(|t| t.to_string()).unwrap_or_default(),
-                    })
-                }
-                'r' | 'c' if toks.len() >= 3 => Some(Elem::Dev {
-                    name: toks[0].into(),
-                    kind: if first == 'r' { DevKind::Res } else { DevKind::Cap },
-                    nodes: toks[1..3].iter().map(|s| s.to_string()).collect(),
-                    w: 1.0,
-                    l: 1.0,
-                    model: String::new(),
-                }),
-                'x' if toks[1..].iter().any(|t| t.split_once('=').is_some_and(|(k, _)| k.eq_ignore_ascii_case("rt"))) => {
-                    let nodes: Vec<&str> = toks[1..].iter().copied().filter(|t| !t.contains('=')).collect();
-                    if nodes.len() < 2 || nodes.len() > 3 {
-                        return Err(format!("bad Rt resistor line: {line}"));
-                    }
-                    let rt = toks[1..]
-                        .iter()
-                        .find_map(|t| t.split_once('=').filter(|(k, _)| k.eq_ignore_ascii_case("rt")).map(|(_, v)| v))
-                        .and_then(parse_eng);
-                    Some(match rt {
-                        Some(rt) => Elem::Strap { a: nodes[0].into(), b: nodes[1].into(), rt },
-                        None => Elem::Dev {
-                            name: toks[0].into(),
-                            kind: DevKind::Res,
-                            nodes: vec![nodes[0].into(), nodes[1].into()],
-                            w: 1.0,
-                            l: 1.0,
-                            model: String::new(),
-                        },
-                    })
-                }
-                'x' => {
-                    let body: Vec<&str> = toks[1..].iter().copied().filter(|t| !t.contains('=')).collect();
-                    let (nodes, master) = if let Some(p) = body.iter().position(|t| *t == "/") {
-                        (body[..p].to_vec(), body.get(p + 1).ok_or("X without master")?.to_string())
-                    } else {
-                        let (m, n) = body.split_last().ok_or("X without master")?;
-                        (n.to_vec(), m.to_string())
-                    };
-                    Some(Elem::Inst {
-                        name: toks[0].into(),
-                        nodes: nodes.iter().flat_map(|s| expand_bus(s)).collect(),
-                        master,
-                    })
-                }
-                _ => None,
-            };
-            if let Some(e) = elem {
-                match &mut cur {
-                    Some((_, s)) => s.elems.push(e),
-                    None => self.top_elems.push(e),
+                    Line::Global(g) => self.globals.extend(g),
+                    Line::Elem(e) => match &mut cur {
+                        Some((_, s)) => s.elems.push(e),
+                        None => self.top_elems.push(e),
+                    },
                 }
             }
         }
@@ -380,6 +273,27 @@ impl Library {
         memo
     }
 
+    pub fn has(&self, name: &str) -> bool {
+        self.subckts.contains_key(name)
+    }
+
+    /// The subckt's own definition (ports and elements, not its children's) as
+    /// text, for content hashing.
+    pub fn own_text(&self, name: &str) -> String {
+        self.subckts.get(name).map(|s| format!("{:?}{:?}", s.ports, s.elems)).unwrap_or_default()
+    }
+
+    /// Subckt names in definition order.
+    pub fn names(&self) -> &[String] {
+        &self.order
+    }
+
+    /// Masters of the instances directly inside `name`.
+    pub fn children(&self, name: &str) -> Vec<&str> {
+        let Some(sub) = self.subckts.get(name) else { return vec![] };
+        sub.elems.iter().filter_map(|e| if let Elem::Inst { master, .. } = e { Some(master.as_str()) } else { None }).collect()
+    }
+
     /// Device count of every subckt's full subtree (MOS + R + C).
     pub fn subtree_sizes(&self) -> FxHashMap<String, u64> {
         fn visit(lib: &Library, name: &str, memo: &mut FxHashMap<String, u64>, depth: usize) -> u64 {
@@ -420,7 +334,7 @@ impl Library {
         let mut f = Flat::default();
         let mut names: FxHashMap<String, u32> = FxHashMap::default();
         let top_sub: Subckt;
-        let mut map = HashMap::new();
+        let mut map = FxHashMap::default();
         let top_name = match top {
             Some(t) => Some(t.to_string()),
             None if !self.top_elems.is_empty() => None,
@@ -456,18 +370,20 @@ impl Library {
             None => top_sub = Subckt { ports: vec![], elems: self.top_elems.clone() },
         }
         let mut shorts = vec![];
-        self.inst(&mut f, &mut names, &top_sub, "", &map, 0, cfg, &mut shorts, open, false)?;
+        let sup = std::cell::RefCell::new(Memo::default());
+        self.inst(&mut f, &mut names, &top_sub, "", &map, &sup, 0, cfg, &mut shorts, open, false)?;
         merge_shorts(&mut f, &shorts);
         Ok(f)
     }
 
-    fn inst(
+    fn inst<'s>(
         &self,
         f: &mut Flat,
         names: &mut FxHashMap<String, u32>,
-        sub: &Subckt,
+        sub: &'s Subckt,
         prefix: &str,
-        map: &HashMap<String, u32>,
+        map: &FxHashMap<String, u32>,
+        sup: &std::cell::RefCell<Memo>,
         depth: usize,
         cfg: &Config,
         shorts: &mut Vec<(u32, u32)>,
@@ -477,15 +393,34 @@ impl Library {
         if depth > 200 {
             return Err("hierarchy too deep / recursive".into());
         }
-        let get = |f: &mut Flat, names: &mut FxHashMap<String, u32>, n: &str| -> u32 {
+        // regex per local name once per run, not once per pin
+        let is_sup = |n: &str| -> bool {
+            if let Some(&b) = sup.borrow().supply.get(n) {
+                return b;
+            }
+            let b = cfg.is_supply(n);
+            sup.borrow_mut().supply.insert(n.to_string(), b);
+            b
+        };
+        // nets local to this instance: `prefix + name` is unique to it, so they
+        // need no global name lookup (one string per net, not one per pin)
+        let local: std::cell::RefCell<FxHashMap<&'s str, u32>> = Default::default();
+        let get = |f: &mut Flat, names: &mut FxHashMap<String, u32>, n: &'s str| -> u32 {
             let id = if let Some(&id) = map.get(n) {
                 id
             } else if self.globals.iter().any(|g| g == n) {
                 new_net(f, names, n)
             } else {
-                new_net(f, names, &format!("{prefix}{n}"))
+                let known = local.borrow().get(n).copied();
+                known.unwrap_or_else(|| {
+                    let id = f.net_names.len() as u32;
+                    f.net_names.push(format!("{prefix}{n}"));
+                    f.is_supply.push(false);
+                    local.borrow_mut().insert(n, id);
+                    id
+                })
             };
-            if cfg.is_supply(n) {
+            if is_sup(n) {
                 f.is_supply[id as usize] = true;
             }
             id
@@ -527,30 +462,36 @@ impl Library {
                     if m.ports.len() != nodes.len() {
                         return Err(format!("{prefix}{name}: {} pins vs {} ports", nodes.len(), m.ports.len()));
                     }
-                    let mut sub_map = HashMap::new();
+                    let mut sub_map = FxHashMap::default();
                     for (p, n) in m.ports.iter().zip(nodes) {
                         let id = get(f, names, n);
-                        if cfg.is_supply(p) {
+                        if is_sup(p) {
                             f.is_supply[id as usize] = true;
                         }
                         sub_map.insert(p.clone(), id);
                     }
+                    let path = format!("{prefix}{name}");
                     f.instances.push(Instance {
-                        path: format!("{prefix}{name}"),
+                        path: path.clone(),
                         master: master.clone(),
                         ports: m.ports.iter().map(|p| (p.clone(), sub_map[p])).collect(),
                     });
-                    if let Some(t) = cfg.std_cell_type(master) {
-                        f.std_cells.push((format!("{prefix}{name}"), master.clone(), t.to_string()));
+                    let known = sup.borrow().master.get(master.as_str()).cloned();
+                    let (std_type, blackbox, open_rule) = known.unwrap_or_else(|| {
+                        let v = (cfg.std_cell_type(master).map(str::to_string), cfg.is_blackbox(master), cfg.is_open(master));
+                        sup.borrow_mut().master.insert(master.clone(), v.clone());
+                        v
+                    });
+                    if let Some(t) = std_type {
+                        f.std_cells.push((path.clone(), master.clone(), t));
                     }
-                    if cfg.is_blackbox(master) {
-                        let hub = new_net(f, names, &format!("{prefix}{name}/__blackbox__"));
+                    if blackbox {
+                        let hub = new_net(f, names, &format!("{path}/__blackbox__"));
                         f.blackboxes.push((hub, f.instances.len() - 1));
                         continue;
                     }
-                    let path = format!("{prefix}{name}");
                     let straps = m.elems.iter().all(|e| matches!(e, Elem::Strap { .. }));
-                    let mut forced = all_open || cfg.is_open(master);
+                    let mut forced = all_open || open_rule;
                     if !straps && !forced {
                         let pn: Vec<&str> = m.ports.iter().map(|p| f.net_names[sub_map[p] as usize].as_str()).collect();
                         match open(&path, master, &pn) {
@@ -562,12 +503,20 @@ impl Library {
                             Open::All => forced = true,
                         }
                     }
-                    self.inst(f, names, m, &format!("{path}/"), &sub_map, depth + 1, cfg, shorts, open, forced)?;
+                    self.inst(f, names, m, &format!("{path}/"), &sub_map, sup, depth + 1, cfg, shorts, open, forced)?;
                 }
             }
         }
         Ok(())
     }
+}
+
+/// Config regex answers per name, computed once per flatten.
+#[derive(Default)]
+struct Memo {
+    supply: FxHashMap<String, bool>,
+    /// master -> (std cell type, black box, `open` rule)
+    master: FxHashMap<String, (Option<String>, bool, bool)>,
 }
 
 /// Merge nets joined by closed straps and renumber densely.
@@ -647,4 +596,226 @@ pub fn parse_all(texts: &[String]) -> Result<Library, String> {
         lib.parse(t)?;
     }
     Ok(lib)
+}
+
+/// Target chunk size for parallel parsing.
+pub const PARSE_CHUNK: usize = 1 << 20;
+
+/// Cut `text` into pieces of at least `target` bytes. A piece starts only at a
+/// line whose first non-blank character is a letter or `.` (an element or a
+/// control line), so a `+` continuation always stays with the line it extends.
+fn split_chunks(text: &str, target: usize) -> Vec<&str> {
+    let b = text.as_bytes();
+    let mut out = vec![];
+    let mut start = 0;
+    let mut pos = target;
+    while pos < b.len() {
+        let Some(nl) = b[pos..].iter().position(|&c| c == b'\n').map(|o| o + pos) else { break };
+        let line = nl + 1;
+        let first = b[line..].iter().find(|c| **c != b' ' && **c != b'\t');
+        if first.is_some_and(|c| c.is_ascii_alphabetic() || *c == b'.') {
+            out.push(&text[start..line]);
+            start = line;
+            pos = line.saturating_add(target);
+        } else {
+            pos = line;
+        }
+    }
+    out.push(&text[start..]);
+    out
+}
+
+/// One logical netlist line, classified.
+enum Line {
+    Skip,
+    Subckt(String, Vec<String>),
+    Ends,
+    Global(Vec<String>),
+    Elem(Elem),
+}
+
+/// Comment-stripped lines with `+` continuations joined.
+fn logical_lines(text: &str) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for raw in text.lines() {
+        let ts = raw.split('$').next().unwrap_or("").trim();
+        if ts.is_empty() || ts.starts_with('*') {
+            continue;
+        }
+        if let Some(rest) = ts.strip_prefix('+') {
+            if let Some(last) = lines.last_mut() {
+                last.push(' ');
+                last.push_str(rest);
+            }
+            continue;
+        }
+        lines.push(ts.to_string());
+    }
+    lines
+}
+
+fn parse_line(line: &str) -> Result<Line, String> {
+        let toks: Vec<&str> = line
+            .split_whitespace()
+            .filter(|t| !t.starts_with('$'))
+            .collect();
+        if toks.is_empty() {
+            return Ok(Line::Skip);
+        }
+        let head = toks[0].to_ascii_lowercase();
+        if head == ".subckt" {
+            let name = toks.get(1).ok_or("SUBCKT without name")?.to_string();
+            let ports = toks[2..].iter().filter(|t| !t.contains('=')).flat_map(|s| expand_bus(s)).collect();
+            return Ok(Line::Subckt(name, ports));
+        }
+        if head == ".ends" {
+            return Ok(Line::Ends);
+        }
+        if head == ".global" {
+            return Ok(Line::Global(toks[1..].iter().map(|s| s.to_string()).collect()));
+        }
+        if head.starts_with('.') {
+            return Ok(Line::Skip);
+        }
+        let first = head.chars().next().unwrap();
+        let params = |from: usize| -> (f64, f64) {
+            let (mut w, mut l) = (1.0, 1.0);
+            for t in &toks[from.min(toks.len())..] {
+                if let Some((k, v)) = t.split_once('=') {
+                    match k.to_ascii_lowercase().as_str() {
+                        "w" => w = parse_eng(v).unwrap_or(w),
+                        "l" => l = parse_eng(v).unwrap_or(l),
+                        _ => {}
+                    }
+                }
+            }
+            (w, l)
+        };
+        let elem = match first {
+            'm' if toks.len() >= 5 && toks[1] == toks[3] => {
+                // MOS capacitor (d == s): gate-to-channel capacitance only
+                Some(Elem::Dev {
+                    name: toks[0].into(),
+                    kind: DevKind::Cap,
+                    nodes: vec![toks[2].to_string(), toks[1].to_string()],
+                    w: 1.0,
+                    l: 1.0,
+                    model: String::new(),
+                })
+            }
+            'm' => {
+                if toks.len() < 5 {
+                    return Err(format!("bad MOS line: {line}"));
+                }
+                let (w, l) = params(5);
+                Some(Elem::Dev {
+                    name: toks[0].into(),
+                    kind: DevKind::Mos,
+                    nodes: toks[1..5].iter().map(|s| s.to_string()).collect(),
+                    w,
+                    l,
+                    model: toks.get(5).filter(|t| !t.contains('=')).map(|t| t.to_string()).unwrap_or_default(),
+                })
+            }
+            'r' | 'c' if toks.len() >= 3 => Some(Elem::Dev {
+                name: toks[0].into(),
+                kind: if first == 'r' { DevKind::Res } else { DevKind::Cap },
+                nodes: toks[1..3].iter().map(|s| s.to_string()).collect(),
+                w: 1.0,
+                l: 1.0,
+                model: String::new(),
+            }),
+            'x' if toks[1..].iter().any(|t| t.split_once('=').is_some_and(|(k, _)| k.eq_ignore_ascii_case("rt"))) => {
+                let nodes: Vec<&str> = toks[1..].iter().copied().filter(|t| !t.contains('=')).collect();
+                if nodes.len() < 2 || nodes.len() > 3 {
+                    return Err(format!("bad Rt resistor line: {line}"));
+                }
+                let rt = toks[1..]
+                    .iter()
+                    .find_map(|t| t.split_once('=').filter(|(k, _)| k.eq_ignore_ascii_case("rt")).map(|(_, v)| v))
+                    .and_then(parse_eng);
+                Some(match rt {
+                    Some(rt) => Elem::Strap { a: nodes[0].into(), b: nodes[1].into(), rt },
+                    None => Elem::Dev {
+                        name: toks[0].into(),
+                        kind: DevKind::Res,
+                        nodes: vec![nodes[0].into(), nodes[1].into()],
+                        w: 1.0,
+                        l: 1.0,
+                        model: String::new(),
+                    },
+                })
+            }
+            'x' => {
+                let body: Vec<&str> = toks[1..].iter().copied().filter(|t| !t.contains('=')).collect();
+                let (nodes, master) = if let Some(p) = body.iter().position(|t| *t == "/") {
+                    (body[..p].to_vec(), body.get(p + 1).ok_or("X without master")?.to_string())
+                } else {
+                    let (m, n) = body.split_last().ok_or("X without master")?;
+                    (n.to_vec(), m.to_string())
+                };
+                Some(Elem::Inst {
+                    name: toks[0].into(),
+                    nodes: nodes.iter().flat_map(|s| expand_bus(s)).collect(),
+                    master,
+                })
+            }
+            _ => None,
+        };
+    Ok(match elem {
+        Some(e) => Line::Elem(e),
+        None => Line::Skip,
+    })
+}
+
+/// `f` over `items` on all cores, results in input order.
+fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(items.len());
+    if threads <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<std::sync::Mutex<Option<R>>> = items.iter().map(|_| std::sync::Mutex::new(None)).collect();
+    std::thread::scope(|sc| {
+        for _ in 0..threads {
+            sc.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(x) = items.get(i) else { break };
+                let r = f(x);
+                *slots[i].lock().unwrap() = Some(r);
+            });
+        }
+    });
+    slots.into_iter().map(|m| m.into_inner().unwrap().expect("every item mapped")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn chunked_parse_matches_sequential() {
+        let mut t = String::from("* head\n.GLOBAL G1\n");
+        for i in 0..200u32 {
+            t += &format!(
+                ".SUBCKT C{i} A Y VDD VSS\nM1 Y A VSS VSS nch W=1u\n+ L=0.1u\nX1 A Y VDD VSS C{}\n.ends\n.subckt D{i} A $ ü\nR1 A 0 1k\n.ENDS\n",
+                i.saturating_sub(1)
+            );
+        }
+        // one chunk = the sequential parse
+        let mut seq = super::Library::default();
+        seq.parse_chunked(&t, usize::MAX).unwrap();
+        let chunks = super::split_chunks(&t, 300);
+        assert!(chunks.len() > 10);
+        assert_eq!(chunks.concat(), t);
+        assert!(chunks[1..].iter().all(|c| c.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '.')));
+        let mut par = super::Library::default();
+        par.parse_chunked(&t, 300).unwrap();
+        assert_eq!(seq.order, par.order);
+        for n in &seq.order {
+            assert_eq!(seq.own_text(n), par.own_text(n));
+        }
+        assert_eq!(seq.globals, par.globals);
+        // and through the threaded entry point
+        let lib = super::parse_all(&[t.clone(), t]).unwrap();
+        assert_eq!(lib.order.len(), 2 * seq.order.len());
+    }
 }

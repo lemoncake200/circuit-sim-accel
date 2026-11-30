@@ -14,7 +14,8 @@
 //!     repeat from 4.
 
 use crate::circuit::{Circuit, Pol, Val};
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use crate::fx::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::{BTreeSet, VecDeque};
 
 pub const MAX_WINDOW_INPUTS: usize = 12;
 /// Windows with more inputs (up to this) are checked by sampling: a found
@@ -275,7 +276,7 @@ pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -
     }
     // ------------------------------------------------ 3. reachability & generated clocks
     let mut roots: Vec<String> = vec![];
-    let mut clocks: HashMap<u32, Clk> = HashMap::new();
+    let mut clocks: HashMap<u32, Clk> = HashMap::default();
     let mut reach = vec![false; nn];
     let mut q = VecDeque::new();
     for spec in top_clocks {
@@ -323,13 +324,13 @@ pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -
             seed_loop_root(ckt, &loops[li].nets, roots.len() - 1, &mut clocks);
         }
     }
-    let mut pinned = HashSet::new();
+    let mut pinned = HashSet::default();
     for d in derived {
         roots.push(d.name.clone());
         clocks.insert(d.net, Clk { root: roots.len() - 1, phase: Some(false) });
         pinned.insert(d.net);
     }
-    let mut rep = Report { pinned, loops, loop_of, roots, clocks, reach_top: reach, dynamic: HashSet::new(), dyn_latches: vec![] };
+    let mut rep = Report { pinned, loops, loop_of, roots, clocks, reach_top: reach, dynamic: HashSet::default(), dyn_latches: vec![] };
     // ------------------------------------------------ 4-7. propagate / classify / dividers
     for _iter in 0..8 {
         propagate(ckt, &mut rep);
@@ -551,7 +552,7 @@ fn clocked_even(ckt: &Circuit, rep: &Report, li: usize) -> bool {
                 continue;
             }
             let inc: HashSet<usize> = comp.iter().map(|&i| i as usize).collect();
-            let mut nbr: HashMap<usize, Vec<(usize, u8)>> = HashMap::new();
+            let mut nbr: HashMap<usize, Vec<(usize, u8)>> = HashMap::default();
             for &(a, b, p) in &sedges {
                 if inc.contains(&a) && inc.contains(&b) {
                     let sg = match p {
@@ -563,7 +564,7 @@ fn clocked_even(ckt: &Circuit, rep: &Report, li: usize) -> bool {
                     nbr.entry(b).or_default().push((a, sg));
                 }
             }
-            let mut col: HashMap<usize, u8> = HashMap::new();
+            let mut col: HashMap<usize, u8> = HashMap::default();
             let s0 = comp[0] as usize;
             col.insert(s0, 0);
             let mut q = VecDeque::from([s0]);
@@ -605,7 +606,7 @@ fn toggles_autonomously(ckt: &Circuit, rep: &Report, li: usize) -> bool {
     if ext.len() > 6 {
         return false;
     }
-    let mut slot: HashMap<u32, usize> = HashMap::new();
+    let mut slot: HashMap<u32, usize> = HashMap::default();
     for &i in ext.iter().chain(list.iter().map(|(n, _)| n)) {
         let k = slot.len();
         slot.insert(i, k);
@@ -695,9 +696,9 @@ fn toggles_autonomously(ckt: &Circuit, rep: &Report, li: usize) -> bool {
 /// Signed balance check: Even if every cycle has an even number of inversions.
 fn parity(ckt: &Circuit, nets: &[u32]) -> Parity {
     let set: HashSet<u32> = nets.iter().copied().collect();
-    let mut col: HashMap<u32, u8> = HashMap::new();
+    let mut col: HashMap<u32, u8> = HashMap::default();
     let mut mixed = false;
-    let mut nbr: HashMap<u32, Vec<(u32, u8)>> = HashMap::new();
+    let mut nbr: HashMap<u32, Vec<(u32, u8)>> = HashMap::default();
     for &n in nets {
         for &e in &ckt.out_adj[n as usize] {
             let ed = &ckt.edges[e];
@@ -804,7 +805,7 @@ fn window_check(
     }
     // ---- index-space window: slots = window inputs, then produced state nets
     let produced: HashSet<u32> = w.iter().flat_map(|&c| ckt.cccs[c].nets.iter().copied()).collect();
-    let mut slot: HashMap<u32, usize> = HashMap::new();
+    let mut slot: HashMap<u32, usize> = HashMap::default();
     for &i in &inputs {
         let n = slot.len();
         slot.insert(i, n);
@@ -1066,7 +1067,7 @@ fn simulate_window(
 /// Give every net of a loop the root, with phases from a BFS over unate edges.
 fn seed_loop_root(ckt: &Circuit, nets: &[u32], root: usize, clocks: &mut HashMap<u32, Clk>) {
     let set: HashSet<u32> = nets.iter().copied().collect();
-    let mut ph: HashMap<u32, Option<bool>> = HashMap::new();
+    let mut ph: HashMap<u32, Option<bool>> = HashMap::default();
     ph.insert(nets[0], Some(false));
     let mut q = VecDeque::from([nets[0]]);
     while let Some(x) = q.pop_front() {
@@ -1101,7 +1102,7 @@ fn propagate(ckt: &Circuit, rep: &mut Report) {
             }
         }
     }
-    let mut synth: HashMap<u32, Vec<(u32, Pol)>> = HashMap::new();
+    let mut synth: HashMap<u32, Vec<(u32, Pol)>> = HashMap::default();
     for l in &rep.loops {
         if l.verdict == Verdict::Comb {
             for &(i, o, p) in &l.synth {
@@ -1291,7 +1292,7 @@ fn clocked_response(ckt: &Circuit, rep: &Report, c: usize, root: usize) -> Vec<(
 /// Clock assignment for conditioning: pick the root with most known-phase
 /// clock inputs and return the per-net value for root value `r`.
 fn clock_condition(rep: &Report, clk_inputs: &[u32]) -> Option<(usize, Vec<(u32, bool)>)> {
-    let mut cnt: HashMap<usize, usize> = HashMap::new();
+    let mut cnt: HashMap<usize, usize> = HashMap::default();
     for i in clk_inputs {
         let c = rep.clocks[i];
         if c.root != MULTI && c.phase.is_some() {
