@@ -1,0 +1,163 @@
+use latchfind::{cdl, circuit::Circuit, config::Config};
+use pulsefind::latches::LatchIo;
+use pulsefind::pulse::{Finding, Kind, Options};
+use pulsefind::{run, Output};
+
+const CELLS: &str = include_str!("netlists/cells.cdl");
+
+fn go(extra: &str, top: &str, clocks: &[&str]) -> (Circuit, Output) {
+    let texts = vec![CELLS.to_string(), extra.to_string()];
+    let cfg = Config::default();
+    let flat = cdl::load(&texts, Some(top), &cfg).expect("load");
+    let ckt = Circuit::build(flat, &cfg);
+    let clocks: Vec<String> = clocks.iter().map(|s| s.to_string()).collect();
+    let out = run(&ckt, &clocks, Options::default()).expect("run");
+    (ckt, out)
+}
+
+fn pulses(top: &str) -> (Circuit, Output) {
+    go(include_str!("netlists/pulses.cdl"), top, &["CK"])
+}
+
+fn latches(top: &str, clocks: &[&str]) -> (Circuit, Output) {
+    go(include_str!("netlists/latches.cdl"), top, clocks)
+}
+
+fn only(o: &Output, k: Kind) -> &Finding {
+    let v: Vec<&Finding> = o.findings.iter().filter(|f| f.kind == k).collect();
+    assert_eq!(v.len(), 1, "expected one {k:?}: {:#?}", o.findings);
+    v[0]
+}
+
+fn width(f: &Finding, rise: bool) -> Option<u32> {
+    f.pulses.iter().find(|p| (p.edge == pulsefind::pulse::Edge::Rise) == rise).map(|p| p.width)
+}
+
+fn names(c: &Circuit, v: &[u32]) -> Vec<String> {
+    v.iter().map(|&n| c.flat.name(n).to_string()).collect()
+}
+
+fn latch_with_input<'a>(c: &Circuit, o: &'a Output, input: &str) -> &'a LatchIo {
+    o.latches.iter().find(|l| names(c, &l.data).iter().any(|n| n == input)).unwrap_or_else(|| panic!("no latch with input {input}"))
+}
+
+// ---------------- pulse generators ----------------
+
+#[test]
+fn chop_rise_and_fall() {
+    let (_, o) = pulses("CHOP_RISE");
+    let f = only(&o, Kind::PulseGen);
+    assert_eq!((width(f, true), width(f, false)), (Some(3), None));
+    let (_, o) = pulses("CHOP_FALL");
+    let f = only(&o, Kind::PulseGen);
+    assert_eq!((width(f, true), width(f, false)), (None, Some(3)));
+}
+
+#[test]
+fn both_edges_and_window() {
+    let (_, o) = pulses("EDGE_BOTH");
+    let f = only(&o, Kind::PulseGen);
+    assert!(width(f, true).is_some() && width(f, false).is_some());
+    let (_, o) = pulses("WINDOW");
+    let f = only(&o, Kind::PulseGen);
+    assert_eq!(f.stem_stage, 2);
+    assert_eq!(width(f, true), Some(5));
+}
+
+#[test]
+fn enabled_and_bias_conditions() {
+    let (_, o) = pulses("CHOP_EN");
+    assert_eq!(only(&o, Kind::PulseGen).condition.as_deref(), Some("EN=1"));
+    let (_, o) = pulses("CSCHOP");
+    assert_eq!(only(&o, Kind::PulseGen).condition.as_deref(), Some("VCP=0,VCN=1"));
+}
+
+#[test]
+fn non_pulses() {
+    let (_, o) = pulses("STRETCH");
+    only(&o, Kind::AsymmetricDelay);
+    assert!(o.findings.iter().all(|f| f.kind != Kind::PulseGen));
+    let (_, o) = pulses("GATE");
+    assert!(o.findings.is_empty());
+    let (_, o) = pulses("HAZARD");
+    assert_eq!(only(&o, Kind::PulseGen).confidence, "low");
+}
+
+#[test]
+fn loops() {
+    let (_, o) = pulses("ONESHOT");
+    let f = only(&o, Kind::OneShot);
+    assert_eq!(width(f, true), Some(7));
+    assert!(o.findings.iter().all(|f| f.kind != Kind::Oscillator));
+    let (_, o) = pulses("RINGOSC");
+    assert!(only(&o, Kind::Oscillator).detail.contains("oscillates when EN=1"));
+    let (_, o) = pulses("SRLATCH");
+    assert!(o.findings.is_empty());
+}
+
+#[test]
+fn pass_gate_chop() {
+    let (_, o) = pulses("TGCHOP");
+    // latchfind resolves the brief TG / pull-down fight by W/L strength (the pull-down
+    // wins), so the pulse starts one stage later than with plain X semantics
+    assert_eq!(width(only(&o, Kind::PulseGen), true), Some(3));
+}
+
+// ---------------- latch I/O ----------------
+
+#[test]
+fn level_latch_on_clock_tree() {
+    let (c, o) = latches("L_LEVEL", &["CK"]);
+    assert_eq!(o.latches.len(), 1);
+    let l = &o.latches[0];
+    assert_eq!((l.class, l.root.as_str(), l.transparent_when), ("TransparentLatch", "CK", Some(true)));
+    let mut ctrl: Vec<String> = l.ctrl.iter().map(|x| c.flat.name(x.net).to_string()).collect();
+    ctrl.sort();
+    assert_eq!(ctrl, ["CKB", "CKBUF"]);
+    assert_eq!(names(&c, &l.data), ["DIN"]);
+}
+
+#[test]
+fn pulsed_latch() {
+    let (c, o) = latches("L_PULSED", &["CK"]);
+    assert_eq!(o.latches.len(), 1);
+    let l = &o.latches[0];
+    assert_eq!(l.root, "PULSE0");
+    // PULSE0 is the NAND output PB (active-low pulse): transparent while PB=0
+    assert_eq!(l.transparent_when, Some(false));
+    let mut ctrl: Vec<String> = l.ctrl.iter().map(|x| c.flat.name(x.net).to_string()).collect();
+    ctrl.sort();
+    assert_eq!(ctrl, ["P", "PB"]);
+    assert_eq!(names(&c, &l.data), ["DIN"]);
+}
+
+#[test]
+fn c2mos_latch_on_enabled_window_pulse() {
+    let (c, o) = latches("L_WINDOW_C2", &["CK"]);
+    assert_eq!(o.latches.len(), 1);
+    let l = &o.latches[0];
+    assert_eq!((l.class, l.root.as_str()), ("TransparentLatch", "PULSE0"));
+    assert_eq!(names(&c, &l.data), ["DIN"]);
+    assert_eq!(o.findings[o.derived[0].finding].condition.as_deref(), Some("EN=1"));
+}
+
+#[test]
+fn latch_on_one_shot() {
+    let (c, o) = latches("L_ONESHOT", &["CK"]);
+    assert_eq!(o.latches.len(), 1);
+    let l = &o.latches[0];
+    assert_eq!((l.root.as_str(), l.transparent_when), ("ONESHOT0", Some(true)));
+    assert_eq!(names(&c, &l.data), ["DIN"]);
+}
+
+#[test]
+fn mixed_flip_flop_pulsed_latch_and_plain_sr() {
+    let (c, o) = latches("L_MIXED", &["CK", "WCK"]);
+    assert_eq!(o.latches.len(), 3, "FF master + slave + pulsed latch; SR latch excluded");
+    let pl = latch_with_input(&c, &o, "QF");
+    assert_eq!(pl.root, "PULSE0");
+    let slave = latch_with_input(&c, &o, "XF/QM");
+    assert_eq!((slave.root.as_str(), slave.transparent_when), ("CK", Some(true)));
+    let master = latch_with_input(&c, &o, "DIN");
+    assert_eq!((master.root.as_str(), master.transparent_when), ("CK", Some(false)));
+}

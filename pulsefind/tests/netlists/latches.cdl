@@ -1,0 +1,64 @@
+* Latch extraction cases. Clock root: CK (and WCK where noted).
+
+* L1. Level latch on the clock tree: TG latch, ctrl = buffered CK and its complement
+.SUBCKT L_LEVEL CK DIN Q VDD VSS
+XB1 CK CKB VDD VSS INV
+XB2 CKB CKBUF VDD VSS INV
+XL DIN Q CKBUF CKB VDD VSS TGLAT
+.ENDS
+
+* L2. Pulsed latch: rising-edge chop drives a TG latch with the pulse and its complement
+.SUBCKT L_PULSED CK DIN Q VDD VSS
+XD0 CK D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XN CK D3 PB VDD VSS NAND2
+XO PB P VDD VSS INV
+XL DIN Q P PB VDD VSS TGLAT
+.ENDS
+
+* L3. C2MOS latch clocked by an enabled, clock-delayed window pulse
+.SUBCKT L_WINDOW_C2 CK EN DIN Q VDD VSS
+XB0 CK A1 VDD VSS INV
+XB1 A1 A VDD VSS INV
+XD0 A D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XD3 D3 D4 VDD VSS DINV
+XD4 D4 D5 VDD VSS DINV
+XN EN A D5 PB VDD VSS NAND3
+XO PB P VDD VSS INV
+XL DIN Q P PB VDD VSS C2LAT
+.ENDS
+
+* L4. Latch clocked by a self-timed one-shot (SR latch set by a short chop,
+*     reset by its own delayed output)
+.SUBCKT L_ONESHOT CK DIN Q VDD VSS
+XD0 CK D1 VDD VSS INV
+XD1 D1 D2 VDD VSS INV
+XD2 D2 D3 VDD VSS INV
+XS CK D3 SB VDD VSS NAND2
+XL0 SB OB O VDD VSS NAND2
+XL1 RB O OB VDD VSS NAND2
+XR0 O R1 VDD VSS DINV
+XR1 R1 R2 VDD VSS DINV
+XR2 R2 R3 VDD VSS DINV
+XR3 R3 R4 VDD VSS DINV
+XR4 R4 RB VDD VSS DINV
+XC O OC VDD VSS INV
+XL DIN Q O OC VDD VSS TGLAT
+.ENDS
+
+* L5. Mixed: a flip-flop on CK feeding a pulsed latch on WCK, plus an SR latch with
+*     plain inputs (not clock-controlled, must not be reported)
+.SUBCKT L_MIXED CK WCK DIN SB RB Q QS VDD VSS
+XF DIN QF CK VDD VSS DFF
+XD0 WCK D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XN WCK D3 PB VDD VSS NAND2
+XO PB P VDD VSS INV
+XL QF Q P PB VDD VSS TGLAT
+XS0 SB QSB QS VDD VSS NAND2
+XS1 RB QS QSB VDD VSS NAND2
+.ENDS
