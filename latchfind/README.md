@@ -97,6 +97,13 @@ clock tree와 거기 연결된 latch만 필요하므로, `--cone`은 clock이 �
 - port가 clock-like net 또는 clock되는 latch의 storage net에 연결됨
 - port가 clock 입력이 있는 CCC의 net이고, instance 안에서 그 port가 소자 channel에 닿음
   (CCC가 경계를 넘어 이어짐), 또는 그 net을 읽고 clock CCC의 입력을 구동함 (경계를 넘는 loop)
+- 소자 256개 이하의 작은 instance가 보이는 회로의 directed cycle 위에 있음 (gate로 읽는 port ->
+  channel로 구동하는 port). ring oscillator 단이나 self-reset one-shot의 delay chain처럼 loop가
+  닫힌 cell을 지나면 loop 전체가 펼쳐져야 oscillator / one-shot root로 잡힙니다. 큰 블록을
+  지나는 loop는 따라가지 않으니 `open =` 규칙을 쓰세요.
+
+pad의 직렬 저항 뒤가 바로 닫힌 cell이어도, 닫힌 instance의 port를 "읽는 쪽"으로 보아 TOP
+clock이 저항 너머로 이어집니다.
 
 이미 알려진 clock / storage net 이름에 붙은 하위 instance는 flatten 중에 바로 열고, 소자 256개
 이하의 작은 subtree는 통째로 엽니다. 설정의 `open = REGEX`에 맞는 subckt는 항상 전부 펼칩니다
@@ -104,7 +111,11 @@ clock tree와 거기 연결된 latch만 필요하므로, `--cone`은 clock이 �
 않습니다. 시험 netlist 전부에서 full flatten과 같은 latch 목록이 나옵니다 (`tests/cone.rs`).
 
 예: REG16 2,000개(DFF 32k) + clock과 무관한 NAND 200만 개 (약 880만 MOS)에서 full flatten
-33.5 s, `--cone` 14.8 s (6회 반복, latch 64,000개, 결과 동일).
+37.9 s, `--cone` 4.5 s (4회 반복, latch 64,000개, 결과 동일; 2026-11-30 측정). 이 예의 logic은
+loop가 없어서, 작은 cell loop를 여는 규칙의 비용은 이 숫자에 거의 드러나지 않습니다.
+
+red-team 70개 사례 전부에서 `--cone`이 full flatten과 같은 latch를 찾습니다
+(`redteam/tests/redteam.rs`의 `cone_matches_full`).
 
 한계: 계층 요약 / incremental update 아직 없음, CCC 진리표는 전수 계산 (입력 <= 14개),
 window 검사는 입력 <= 12개 / loop net <= 10개. MSRV 1.88; 의존성 하나 (`regex`, MSRV 1.65).

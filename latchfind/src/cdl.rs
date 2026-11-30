@@ -321,44 +321,61 @@ impl Library {
     /// resistor, closed strap) inside it, directly or through children. A port
     /// that only drives gates is `false`.
     pub fn channel_ports(&self) -> FxHashMap<String, Vec<bool>> {
-        fn visit(lib: &Library, name: &str, memo: &mut FxHashMap<String, Vec<bool>>, depth: usize) -> Vec<bool> {
+        self.port_reach(false)
+    }
+
+    /// For every subckt, which ports reach a MOS gate inside its subtree (the
+    /// port is read there). With [`Library::channel_ports`] this gives a port
+    /// direction: gate only = input, channel = output (or pass-through).
+    pub fn gate_ports(&self) -> FxHashMap<String, Vec<bool>> {
+        self.port_reach(true)
+    }
+
+    fn port_reach(&self, gates: bool) -> FxHashMap<String, Vec<bool>> {
+        fn visit(lib: &Library, name: &str, gates: bool, memo: &mut FxHashMap<String, Vec<bool>>, depth: usize) -> Vec<bool> {
             if let Some(v) = memo.get(name) {
                 return v.clone();
             }
             let Some(sub) = lib.subckts.get(name) else { return vec![] };
-            let mut chan: std::collections::HashSet<&str> = Default::default();
+            let mut hit: std::collections::HashSet<&str> = Default::default();
             for e in &sub.elems {
                 match e {
+                    // a MOS cap (d == s) is not a reader
+                    Elem::Dev { kind: DevKind::Mos, nodes, .. } if gates => {
+                        if nodes[0] != nodes[2] {
+                            hit.insert(&nodes[1]);
+                        }
+                    }
                     Elem::Dev { kind: DevKind::Mos, nodes, .. } => {
-                        chan.insert(&nodes[0]);
-                        chan.insert(&nodes[2]);
+                        hit.insert(&nodes[0]);
+                        hit.insert(&nodes[2]);
                     }
-                    Elem::Dev { kind: DevKind::Res, nodes, .. } => {
-                        chan.insert(&nodes[0]);
-                        chan.insert(&nodes[1]);
+                    Elem::Dev { kind: DevKind::Res, nodes, .. } if !gates => {
+                        hit.insert(&nodes[0]);
+                        hit.insert(&nodes[1]);
                     }
-                    Elem::Strap { a, b, .. } => {
-                        chan.insert(a);
-                        chan.insert(b);
+                    Elem::Strap { a, b, .. } if !gates => {
+                        hit.insert(a);
+                        hit.insert(b);
                     }
                     Elem::Inst { nodes, master, .. } if depth < 200 => {
-                        let cp = visit(lib, master, memo, depth + 1);
+                        let cp = visit(lib, master, gates, memo, depth + 1);
                         for (n, c) in nodes.iter().zip(cp) {
                             if c {
-                                chan.insert(n);
+                                hit.insert(n);
                             }
                         }
                     }
                     _ => {}
                 }
             }
-            let v: Vec<bool> = sub.ports.iter().map(|p| chan.contains(p.as_str())).collect();
+            let v: Vec<bool> = sub.ports.iter().map(|p| hit.contains(p.as_str())).collect();
             memo.insert(name.to_string(), v.clone());
             v
         }
         let mut memo = FxHashMap::default();
         for n in &self.order {
-            visit(self, n, &mut memo, 0);
+            visit(self, n, gates, &mut memo, 0);
         }
         memo
     }

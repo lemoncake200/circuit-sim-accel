@@ -29,7 +29,7 @@ fn both(case: &str, cfg: &Config) -> (Vec<String>, Vec<String>, cone::ConeStats)
 fn cone_matches_full_flatten() {
     for case in [
         "t_tglat", "t_c2lat", "t_divider", "t_domino", "t_sa", "t_ls", "t_broadcast", "t_dialect", "t_gated",
-        "t_diffrx", "t_wide",
+        "t_diffrx", "t_wide", "t_cone_loops",
     ] {
         let (full, cone, _) = both(case, &Config::default());
         assert_eq!(full, cone, "{case}");
@@ -43,5 +43,5 @@ fn cone_reaches_pll_clock_with_open_rule() {
     let (full, cone, st) = both("t_pll_sub", &cfg);
     assert_eq!(full, cone);
     assert!(cone.iter().any(|l| l.contains("\"storage\":[\"XL/n1\",\"XL/n2\"]") && l.contains("OSC")), "{cone:?}");
-    assert!(st.closed > 0, "unrelated ring stays closed");
+    assert!(st.closed > 0, "unrelated logic stays closed");
 }

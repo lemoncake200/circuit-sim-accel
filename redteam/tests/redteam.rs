@@ -20,10 +20,6 @@ fn all_cases_match_status() {
 /// Cases where `--cone` still misses a latch the full flattening finds, with
 /// the reason. A fix makes the test fail here: remove the entry.
 const CONE_KNOWN: &[(&str, &str)] = &[
-    ("esd_series_resistor", "likely: the top-source rule needs a gate user beyond R1, and the INV behind it is still closed"),
-    ("diff_ring_vco", "not diagnosed yet: latch clocked by the ring VCO output"),
-    ("srcmos_self_reset", "not diagnosed yet: latch clocked by a self-reset one-shot"),
-    ("ams_oneshot_latch", "not diagnosed yet: latch clocked by a self-reset one-shot"),
 ];
 
 /// `--cone` must find every latch the full flattening finds (no false negatives).
