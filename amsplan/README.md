@@ -25,7 +25,8 @@ std_cell regexes). `--latch-side analog` runs the chosen latches in SPICE too.
 
 - **Nearest latches** (suggestion): walk latchfind's net graph backward from the
   target's inputs and forward from its outputs; the first latch met on each path
-  is suggested. Walks stop at clock-like nets and never re-enter the target.
+  is suggested. Walks stop at clock-like nets and black boxes and never
+  re-enter the target.
 - **Region**: the target plus every net on a signal path from a chosen
   before-latch to the target and from the target to a chosen after-latch.
   Side logic feeding those paths from elsewhere stays digital. Choosing a latch
@@ -70,7 +71,9 @@ FAS cosim, VCS elab). The example templates are placeholders marked `VERIFY`.
   cache will replace this.
 - Interface thresholds are one set per direction in the example; per supply
   domain rules belong in the site templates (data is there).
-- latchfind's black-box rule (`blackbox = ...`) will add influence-only edges;
-  the walks here should skip them once that lands.
+- Black boxes (latchfind's `blackbox = ...` rule) are not flattened, so their
+  contents cannot be placed: walks stop at their ports (influence-only edges are
+  skipped), a black box touching the region is reported as a warning, and a
+  target inside one is refused.
 - Devices placed directly in the top cell cannot be switched per instance; they
   are reported and stay digital.

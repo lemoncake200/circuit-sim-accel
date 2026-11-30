@@ -67,6 +67,9 @@ pub struct Suggestion {
     pub clocks: Vec<String>,
     /// TOP ports reached without meeting a latch (open paths).
     pub top_ports: Vec<String>,
+    /// Black-box instances (not flattened) met on the way; walks stop at their
+    /// ports, so a latch behind one is not suggested.
+    pub black_boxes: Vec<String>,
     pub target_inputs: Vec<String>,
     pub target_outputs: Vec<String>,
 }
@@ -237,6 +240,11 @@ fn check_target(s: &Session, target: &str) -> Result<(), String> {
             "target {target} is not an instance of the loaded netlist"
         ));
     }
+    if let Some(b) = s.black_box_of(target) {
+        return Err(format!(
+            "target {target} is inside black box {b} (not flattened by the blackbox rule); remove its master from the rule to simulate it"
+        ));
+    }
     Ok(())
 }
 
@@ -287,7 +295,8 @@ fn target_nets(s: &Session, target: &str) -> TargetNets {
 }
 
 /// BFS over latchfind's net graph. `stop(n)` = include `n` but do not expand it;
-/// `skip(n)` = neither include nor expand.
+/// `skip(n)` = neither include nor expand. Black-box hub edges (influence only)
+/// are never followed: the walk stops at a black box's ports.
 fn cone(
     s: &Session,
     starts: &[u32],
@@ -312,6 +321,9 @@ fn cone(
             &s.ckt.out_adj[n as usize]
         };
         for &e in adj {
+            if s.influence_only(e) {
+                continue;
+            }
             let m = if backward {
                 s.ckt.edges[e].from
             } else {
@@ -354,6 +366,7 @@ pub fn suggest(s: &Session, target: &str) -> Result<Suggestion, String> {
     let mut after = BTreeSet::new();
     let mut clocks = vec![];
     let mut tops = vec![];
+    let mut boxes = BTreeSet::new();
     for (starts, backward, out) in [
         (&t.inputs, true, &mut before),
         (&t.outputs, false, &mut after),
@@ -363,6 +376,7 @@ pub fn suggest(s: &Session, target: &str) -> Result<Suggestion, String> {
             internal(m) && !starts.contains(&m)
         });
         for n in reached {
+            boxes.extend(s.black_boxes_at(n));
             if let Some(&li) = s.latch_of_net.get(&n) {
                 out.insert(li);
             } else if s.is_clock(n) {
@@ -379,6 +393,7 @@ pub fn suggest(s: &Session, target: &str) -> Result<Suggestion, String> {
     };
     sug.before = ids(before);
     sug.after = ids(after);
+    sug.black_boxes = boxes.into_iter().collect();
     sug.clocks = names(s, clocks);
     sug.top_ports = names(s, tops);
     Ok(sug)
@@ -535,7 +550,7 @@ pub fn partition(plan: &Plan, s: &Session) -> Result<Partition, String> {
     for &n in &region {
         for &e in &s.ckt.out_adj[n as usize] {
             let m = s.ckt.edges[e].to;
-            if a_nets.contains(&m) {
+            if !s.influence_only(e) && a_nets.contains(&m) {
                 cccs.extend(s.ckt.ccc_of[m as usize]);
             }
         }
@@ -555,6 +570,12 @@ pub fn partition(plan: &Plan, s: &Session) -> Result<Partition, String> {
                 insts.insert(p.to_string());
             }
         }
+    }
+    let boxes: BTreeSet<String> = region.iter().flat_map(|&n| s.black_boxes_at(n)).collect();
+    for b in boxes {
+        warnings.push(format!(
+            "black box {b} touches the region; paths through it are not followed and it is not placed (add it by hand if it belongs in SPICE)"
+        ));
     }
     if top_level_devs > 0 {
         warnings.push(format!(

@@ -1,0 +1,21 @@
+* Like pipeline.cdl, plus an analog macro (black box by blackbox.rules) on the
+* target output that feeds a further latch:  XT -> XM (ANA_MAC) -> XL9.
+.SUBCKT BUF2 a y VDD VSS
+XI1 a m VDD VSS INV
+XI2 m y VDD VSS INV
+.ENDS
+.SUBCKT ANA_MAC a b VDD VSS
+XI1 a b VDD VSS INV
+.ENDS
+.SUBCKT TOP CK DIN0 SIDE Q Q9 VDD VSS
+XB1 CK ckb VDD VSS INV
+XB2 ckb ckbuf VDD VSS INV
+XL1 DIN0 q1 ckb ckbuf VDD VSS TGLAT
+XG1 q1 a1 VDD VSS INV
+XG2 a1 SIDE n2 VDD VSS NAND2
+XT n2 tout VDD VSS BUF2
+XG3 tout a3 VDD VSS INV
+XL2 a3 Q ckbuf ckb VDD VSS TGLAT
+XM tout bx VDD VSS ANA_MAC
+XL9 bx Q9 ckbuf ckb VDD VSS TGLAT
+.ENDS
