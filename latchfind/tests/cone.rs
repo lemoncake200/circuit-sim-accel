@@ -29,7 +29,7 @@ fn both(case: &str, cfg: &Config) -> (Vec<String>, Vec<String>, cone::ConeStats)
 fn cone_matches_full_flatten() {
     for case in [
         "t_tglat", "t_c2lat", "t_divider", "t_domino", "t_sa", "t_ls", "t_broadcast", "t_dialect", "t_gated",
-        "t_diffrx", "t_wide", "t_cone_loops", "t_cone_osc",
+        "t_diffrx", "t_wide", "t_cone_loops", "t_cone_osc", "t_xorsrc",
     ] {
         let (full, cone, _) = both(case, &Config::default());
         assert_eq!(full, cone, "{case}");

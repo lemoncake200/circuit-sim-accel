@@ -1,0 +1,25 @@
+* Self-reset one-shot whose delay chain has an XOR with a static polarity pin:
+* POL=1 makes the loop odd (one-shot, clocks XL), POL=0 makes it a dynamic latch.
+.SUBCKT XOR2 a b y VDD VSS
+XIA a ab VDD VSS INV
+XIB b bb VDD VSS INV
+MP0 n1 a VDD VDD m0 W=2u L=0.1u
+MP1 n1 b VDD VDD m0 W=2u L=0.1u
+MP2 y ab n1 VDD m0 W=2u L=0.1u
+MP3 y bb n1 VDD m0 W=2u L=0.1u
+MN0 y a n2 VSS m0 W=1u L=0.1u
+MN1 n2 b VSS VSS m0 W=1u L=0.1u
+MN2 y ab n3 VSS m0 W=1u L=0.1u
+MN3 n3 bb VSS VSS m0 W=1u L=0.1u
+.ENDS
+.SUBCKT TOP CK POL D Q VDD VSS
+MPR dn rstb VDD VDD m0 W=2u L=0.1u
+MNE dn CK VSS VSS m0 W=2u L=0.1u
+XO dn P VDD VSS INV
+XD0 P r1 VDD VSS INV
+XD1 r1 POL r2 VDD VSS XOR2
+XD2 r2 rstb VDD VSS INV
+MPK dn P VDD VDD m0 W=0.2u L=0.5u
+XPB P PB VDD VSS INV
+XL D Q P PB VDD VSS TGLAT
+.ENDS
