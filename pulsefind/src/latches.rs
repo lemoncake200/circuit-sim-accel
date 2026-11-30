@@ -107,6 +107,23 @@ pub fn extract(ckt: &Circuit, rep: &Report) -> Vec<LatchIo> {
             });
         }
     }
+    // dynamic latches (charge storage, no loop): one net, control and data from latchfind
+    for d in &rep.dyn_latches {
+        out.push(LatchIo {
+            id: out.len(),
+            class: "DynamicLatch",
+            root: root_name(rep, d.root),
+            transparent_when: Some(d.transparent_when),
+            ctrl: d
+                .ctrl
+                .iter()
+                .map(|&n| Ctrl { net: n, root: root_name(rep, d.root), inverted: rep.clocks.get(&n).and_then(|c| c.phase) })
+                .collect(),
+            data: d.data.clone(),
+            data_is_clock: d.data.iter().any(|i| rep.clocks.contains_key(i) && !rep.dynamic.contains(i)),
+            storage: vec![d.net],
+        });
+    }
     out
 }
 

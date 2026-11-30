@@ -16,6 +16,8 @@ use std::collections::{HashMap, HashSet};
 pub const MAX_CCC_INPUTS: usize = 14;
 /// A path must be this many times stronger to win a fight (ratioed logic).
 pub const RATIO: f64 = 2.0;
+/// Strength of a resistor from a rail into a CCC: weaker than any MOS.
+pub const RES_LOAD: f64 = 1e-3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Val {
@@ -147,20 +149,59 @@ impl Circuit {
 
     /// Like `build`, reusing (and filling) a CCC shape cache.
     pub fn build_cached(mut flat: Flat, cfg: &Config, cache: &mut CccCache) -> Circuit {
-        // V* also matches analog nets (VREF, VCTRL, VBIAS). Structural refinement:
-        // a V* net that is the bulk of no MOS but drives some MOS gate is a
-        // signal, not a rail. Real rails are bulk/well ties; virtual (gated)
-        // rails are not gates, so they stay supplies.
+        // V* also matches analog nets (VREF, VCTRL, VBIAS) and, through port
+        // names, signals (a cell output port called VOUT). Structural refinement:
+        // a V* net that is the bulk of no MOS is demoted to a signal when
+        //  - it drives some MOS gate (bias / reference / control nets), or
+        //  - it is the output of a complementary pair: two MOS with the same gate,
+        //    on different bulks, connecting it to two different other supplies
+        //    (an inverter output),
+        // unless it is the rail of some complementary gate (P on this net and N on
+        // another supply, or the reverse, with the same gate and output): that is
+        // what a rail does. Without that guard VSS was demoted as soon as NMOS
+        // bulks sit on VBB (DRAM) and one gate is tied low. Virtual (gated) rails
+        // are not gates, so they stay supplies.
         let mut demoted = vec![];
         {
             let n = flat.net_names.len();
-            let (mut bulk, mut gate) = (vec![false; n], vec![false; n]);
+            let (mut bulk, mut gate) = (vec![false; n], vec![0u32; n]);
+            // (gate, output net) -> [(bulk, other channel terminal)]
+            let mut pair: FxHashMap<(u32, u32), Vec<(u32, u32)>> = FxHashMap::default();
+            // (gate, non-supply output) -> [(bulk, supply side)]
+            let mut gate_out: FxHashMap<(u32, u32), Vec<(u32, u32)>> = FxHashMap::default();
             for d in flat.devices.iter().filter(|d| d.kind == DevKind::Mos) {
-                bulk[d.pins[3] as usize] = true;
-                gate[d.pins[1] as usize] = true;
+                let p = &d.pins;
+                bulk[p[3] as usize] = true;
+                gate[p[1] as usize] += 1;
+                for (x, y) in [(p[0], p[2]), (p[2], p[0])] {
+                    if flat.is_supply[x as usize] && flat.is_supply[y as usize] && x != y {
+                        pair.entry((p[1], x)).or_default().push((p[3], y));
+                    }
+                    if flat.is_supply[x as usize] && !flat.is_supply[y as usize] {
+                        gate_out.entry((p[1], y)).or_default().push((p[3], x));
+                    }
+                }
+            }
+            let mut comp_out = vec![false; n];
+            for ((_, x), v) in &pair {
+                if v.iter().any(|a| v.iter().any(|b| a.0 != b.0 && a.1 != b.1)) {
+                    comp_out[*x as usize] = true;
+                }
+            }
+            let mut rail_of_gate = vec![false; n];
+            for v in gate_out.values() {
+                for a in v {
+                    if v.iter().any(|b| a.0 != b.0 && a.1 != b.1) {
+                        rail_of_gate[a.1 as usize] = true;
+                    }
+                }
             }
             for i in 0..n {
-                if flat.is_supply[i] && !bulk[i] && gate[i] {
+                if flat.is_supply[i]
+                    && !bulk[i]
+                    && !rail_of_gate[i]
+                    && (gate[i] > 0 || comp_out[i])
+                {
                     flat.is_supply[i] = false;
                     demoted.push(i as u32);
                 }
@@ -438,15 +479,55 @@ impl Circuit {
                 *dv = is_static_driver(x as u32);
             }
         }
+        // An undriven TOP port (every channel device on it is a pass device or a
+        // series resistor to a signal net) is driven from outside the netlist: it is a
+        // source too. Otherwise a TOP clock or data input feeding a TG joins the
+        // latch's CCC as a floating net, gets no out-edges, and the latch sees no
+        // data (or a fake loop runs back through the port).
+        let top_src: Vec<u32> = flat
+            .top_ports
+            .iter()
+            .copied()
+            .filter(|&x| {
+                !sup[x as usize]
+                    && !driver[x as usize]
+                    && !ch_adj[x as usize].is_empty()
+                    && ch_adj[x as usize].iter().all(|&d| {
+                        let y = other(d, x);
+                        // the far net must be a real signal (drives some gate), not
+                        // an internal pull-network node: an XOR / AOI output port
+                        // reaches its rails through such nodes and is driven
+                        // MOS pass device or series resistor (ESD resistor on a pad)
+                        devs[d].kind != DevKind::Cap
+                            && y != x
+                            && !sup[y as usize]
+                            && gate_used[y as usize]
+                    })
+            })
+            .collect();
+        let mut is_top_src = vec![false; nn];
+        for x in top_src {
+            is_top_src[x as usize] = true;
+        }
         // cut[d] = Some(source net) for a pass device leaving a static driver
         let mut cut: Vec<Option<u32>> = vec![None; devs.len()];
         for d in 0..devs.len() {
-            if devs[d].kind != DevKind::Mos {
+            if devs[d].kind == DevKind::Cap {
                 continue;
             }
             let (a, b) = chan(d).unwrap();
             if sup[a as usize] || sup[b as usize] {
                 continue;
+            }
+            // an undriven TOP port is the source even when the far side is a
+            // static driver too (jam latch: the storage node is a weak inverter output)
+            let (ta, tb) = (is_top_src[a as usize], is_top_src[b as usize]);
+            if ta != tb {
+                cut[d] = Some(if ta { a } else { b });
+                continue;
+            }
+            if devs[d].kind != DevKind::Mos {
+                continue; // a resistor is cut only behind a TOP input (pad series R)
             }
             let (da, db) = (driver[a as usize], driver[b as usize]);
             if da != db {
@@ -607,7 +688,13 @@ impl Circuit {
                     };
                     list.push((term(dv.pins[0]), term(dv.pins[2]), strength(dv.w, dv.l), on));
                 }
-                DevKind::Res => list.push((term(dv.pins[0]), term(dv.pins[1]), 1e9, Some(true))),
+                DevKind::Res => {
+                    // between two signal nets: a short; from a rail: a load that
+                    // loses to any MOS (CML / resistor-load stages, pull-ups)
+                    let (a, b) = (term(dv.pins[0]), term(dv.pins[1]));
+                    let g = if matches!((a, b), (T::R(_), _) | (_, T::R(_))) { RES_LOAD } else { 1e9 };
+                    list.push((a, b, g, Some(true)))
+                }
                 DevKind::Cap => {}
             }
         }
@@ -853,8 +940,20 @@ impl Circuit {
         let mut bad_ccc = vec![false; self.cccs.len()];
         for (c, cc) in self.cccs.iter().enumerate() {
             bad_ccc[c] = self.tables[c].is_none()
-                || cc.devs.iter().any(|&d| self.flat.devices[d].kind == DevKind::Res)
-                || cc.nets.iter().any(|n| self.self_loops.contains(n));
+                // a series resistor (both ends signals: RC filter / delay node);
+                // a load resistor from a rail (CML, resistive pull-up) is logic
+                || cc.devs.iter().any(|&d| {
+                    let dv = &self.flat.devices[d];
+                    dv.kind == DevKind::Res && !self.flat.is_supply[dv.pins[0] as usize] && !self.flat.is_supply[dv.pins[1] as usize]
+                })
+                || cc.devs.iter().any(|&d| {
+                    // a literally diode-connected MOS (gate on its own drain/source).
+                    // A table-level self-dependence (`self_loops`) is not used: a
+                    // cross-coupled pair sharing a non-rail source node (CML latch,
+                    // BLSA on LA/LAB, StrongARM) has it too, and is logic storage.
+                    let dv = &self.flat.devices[d];
+                    dv.kind == DevKind::Mos && (dv.pins[1] == dv.pins[0] || dv.pins[1] == dv.pins[2])
+                });
         }
         for d in &self.flat.devices {
             if d.kind == DevKind::Cap {
