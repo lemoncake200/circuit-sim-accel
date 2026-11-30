@@ -28,6 +28,10 @@ pub struct LatchIo {
     /// Clocks of other roots that arrive as data (phase detector, synchronizer).
     pub data_is_clock: bool,
     pub storage: Vec<u32>,
+    /// latchfind loop the latch core belongs to.
+    pub loop_idx: usize,
+    /// Why this latch needs a human look (empty = clean). Filled by `crate::run`.
+    pub review: Vec<String>,
 }
 
 pub fn extract(ckt: &Circuit, rep: &Report) -> Vec<LatchIo> {
@@ -104,6 +108,8 @@ pub fn extract(ckt: &Circuit, rep: &Report) -> Vec<LatchIo> {
                 data: data.into_iter().collect(),
                 data_is_clock,
                 storage: core.nets.clone(),
+                loop_idx: li,
+                review: vec![],
             });
         }
     }

@@ -223,3 +223,37 @@ fn pulse_from_data_net_clocks_a_latch() {
     assert_eq!(o.latches[0].root, "PULSE0");
     assert_eq!(names(&c, &o.latches[0].data), ["DI"]);
 }
+
+// ---------------- review tags on latches ----------------
+
+#[test]
+fn pulses_that_reach_no_latch_are_not_roots_in_use() {
+    let (_, o) = paths("TRIDELAY");
+    assert!(o.latches.is_empty());
+    assert!(o.used_roots().is_empty());
+}
+
+#[test]
+fn mode_dependent_pulse_is_tagged_on_its_latch() {
+    let (_, o) = paths("TRILAT");
+    assert_eq!(o.latches.len(), 1, "{:#?}", o.latches);
+    let l = &o.latches[0];
+    assert!(l.root.starts_with("PULSE"), "{}", l.root);
+    assert!(l.review.iter().any(|r| r.starts_with("mode_dependent:") && r.contains("EN=1")), "{:?}", l.review);
+}
+
+#[test]
+fn hazard_on_a_clock_enable_is_tagged_on_its_latch() {
+    let (c, o) = paths("HAZARD");
+    assert_eq!(o.latches.len(), 1, "{:#?}", o.latches);
+    let l = &o.latches[0];
+    assert_eq!(l.root, "CK");
+    assert_eq!(names(&c, &l.data), ["DI"]);
+    assert!(l.review.iter().any(|r| r.starts_with("unconfirmed_pulse: net GB")), "{:?}", l.review);
+}
+
+#[test]
+fn clean_latch_has_no_review() {
+    let (_, o) = paths("TRICLK");
+    assert!(o.latches[0].review.is_empty(), "{:?}", o.latches[0].review);
+}

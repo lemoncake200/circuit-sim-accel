@@ -71,6 +71,9 @@ pub struct Finding {
     pub pulses: Vec<Pulse>,
     pub confidence: &'static str,
     pub detail: String,
+    /// The analysis hit a size limit (side inputs not enumerated, too many loop inputs),
+    /// so the verdict may be incomplete.
+    pub limited: bool,
 }
 
 pub struct Options {
@@ -423,6 +426,7 @@ impl<'a> Detector<'a> {
             pulses,
             confidence,
             detail,
+            limited: !enumerate,
         })
     }
 
@@ -486,10 +490,13 @@ impl<'a> Detector<'a> {
                 pulses,
                 confidence,
                 detail,
+                limited: !complete,
             };
             if bnd.len() > self.opt.max_side {
                 if touches_clock {
-                    out.push(mk(Kind::OddLoopStable, l.nets[0], base + ", too many boundary inputs", vec![], "unknown", None));
+                    let mut f = mk(Kind::OddLoopStable, l.nets[0], base + ", too many boundary inputs", vec![], "unknown", None);
+                    f.limited = true;
+                    out.push(f);
                 }
                 continue;
             }

@@ -19,7 +19,10 @@ cargo test
    - **pulse generator**: clock 성격의 stem이 반전 parity가 서로 다른 가지들을 거쳐 net R에
      도달하고, R의 Boolean 정상 상태가 어떤 side 입력 값에서도 stem에 의존하지 않는 경우.
      Edge, 시작, 폭은 단(stage) 수로 셉니다 (CCC 진리표 위의 unit-delay 순서, `src/sim.rs`).
-     Side 입력 조건(enable, bias)은 보관합니다.
+     Side 입력 조건(enable, bias)은 보관하고, 일부 side 입력 값에서만 펄스가 생기면 그 조건
+     (예: `EN=1`)을 기록합니다. Stem은 clock net뿐 아니라 data net도 됩니다(`--data-depth`,
+     address-transition detector 등). Mux select, tri-state enable처럼 latchfind가 극성 edge를
+     주지 않는 CCC 입력→출력 쌍도 binate edge로 따라갑니다. 게이트 모양에 대한 특례는 없습니다.
    - **self-timed one-shot**: 홀수 cycle이 있는 loop로, 모든 상수 입력에서 안정되고
      (여러 지연 배정, inertial) clock 입력이 토글하면 펄스를 내는 것.
    - TOP clock에서 도달하지 않는 free-running **oscillator**.
@@ -36,14 +39,26 @@ cargo test
    - **storage**: core net.
    latchfind가 core를 조건화하지 못했지만 core로 들어가는 ctrl gate pass 소자가 모두 같은
    root 값에서 도통하면, 그 값에서 transparent한 latch로 보고합니다.
+5. **review 태그**: pulse는 latch에 닿을 때만 의미가 있으므로, 애매한 경우는 따로 보고하지 않고
+   해당 latch 레코드의 `review` 목록에 붙입니다 (비어 있으면 깨끗한 latch):
+   - `phase_unknown`: ctrl의 phase를 모름. `dynamic_ctrl`: ctrl이 precharge/tri-state 노드.
+   - `sampled_loop`: latch loop가 커서 전수 검사 대신 샘플링으로 판정함.
+   - `mode_dependent`: 이 latch의 pulse root가 특정 side 입력 조건에서만 생김.
+   - `narrow_pulse`: pulse 폭이 3단 미만. `from_data_net`: data net에서 만든 pulse.
+   - `size_limited`: side 입력이 너무 많아 열거하지 못함. `free_oscillator`: TOP clock과 무관한 발진기.
+   - `unconfirmed_pulse` / `possible_glitch` / `unclassified_odd_loop`: root로 쓰지 않은 애매한
+     검출 결과가 storage를 거치지 않고 이 latch의 ctrl net에 도달함 (예: gated clock의 enable에
+     생기는 hazard).
 
 ## 출력
 
-기본은 텍스트이고, `--jsonl`은 한 줄에 객체 하나를 줍니다:
+기본은 텍스트이고, `--jsonl`은 한 줄에 객체 하나를 줍니다. 파생 root는 latch를 하나 이상
+제어할 때만 출력합니다. latch에 닿지 않는 pulse와 기타 검출 결과까지 모두 보려면
+`--all-findings`를 붙입니다.
 
 ```
 {"type":"root","name":"PULSE0","kind":"pulse_generator","net":"PB","source":"WCK","stem":"WCK","stem_stage":0,"confidence":"high","condition":null,"pulses":[{"edge":"rise","level":"0","start_stages":1,"width_stages":3}]}
-{"type":"latch","id":0,"class":"TransparentLatch","root":"PULSE0","transparent_when":0,"transparent_during_pulse":true,"ctrl":[{"net":"PB","root":"PULSE0","phase":"+"},{"net":"P","root":"PULSE0","phase":"-"}],"input":["QF"],"input_is_clock":false,"storage":["XL/N1","XL/N2"]}
+{"type":"latch","id":0,"class":"TransparentLatch","root":"PULSE0","transparent_when":0,"transparent_during_pulse":true,"ctrl":[{"net":"PB","root":"PULSE0","phase":"+"},{"net":"P","root":"PULSE0","phase":"-"}],"input":["QF"],"input_is_clock":false,"storage":["XL/N1","XL/N2"],"review":[]}
 ```
 
 Net 이름은 flat 이름입니다 (각 net의 가장 위쪽 이름, instance 안은 `inst/net`).
@@ -53,4 +68,7 @@ Net 이름은 flat 이름입니다 (각 net의 가장 위쪽 이름, instance �
 - Pulse 폭은 ps가 아니라 단 수입니다; 짧은 펄스가 살아남는지는 W/L이나 시뮬레이션이 필요합니다.
 - Flat만 지원; buffer tree 위의 latch instance 400개에 약 0.34초 (driver 하나가 latch 8개를
   구동해도 모두 찾음, latchfind가 static gate 출력에서 CCC를 자르기 때문).
-- Domino/precharge 펄스와 지연 경로 안의 loop(Schmitt)는 다루지 않습니다.
+- Domino/precharge 노드로 만든 펄스는 pulse로 판정하지 않습니다 (그런 ctrl은 `dynamic_ctrl`로
+  표시). 지연 경로 안의 loop(Schmitt)와 RC 등 analog 지연 소자로 만든 펄스도 다루지 않습니다.
+- 진리표가 없는 큰 CCC, 입력이 4개를 넘는 side logic CCC, 6개를 넘는 side 입력은 크기 제한으로
+  끊깁니다 (`size_limited`).
