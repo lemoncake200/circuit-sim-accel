@@ -1,17 +1,19 @@
-//! Tauri shell. All logic is in the library (`mlsgui::session`, `mlsgui::ams`).
+//! Tauri shell. All logic is in the `amsplan` crate; this file only exposes it
+//! to the web UI in `ui/`.
 //!
 //! Environment directory (AMS templates), first match wins:
 //!   1. `--env DIR` on the command line
 //!   2. `MLSGUI_ENV` environment variable
 //!   3. `env/` next to the executable
-//!   4. `env/example` in the source tree (development default)
+//!   4. `../amsplan/env/example` in the source tree (development default)
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use mlsgui::ams::{self, Env, Plan};
-use mlsgui::session::{AnalyzeRequest, Session, Summary};
+use amsplan::ams::{self, Env, Generated};
+use amsplan::region::{self, Partition, Plan, Suggestion};
+use amsplan::session::{AnalyzeRequest, Session, Summary};
 
 struct AppState {
     session: Mutex<Option<Session>>,
@@ -38,7 +40,7 @@ fn env_dir() -> PathBuf {
             return d;
         }
     }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("env/example")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../amsplan/env/example")
 }
 
 #[derive(serde::Serialize)]
@@ -48,8 +50,19 @@ struct EnvInfo {
     error: Option<String>,
 }
 
+type State<'a> = tauri::State<'a, AppState>;
+
+fn with_session<T>(
+    state: &State<'_>,
+    f: impl FnOnce(&Session) -> Result<T, String>,
+) -> Result<T, String> {
+    let guard = state.session.lock().map_err(|e| e.to_string())?;
+    let s = guard.as_ref().ok_or("run the analysis first")?;
+    f(s)
+}
+
 #[tauri::command]
-fn env_info(state: tauri::State<'_, AppState>) -> EnvInfo {
+fn env_info(state: State<'_>) -> EnvInfo {
     let dir = state.env_dir.display().to_string();
     match Env::load(&state.env_dir) {
         Ok(e) => EnvInfo {
@@ -65,9 +78,9 @@ fn env_info(state: tauri::State<'_, AppState>) -> EnvInfo {
     }
 }
 
-/// Runs off the UI thread (`async`), so a large netlist does not freeze the window.
+/// Commands run off the UI thread (`async`), so a large netlist does not freeze the window.
 #[tauri::command(async)]
-fn analyze(req: AnalyzeRequest, state: tauri::State<'_, AppState>) -> Result<Summary, String> {
+fn analyze(req: AnalyzeRequest, state: State<'_>) -> Result<Summary, String> {
     let s = Session::analyze(req)?;
     let summary = s.summary.clone();
     *state.session.lock().map_err(|e| e.to_string())? = Some(s);
@@ -75,19 +88,24 @@ fn analyze(req: AnalyzeRequest, state: tauri::State<'_, AppState>) -> Result<Sum
 }
 
 #[tauri::command(async)]
-fn generate(
-    plan: Plan,
-    out_dir: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<Vec<String>, String> {
-    let guard = state.session.lock().map_err(|e| e.to_string())?;
-    let s = guard.as_ref().ok_or("run the analysis first")?;
+fn suggest(target: String, state: State<'_>) -> Result<Suggestion, String> {
+    with_session(&state, |s| region::suggest(s, &target))
+}
+
+#[tauri::command(async)]
+fn partition(plan: Plan, state: State<'_>) -> Result<Partition, String> {
+    with_session(&state, |s| region::partition(&plan, s))
+}
+
+#[tauri::command(async)]
+fn generate(plan: Plan, out_dir: String, state: State<'_>) -> Result<Generated, String> {
     if out_dir.trim().is_empty() {
         return Err("choose an output directory".into());
     }
     let env = Env::load(&state.env_dir)?;
-    let files = ams::generate(&plan, s, &env, Path::new(out_dir.trim()))?;
-    Ok(files.iter().map(|p| p.display().to_string()).collect())
+    with_session(&state, |s| {
+        ams::generate(&plan, s, &env, Path::new(out_dir.trim()))
+    })
 }
 
 fn main() {
@@ -97,7 +115,9 @@ fn main() {
     };
     tauri::Builder::default()
         .manage(state)
-        .invoke_handler(tauri::generate_handler![env_info, analyze, generate])
+        .invoke_handler(tauri::generate_handler![
+            env_info, analyze, suggest, partition, generate
+        ])
         .run(tauri::generate_context!())
         .expect("error while running mlsgui");
 }

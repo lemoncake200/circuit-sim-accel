@@ -80,20 +80,21 @@ jobs:
           . ../ci/env.sh
           cargo "+$RUST_VERSION" fmt --check
           cargo "+$RUST_VERSION" clippy --locked --all-targets -- -D warnings
-      - name: GUI release build
-        working-directory: gui
+      - name: Release builds (GUI + amsplan CLI)
         run: |
-          . ../ci/env.sh
-          cargo "+$RUST_VERSION" build --locked --release
+          . ci/env.sh
+          (cd gui && cargo "+$RUST_VERSION" build --locked --release)
+          (cd amsplan && cargo "+$RUST_VERSION" build --locked --release)
       - name: GUI smoke test (Xvfb)
         run: ci/gui-smoke.sh gui/target/release/mlsgui
       - name: Package
         run: |
           mkdir -p dist/mlsgui
-          cp gui/target/release/mlsgui dist/mlsgui/
-          cp -r gui/env/example dist/mlsgui/env
-          cp gui/env/README.md dist/mlsgui/env/
-          cp gui/README.md dist/mlsgui/
+          cp gui/target/release/mlsgui amsplan/target/release/amsplan dist/mlsgui/
+          cp -r amsplan/env/example dist/mlsgui/env
+          cp amsplan/env/README.md dist/mlsgui/env/
+          cp gui/README.md dist/mlsgui/README-gui.md
+          cp amsplan/README.md dist/mlsgui/README-amsplan.md
           tar -C dist -czf mlsgui-el8-x86_64.tar.gz mlsgui
       - uses: actions/upload-artifact@v7
         with:

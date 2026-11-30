@@ -1,0 +1,22 @@
+* Pipeline for amsplan tests (cells from latchfind/tests/netlists/cells.cdl):
+*   DIN0 -> L0 -> INV -> L1 -> INV -> NAND2(+SIDE) -> XT (BUF2, target) -> INV -> L2 -> INV -> L3 -> Q
+* L0, L2 transparent on ckbuf=1; L1, L3 on ckb=1. Names are for the test only.
+.SUBCKT BUF2 a y VDD VSS
+XI1 a m VDD VSS INV
+XI2 m y VDD VSS INV
+CL y VSS 10f
+.ENDS
+.SUBCKT TOP CK DIN0 SIDE Q VDD VSS
+XB1 CK ckb VDD VSS INV
+XB2 ckb ckbuf VDD VSS INV
+XL0 DIN0 q0 ckbuf ckb VDD VSS TGLAT
+XG0 q0 d1 VDD VSS INV
+XL1 d1 q1 ckb ckbuf VDD VSS TGLAT
+XG1 q1 a1 VDD VSS INV
+XG2 a1 SIDE n2 VDD VSS NAND2
+XT n2 tout VDD VSS BUF2
+XG3 tout a3 VDD VSS INV
+XL2 a3 q2 ckbuf ckb VDD VSS TGLAT
+XG4 q2 a4 VDD VSS INV
+XL3 a4 Q ckb ckbuf VDD VSS TGLAT
+.ENDS
