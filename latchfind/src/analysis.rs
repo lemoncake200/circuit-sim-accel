@@ -82,7 +82,18 @@ pub struct Clk {
     pub phase: Option<bool>,
 }
 
+/// A clock root found by another analysis (e.g. a pulse generator output).
+#[derive(Debug, Clone)]
+pub struct Derived {
+    pub net: u32,
+    pub name: String,
+    /// Clear the oscillator flag of the loop containing `net` (self-timed one-shot).
+    pub clear_osc: bool,
+}
+
 pub struct Report {
+    /// Nets seeded as derived roots; propagation never overwrites them.
+    pub pinned: HashSet<u32>,
     pub loops: Vec<Loop>,
     pub loop_of: Vec<Option<usize>>,
     pub roots: Vec<String>,
@@ -153,6 +164,13 @@ fn combine(phase: Option<bool>, pol: Pol) -> Option<bool> {
 }
 
 pub fn analyze(ckt: &Circuit, top_clocks: &[String]) -> Result<Report, String> {
+    analyze_with(ckt, top_clocks, &[])
+}
+
+/// Like `analyze`, plus extra clock roots found elsewhere (pulse generators, one-shots).
+/// Each derived net starts a new root with phase +, and keeps it: clock propagation
+/// from upstream never merges into it.
+pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -> Result<Report, String> {
     let nn = ckt.flat.net_names.len();
     // ------------------------------------------------ 1. coarse SCCs
     // Loop structure is computed on *logic* edges only: edges leaving an analog
@@ -206,6 +224,11 @@ pub fn analyze(ckt: &Circuit, top_clocks: &[String]) -> Result<Report, String> {
         l.oscillator =
             v == Verdict::Oscillates || (v == Verdict::Undetermined && l.parity == Parity::Odd);
     }
+    for d in derived.iter().filter(|d| d.clear_osc) {
+        if let Some(li) = loop_of[d.net as usize] {
+            loops[li].oscillator = false;
+        }
+    }
     // ------------------------------------------------ 3. reachability & generated clocks
     let mut roots: Vec<String> = vec![];
     let mut clocks: HashMap<u32, Clk> = HashMap::new();
@@ -234,7 +257,13 @@ pub fn analyze(ckt: &Circuit, top_clocks: &[String]) -> Result<Report, String> {
             seed_loop_root(ckt, &loops[li].nets, roots.len() - 1, &mut clocks);
         }
     }
-    let mut rep = Report { loops, loop_of, roots, clocks, reach_top: reach };
+    let mut pinned = HashSet::new();
+    for d in derived {
+        roots.push(d.name.clone());
+        clocks.insert(d.net, Clk { root: roots.len() - 1, phase: Some(false) });
+        pinned.insert(d.net);
+    }
+    let mut rep = Report { pinned, loops, loop_of, roots, clocks, reach_top: reach };
     // ------------------------------------------------ 4-7. propagate / classify / dividers
     for _iter in 0..8 {
         propagate(ckt, &mut rep);
@@ -659,7 +688,7 @@ fn propagate(ckt: &Circuit, rep: &mut Report) {
             outs.extend(s.iter().copied());
         }
         for (o, pol) in outs {
-            if blocked[o as usize] {
+            if blocked[o as usize] || rep.pinned.contains(&o) {
                 continue;
             }
             let nc = Clk { root: ci.root, phase: if ci.root == MULTI { None } else { combine(ci.phase, pol) } };

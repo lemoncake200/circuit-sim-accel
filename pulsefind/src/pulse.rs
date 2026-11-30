@@ -1,0 +1,628 @@
+//! Pulse-generator detection on latchfind's signed CCC graph.
+//!
+//! A. Open-loop pulse generator (chop, edge detector, delayed-clock window):
+//!    a clock-like stem `s` reaches net `R` through >= 2 branches whose inversion
+//!    parities differ, and R's Boolean steady state does not depend on `s` for any
+//!    side-input value. Edge, start and width (in stages) come from unit-delay ordering.
+//! B. Same-parity reconvergence with different branch lengths: edge-asymmetric delay.
+//! C. Loops that touch the clock tree and contain an odd cycle: oscillator (fails to
+//!    settle for some constant input under every delay assignment tried) or
+//!    self-timed one-shot (always settles, pulses when a clock-like input toggles).
+//!    Even-only loops are storage and left to latchfind.
+
+use crate::sim::{pulse_of, Graph, Sim};
+use latchfind::analysis::{Report, MULTI};
+use latchfind::circuit::{Circuit, Pol, Val};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    PulseGen,
+    RedundantNoPulse,
+    BinateLogic,
+    AsymmetricDelay,
+    Oscillator,
+    OneShot,
+    OddLoopStable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    Rise,
+    Fall,
+}
+
+impl Edge {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Edge::Rise => "rise",
+            Edge::Fall => "fall",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Pulse {
+    /// Edge of the stem (or trigger) that produces the pulse.
+    pub edge: Edge,
+    /// Level of the net during the pulse.
+    pub level: Val,
+    /// Stages after the stem edge.
+    pub start: u32,
+    /// Width in stages.
+    pub width: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct Finding {
+    pub kind: Kind,
+    /// Output net of the structure (reconvergence net, or chosen loop net).
+    pub net: u32,
+    /// Clock-like stem (open loop) or trigger input (loops); None if not applicable.
+    pub stem: Option<u32>,
+    /// Name of the clock root the stem belongs to.
+    pub root: String,
+    /// Stages from the root to the stem.
+    pub stem_stage: u32,
+    /// Side-input values under which pulses occur, when not all of them do.
+    pub condition: Option<String>,
+    pub pulses: Vec<Pulse>,
+    pub confidence: &'static str,
+    pub detail: String,
+}
+
+pub struct Options {
+    pub depth: usize,
+    pub max_side: usize,
+    pub min_width_intentional: u32,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { depth: 48, max_side: 6, min_width_intentional: 3 }
+    }
+}
+
+fn bits(p: Pol) -> u8 {
+    match p {
+        Pol::Pos => 1,
+        Pol::Neg => 2,
+        Pol::Bin | Pol::Unk => 3,
+    }
+}
+
+fn compose(b: u8, p: Pol) -> u8 {
+    match bits(p) {
+        1 => b,
+        2 => ((b & 1) << 1) | ((b >> 1) & 1),
+        _ => {
+            if b != 0 {
+                3
+            } else {
+                0
+            }
+        }
+    }
+}
+
+pub struct Detector<'a> {
+    ckt: &'a Circuit,
+    g: &'a Graph,
+    rep: &'a Report,
+    opt: Options,
+    stage: Vec<u32>,
+}
+
+impl<'a> Detector<'a> {
+    pub fn new(ckt: &'a Circuit, g: &'a Graph, rep: &'a Report, top: &[String], opt: Options) -> Detector<'a> {
+        // stage depth of clock-like nets from the TOP clocks
+        let nn = ckt.flat.net_names.len();
+        let mut stage = vec![u32::MAX; nn];
+        let mut q = VecDeque::new();
+        for t in top {
+            if let Some(n) = ckt.flat.net(t) {
+                stage[n as usize] = 0;
+                q.push_back(n);
+            }
+        }
+        while let Some(x) = q.pop_front() {
+            for &e in &ckt.out_adj[x as usize] {
+                let to = ckt.edges[e].to;
+                if stage[to as usize] == u32::MAX && rep.clocks.contains_key(&to) {
+                    stage[to as usize] = stage[x as usize] + 1;
+                    q.push_back(to);
+                }
+            }
+        }
+        Detector { ckt, g, rep, opt, stage }
+    }
+
+    fn in_loop(&self, n: u32) -> bool {
+        self.rep.loop_of[n as usize].is_some()
+    }
+
+    fn root_name(&self, n: u32) -> String {
+        match self.rep.clocks.get(&n) {
+            Some(c) if c.root != MULTI => self.rep.roots[c.root].clone(),
+            Some(_) => "multi".into(),
+            None => String::new(),
+        }
+    }
+
+    fn name(&self, n: u32) -> String {
+        self.ckt.flat.name(n).to_string()
+    }
+
+    pub fn run(&self) -> Vec<Finding> {
+        let mut v = self.open_loop();
+        v.extend(self.loops());
+        v
+    }
+
+    // ---------------- A/B ----------------
+    fn open_loop(&self) -> Vec<Finding> {
+        let ckt = self.ckt;
+        let mut best: BTreeMap<u32, ((u8, u32), Finding)> = BTreeMap::new();
+        let mut stems: Vec<u32> = self
+            .rep
+            .clocks
+            .keys()
+            .copied()
+            .filter(|&n| !self.in_loop(n) && self.g.fanout[n as usize].len() >= 2)
+            .collect();
+        stems.sort();
+        for &s in &stems {
+            let mut bitsm: BTreeMap<u32, u8> = BTreeMap::new();
+            let mut depth: BTreeMap<u32, u32> = BTreeMap::new();
+            bitsm.insert(s, 1);
+            depth.insert(s, 0);
+            let mut q = VecDeque::from([s]);
+            while let Some(x) = q.pop_front() {
+                let dx = depth[&x];
+                if dx as usize >= self.opt.depth || (x != s && self.in_loop(x)) {
+                    continue;
+                }
+                let bx = bitsm[&x];
+                for &e in &ckt.out_adj[x as usize] {
+                    let ed = &ckt.edges[e];
+                    let o = ed.to;
+                    let ob = bitsm.get(&o).copied().unwrap_or(0);
+                    let od = depth.get(&o).copied().unwrap_or(u32::MAX);
+                    let nb = ob | compose(bx, ed.pol);
+                    let nd = od.min(dx + 1);
+                    if nb != ob || nd != od {
+                        bitsm.insert(o, nb);
+                        depth.insert(o, nd);
+                        q.push_back(o);
+                    }
+                }
+            }
+            for (&r, _) in bitsm.iter() {
+                if r == s || self.in_loop(r) {
+                    continue;
+                }
+                let Some(c) = ckt.ccc_of[r as usize] else { continue };
+                let contrib: Vec<u8> = ckt.in_adj[r as usize]
+                    .iter()
+                    .map(|&e| &ckt.edges[e])
+                    .filter(|ed| bitsm.contains_key(&ed.from) && (!self.in_loop(ed.from) || ed.from == s))
+                    .map(|ed| compose(bitsm[&ed.from], ed.pol))
+                    .filter(|&b| b != 0)
+                    .collect();
+                let _ = c;
+                if contrib.len() < 2 {
+                    continue;
+                }
+                let all = contrib.iter().fold(0, |a, b| a | b);
+                let opposite = all == 3 && contrib.iter().all(|&b| b != 3);
+                let same = all != 3;
+                if !(opposite || same) {
+                    continue;
+                }
+                if let Some(f) = self.reconv(s, r, &bitsm, opposite) {
+                    let key = (rank(&f), self.stage[s as usize].min(10_000));
+                    let keep = match best.get(&r) {
+                        Some((k, _)) => key > *k,
+                        None => true,
+                    };
+                    if keep {
+                        best.insert(r, (key, f));
+                    }
+                }
+            }
+        }
+        best.into_values().map(|(_, f)| f).collect()
+    }
+
+    fn reconv(&self, s: u32, r: u32, fwd: &BTreeMap<u32, u8>, opposite: bool) -> Option<Finding> {
+        let ckt = self.ckt;
+        let mut cone: BTreeSet<u32> = BTreeSet::new();
+        let mut st = vec![r];
+        while let Some(x) = st.pop() {
+            if x == s || !cone.insert(x) {
+                continue;
+            }
+            for &e in &ckt.in_adj[x as usize] {
+                let i = ckt.edges[e].from;
+                if i == s || (fwd.contains_key(&i) && !self.in_loop(i)) {
+                    st.push(i);
+                }
+            }
+        }
+        let region: Vec<usize> =
+            cone.iter().filter_map(|&x| ckt.ccc_of[x as usize]).collect::<BTreeSet<_>>().into_iter().collect();
+        let mut side: BTreeSet<u32> = BTreeSet::new();
+        for &c in &region {
+            for &i in &ckt.cccs[c].inputs {
+                if i != s && !cone.contains(&i) {
+                    side.insert(i);
+                }
+            }
+        }
+        let side: Vec<u32> = side.into_iter().collect();
+        let enumerate = side.len() <= self.opt.max_side;
+        let combos = if enumerate { 1usize << side.len() } else { 1 };
+        let tmax = 4 * self.opt.depth as u32 + 16;
+        let settle = |sv: Val, sa: usize| -> Option<Sim> {
+            let mut sim = Sim::new(ckt, self.g, &region);
+            let mut ch = vec![(s, sv)];
+            for (j, &n) in side.iter().enumerate() {
+                ch.push((n, if enumerate { Val::from_bit((sa >> j) & 1 == 1) } else { Val::X }));
+            }
+            sim.run(&ch, tmax).settled.then_some(sim)
+        };
+        let mut dc_dep = false;
+        let mut dc_binary = false;
+        let mut pulses: Vec<Pulse> = vec![];
+        let mut enables: BTreeSet<String> = BTreeSet::new();
+        let mut arrivals: Vec<(u32, u32)> = vec![];
+        for sa in 0..combos {
+            let s0 = settle(Val::Zero, sa)?;
+            let s1 = settle(Val::One, sa)?;
+            let (r0, r1) = (s0.get(r), s1.get(r));
+            if !r0.is_bin() || !r1.is_bin() {
+                continue;
+            }
+            dc_binary = true;
+            if r0 != r1 {
+                dc_dep = true;
+            }
+            let mut arr = (0, 0);
+            for (edge, mut sim, to) in [(Edge::Rise, s0, Val::One), (Edge::Fall, s1, Val::Zero)] {
+                let init = sim.get(r);
+                let tr = sim.run(&[(s, to)], tmax);
+                let w = tr.waveform(r, init);
+                let last = w.last().unwrap().0;
+                match edge {
+                    Edge::Rise => arr.0 = last,
+                    Edge::Fall => arr.1 = last,
+                }
+                if let Some((level, start, width)) = pulse_of(&w, init) {
+                    if !pulses.iter().any(|p| p.edge == edge) {
+                        pulses.push(Pulse { edge, level, start, width });
+                    }
+                    if enumerate && !side.is_empty() {
+                        let cond: Vec<String> =
+                            side.iter().enumerate().map(|(j, &n)| format!("{}={}", self.name(n), (sa >> j) & 1)).collect();
+                        enables.insert(cond.join(","));
+                    }
+                }
+            }
+            arrivals.push(arr);
+        }
+        if !dc_binary {
+            return None;
+        }
+        let condition = (!enables.is_empty() && enables.len() < combos)
+            .then(|| enables.into_iter().collect::<Vec<_>>().join(" | "));
+        let mut detail = format!("{} side input(s)", side.len());
+        if !enumerate {
+            detail += " (not enumerated: X)";
+        }
+        let minw = pulses.iter().map(|p| p.width).min().unwrap_or(0);
+        let (kind, confidence) = if opposite && !dc_dep {
+            if pulses.is_empty() {
+                (Kind::RedundantNoPulse, "low")
+            } else if minw >= self.opt.min_width_intentional {
+                (Kind::PulseGen, "high")
+            } else {
+                (Kind::PulseGen, "low")
+            }
+        } else if opposite {
+            (Kind::BinateLogic, "n/a")
+        } else {
+            if !arrivals.iter().any(|&(a, b)| a != b) {
+                return None;
+            }
+            let d = arrivals.iter().map(|(a, b)| format!("rise->{a}, fall->{b}")).collect::<Vec<_>>().join("; ");
+            detail += &format!(", arrival stages {d}");
+            (Kind::AsymmetricDelay, "high")
+        };
+        Some(Finding {
+            kind,
+            net: r,
+            stem: Some(s),
+            root: self.root_name(s),
+            stem_stage: self.stage[s as usize],
+            condition,
+            pulses,
+            confidence,
+            detail,
+        })
+    }
+
+    // ---------------- C ----------------
+    fn loops(&self) -> Vec<Finding> {
+        let ckt = self.ckt;
+        let mut out = vec![];
+        for (li, l) in self.rep.loops.iter().enumerate() {
+            let touches_clock = l.nets.iter().any(|n| self.rep.clocks.contains_key(n) || self.rep.reach_top[*n as usize]);
+            let (even, odd, complete) = cycle_parities(ckt, self.rep, li);
+            if !odd {
+                continue; // storage: latchfind's business
+            }
+            let in_loop: HashSet<u32> = l.nets.iter().copied().collect();
+            let loop_cccs: BTreeSet<usize> = l.nets.iter().filter_map(|&n| ckt.ccc_of[n as usize]).collect();
+            let mut up: BTreeSet<usize> = BTreeSet::new();
+            let mut frontier: Vec<u32> = loop_cccs
+                .iter()
+                .flat_map(|&c| ckt.cccs[c].inputs.clone())
+                .filter(|i| !in_loop.contains(i))
+                .collect();
+            for _ in 0..self.opt.depth {
+                let mut next = vec![];
+                for x in frontier.drain(..) {
+                    if self.in_loop(x) {
+                        continue;
+                    }
+                    if let Some(c) = ckt.ccc_of[x as usize] {
+                        if !loop_cccs.contains(&c) && up.insert(c) {
+                            next.extend(ckt.cccs[c].inputs.iter().copied());
+                        }
+                    }
+                }
+                frontier = next;
+                if frontier.is_empty() {
+                    break;
+                }
+            }
+            let region: Vec<usize> = loop_cccs.iter().chain(up.iter()).copied().collect();
+            let driven: HashSet<u32> = region.iter().flat_map(|&c| ckt.cccs[c].outputs.clone()).collect();
+            let bnd: Vec<u32> = region
+                .iter()
+                .flat_map(|&c| ckt.cccs[c].inputs.clone())
+                .filter(|i| !driven.contains(i))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let base = format!(
+                "loop of {} nets, cycles even={even} odd={odd}{}",
+                l.nets.len(),
+                if complete { "" } else { " (enumeration capped)" }
+            );
+            let mk = |kind, net, detail: String, pulses, confidence, stem: Option<u32>| Finding {
+                kind,
+                net,
+                stem,
+                root: stem.map(|s| self.root_name(s)).unwrap_or_default(),
+                stem_stage: stem.map(|s| self.stage[s as usize]).unwrap_or(u32::MAX),
+                condition: None,
+                pulses,
+                confidence,
+                detail,
+            };
+            if bnd.len() > self.opt.max_side {
+                if touches_clock {
+                    out.push(mk(Kind::OddLoopStable, l.nets[0], base + ", too many boundary inputs", vec![], "unknown", None));
+                }
+                continue;
+            }
+            let upv: Vec<usize> = up.iter().copied().collect();
+            let patterns = init_patterns(l.nets.len());
+            let settle = |assign: usize, pat: &[bool], seed: u64| -> Option<Sim> {
+                let mut sim = Sim::new(ckt, self.g, &upv);
+                if seed != 0 {
+                    let mut x = seed;
+                    for &c in &region {
+                        x ^= x << 13;
+                        x ^= x >> 7;
+                        x ^= x << 17;
+                        sim.delay.insert(c, 1 + (x % 3) as u32);
+                    }
+                }
+                let ch: Vec<(u32, Val)> =
+                    bnd.iter().enumerate().map(|(j, &n)| (n, Val::from_bit((assign >> j) & 1 == 1))).collect();
+                sim.run(&ch, 4 * self.opt.depth as u32);
+                for (i, &x) in l.nets.iter().enumerate() {
+                    sim.vals.insert(x, Val::from_bit(pat[i]));
+                }
+                sim.region = region.iter().copied().collect();
+                sim.run(&[], 400).settled.then_some(sim)
+            };
+            let mut osc_when: Vec<String> = vec![];
+            let mut best: Option<(Pulse, u32, u32)> = None; // pulse, loop net, trigger
+            for a in 0..(1usize << bnd.len()) {
+                let mut stable: Option<Sim> = None;
+                let mut osc = false;
+                for p in &patterns {
+                    let mut any = false;
+                    for seed in [0u64, 0x2545F4914F6CDD1D, 0x9E3779B97F4A7C15, 0xD1B54A32D192ED03, 0x5851F42D4C957F2D] {
+                        if let Some(sm) = settle(a, p, seed) {
+                            any = true;
+                            if stable.is_none() && l.nets.iter().all(|&x| sm.get(x).is_bin()) {
+                                let mut sm = sm;
+                                sm.delay.clear();
+                                stable = Some(sm);
+                            }
+                            break;
+                        }
+                    }
+                    if !any {
+                        osc = true;
+                        break;
+                    }
+                }
+                if osc {
+                    osc_when.push(
+                        bnd.iter().enumerate().map(|(j, &n)| format!("{}={}", self.name(n), (a >> j) & 1)).collect::<Vec<_>>().join(","),
+                    );
+                    continue;
+                }
+                let Some(sm) = stable else { continue };
+                for (j, &b) in bnd.iter().enumerate() {
+                    if !self.rep.clocks.contains_key(&b) {
+                        continue;
+                    }
+                    let mut sim = sm.clone();
+                    if !sim.run(&[], 400).settled {
+                        continue;
+                    }
+                    let base_v = sim.vals.clone();
+                    let from = (a >> j) & 1 == 1;
+                    let tr = sim.run(&[(b, Val::from_bit(!from))], 400);
+                    if !tr.settled {
+                        continue;
+                    }
+                    for &x in &l.nets {
+                        let init = base_v.get(&x).copied().unwrap_or(Val::X);
+                        if let Some((level, start, width)) = pulse_of(&tr.waveform(x, init), init) {
+                            let edge = if from { Edge::Fall } else { Edge::Rise };
+                            if best.as_ref().is_none_or(|(p, _, _)| width > p.width) {
+                                best = Some((Pulse { edge, level, start, width }, x, b));
+                            }
+                        }
+                    }
+                }
+            }
+            if !osc_when.is_empty() {
+                out.push(mk(
+                    Kind::Oscillator,
+                    l.nets[0],
+                    format!("{base}, oscillates when {}", osc_when.join(" | ")),
+                    vec![],
+                    "high",
+                    None,
+                ));
+            } else if let Some((p, x, b)) = best {
+                out.push(mk(
+                    Kind::OneShot,
+                    x,
+                    format!("{base}, never oscillates for constant inputs, triggered by {}", self.name(b)),
+                    vec![p],
+                    if even { "high" } else { "medium" },
+                    Some(b),
+                ));
+            } else if touches_clock {
+                out.push(mk(Kind::OddLoopStable, l.nets[0], base, vec![], "unknown", None));
+            }
+        }
+        out
+    }
+}
+
+fn rank(f: &Finding) -> u8 {
+    match (f.kind, f.confidence) {
+        (Kind::PulseGen, "high") => 5,
+        (Kind::PulseGen, _) => 4,
+        (Kind::RedundantNoPulse, _) => 3,
+        (Kind::AsymmetricDelay, _) => 2,
+        _ => 1,
+    }
+}
+
+fn init_patterns(n: usize) -> Vec<Vec<bool>> {
+    let mut v = vec![vec![false; n], vec![true; n], (0..n).map(|i| i % 2 == 0).collect(), (0..n).map(|i| i % 2 == 1).collect()];
+    let mut x: u64 = 0x9E3779B97F4A7C15;
+    for _ in 0..8 {
+        v.push(
+            (0..n)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    x & 1 == 1
+                })
+                .collect(),
+        );
+    }
+    v
+}
+
+/// Enumerate simple cycles of loop `li` (capped): (has even cycle, has odd cycle, complete).
+pub fn cycle_parities(ckt: &Circuit, rep: &Report, li: usize) -> (bool, bool, bool) {
+    let nets = &rep.loops[li].nets;
+    let pos: BTreeMap<u32, usize> = nets.iter().enumerate().map(|(i, &x)| (x, i)).collect();
+    let adj: Vec<Vec<(usize, Pol)>> = nets
+        .iter()
+        .map(|&x| {
+            ckt.out_adj[x as usize]
+                .iter()
+                .map(|&e| &ckt.edges[e])
+                .filter(|ed| pos.contains_key(&ed.to))
+                .map(|ed| (pos[&ed.to], ed.pol))
+                .collect()
+        })
+        .collect();
+    let (mut even, mut odd) = (false, false);
+    let mut budget: u64 = 200_000;
+    for start in 0..nets.len() {
+        let mut stack: Vec<(usize, usize, u8)> = vec![(start, 0, 1)];
+        let mut onpath = vec![false; nets.len()];
+        onpath[start] = true;
+        while let Some(&mut (v, ref mut i, b)) = stack.last_mut() {
+            if budget == 0 {
+                return (even, odd, false);
+            }
+            budget -= 1;
+            if *i >= adj[v].len() {
+                onpath[v] = false;
+                stack.pop();
+                continue;
+            }
+            let (w, p) = adj[v][*i];
+            *i += 1;
+            let nb = compose(b, p);
+            if w == start {
+                even |= nb & 1 != 0;
+                odd |= nb & 2 != 0;
+                continue;
+            }
+            if w > start && !onpath[w] {
+                onpath[w] = true;
+                stack.push((w, 0, nb));
+            }
+        }
+        if even && odd {
+            break;
+        }
+    }
+    (even, odd, true)
+}
+
+/// Extension helpers on latchfind's Val.
+pub trait ValExt {
+    fn from_bit(b: bool) -> Val;
+    fn is_bin(self) -> bool;
+    fn ch(self) -> char;
+}
+
+impl ValExt for Val {
+    fn from_bit(b: bool) -> Val {
+        if b {
+            Val::One
+        } else {
+            Val::Zero
+        }
+    }
+    fn is_bin(self) -> bool {
+        matches!(self, Val::Zero | Val::One)
+    }
+    fn ch(self) -> char {
+        match self {
+            Val::Zero => '0',
+            Val::One => '1',
+            Val::X => 'X',
+            Val::Z => 'Z',
+        }
+    }
+}
