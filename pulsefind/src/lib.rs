@@ -113,7 +113,7 @@ fn review(ckt: &Circuit, g: &Graph, rep: &Report, findings: &[Finding], derived:
                 t.push(format!("dynamic_ctrl: {}", nm(c.net)));
             }
         }
-        if rep.loops[l.loop_idx].sampled {
+        if l.loop_idx.is_some_and(|li| rep.loops[li].sampled) {
             t.push("sampled_loop: latch loop too large to check exhaustively".into());
         }
         let roots: HashSet<&str> = std::iter::once(l.root.as_str()).chain(l.ctrl.iter().map(|c| c.root.as_str())).collect();
