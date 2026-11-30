@@ -1,79 +1,69 @@
 # amsplan
 
-From a transistor-level CDL and the user's choice of a **target cell** and
-**boundary latches**, compute the analog region (what runs in SPICE, the rest
-stays MLS Verilog) and generate the AMS setup files.
+트랜지스터 레벨 CDL과 사용자가 고른 **target cell**, **경계 latch**로부터 analog 영역
+(SPICE로 돌릴 부분, 나머지는 MLS Verilog로 유지)을 계산하고 AMS setup 파일을 생성합니다.
 
-Library + CLI, no GUI dependencies. The desktop GUI (`../gui`) is a thin window
-over this crate; the CLI runs the same flow on servers without a display.
+라이브러리 + CLI이며 GUI 의존성이 없습니다. 데스크톱 GUI(`../gui`)는 이 crate 위의 얇은
+창이고, CLI는 화면이 없는 서버에서 같은 흐름을 실행합니다.
 
 ```
 cargo +1.88.0 build --locked --release
 A="--netlist cells.cdl --netlist top.cdl --top TOP --clock CK --clock WCK"
-amsplan analyze   $A                                        # instances, latches, clock roots
-amsplan suggest   $A --target XBANK/XSA0                    # nearest latches before/after
+amsplan analyze   $A                                        # instance, latch, clock root
+amsplan suggest   $A --target XBANK/XSA0                    # 앞/뒤의 가장 가까운 latch
 amsplan partition $A --target XBANK/XSA0 --before auto --after auto
 amsplan generate  $A --target XBANK/XSA0 --before L12 --after auto \
                      --env env/example --out run_sa0
 ```
 
-All output is JSON on stdout (`generate` also writes files and prints warnings
-on stderr). `--rules FILE` passes latchfind's rule file (supply / nmos / pmos /
-std_cell regexes). `--latch-side analog` runs the chosen latches in SPICE too.
+모든 출력은 stdout의 JSON입니다 (`generate`는 파일도 쓰고 경고를 stderr에 출력합니다).
+`--rules FILE`은 latchfind의 rules 파일(supply / nmos / pmos / std_cell / blackbox regex)을
+넘깁니다. `--latch-side analog`는 고른 latch도 SPICE로 돌립니다.
 
-## How the region is defined (structural only, no names)
+## 영역을 정하는 방법 (구조만 사용, 이름 사용 안 함)
 
-- **Nearest latches** (suggestion): walk latchfind's net graph backward from the
-  target's inputs and forward from its outputs; the first latch met on each path
-  is suggested. Walks stop at clock-like nets and black boxes and never
-  re-enter the target.
-- **Region**: the target plus every net on a signal path from a chosen
-  before-latch to the target and from the target to a chosen after-latch.
-  Side logic feeding those paths from elsewhere stays digital. Choosing a latch
-  further away pulls the stages in between into the region (reported as
-  "latches inside").
-- **Latch side**: by default (`mls`) the chosen latches' cells stay digital, so
-  the cut is at their cell ports. With `analog` they run in SPICE as well.
-- **Analog instances**: every device of the region is lifted to the cell that
-  contains it, since AMS swaps whole instances. Outermost instances only.
-- **Boundary nets**: non-supply nets touched by analog and digital devices (or a
-  TOP port). Direction comes from the nearest drivers (pull-up / pull-down
-  stacks, through pass gates if needed), so a pass gate inside the analog cell
-  does not count as a driver of its input. Clocks always enter from MLS.
-- **Supplies**: supply nets of the analog devices, with rail high/low from
-  latchfind (PMOS-bulk side = high).
+- **가장 가까운 latch** (추천): latchfind의 net 그래프를 target 입력에서 뒤로, 출력에서
+  앞으로 따라가며 각 경로에서 처음 만나는 latch를 추천합니다. 탐색은 clock 성격의 net과
+  black box에서 멈추고 target 안으로 다시 들어가지 않습니다.
+- **영역**: target과, 고른 앞쪽 latch에서 target까지, target에서 고른 뒤쪽 latch까지의
+  신호 경로 위에 있는 모든 net. 다른 곳에서 이 경로로 들어오는 곁가지 로직은 digital로
+  남습니다. 더 먼 latch를 고르면 그 사이의 단이 영역에 들어옵니다 ("latches inside"로 보고).
+- **latch 쪽**: 기본값(`mls`)에서는 고른 latch의 cell이 digital로 남으므로 그 cell의 포트에서
+  자릅니다. `analog`이면 latch도 SPICE로 돌립니다.
+- **analog instance**: AMS는 instance 단위로 바꾸므로 영역의 모든 소자를 그 소자를 포함한
+  cell로 올립니다. 가장 바깥 instance만 남깁니다.
+- **경계 net**: analog 소자와 digital 소자(또는 TOP 포트)가 함께 닿는 supply가 아닌 net.
+  방향은 가장 가까운 driver(pull-up / pull-down stack, 필요하면 pass gate 너머까지)로 정하므로,
+  analog cell 안의 pass gate는 그 입력의 driver로 치지 않습니다. clock은 항상 MLS에서 들어옵니다.
+- **supply**: analog 소자의 supply net과 latchfind가 정한 rail high/low (PMOS bulk 쪽 = high).
 
-Tests: `tests/plan.rs` on a small pipeline (`tests/netlists/pipeline.cdl`)
-checks each rule above. Scale: 600k MOS (20k DFF stages) analyze + partition +
-generate in about 6 s, almost all of it latchfind's analysis.
+테스트: `tests/plan.rs`가 작은 pipeline(`tests/netlists/pipeline.cdl`)과 black box 예제
+(`tests/netlists/blackbox.cdl`)로 위 규칙을 하나씩 확인합니다. 규모: 600k MOS(20k DFF 단)에서
+analyze + partition + generate가 약 6초이며, 거의 전부 latchfind 분석 시간입니다.
 
-## Output
+## 출력
 
-`generate` writes `plan.json`, `partition.json`, `setup.json`, `analog.cdl`
-(analog masters copied verbatim with their sub-hierarchy) and every template of
-the environment directory. See [env/README.md](env/README.md) for the template
-data and the checklist to adapt the example to the company flow (PrimeSim AMS,
-FAS cosim, VCS elab). The example templates are placeholders marked `VERIFY`.
+`generate`는 `plan.json`, `partition.json`, `setup.json`, `analog.cdl`(analog master와 그 하위
+계층을 그대로 복사)과 환경 디렉터리의 모든 템플릿을 씁니다. 템플릿 데이터와, 예제를 회사 흐름
+(PrimeSim AMS, FAS cosim, VCS elab)에 맞추는 체크리스트는 [env/README.md](env/README.md)를
+보세요. 예제 템플릿은 `VERIFY` 표시가 된 자리표시자입니다.
 
-## Modules
+## 모듈
 
-| module | role |
+| 모듈 | 역할 |
 | --- | --- |
-| `session` | run latchfind once, keep circuit + report, latch list, net -> device pins |
-| `region` | suggestion, region, analog instances, boundary directions, supplies |
-| `cdlindex` | verbatim subckt blocks for `analog.cdl` |
-| `ams` | env loading, Verilog naming, template data, file generation |
-| `template` | the small template language |
+| `session` | latchfind를 한 번 실행하고 회로 + 리포트, latch 목록, net -> 소자 핀을 보관 |
+| `region` | 추천, 영역, analog instance, 경계 방향, supply |
+| `cdlindex` | `analog.cdl`을 위한 subckt 블록 원문 |
+| `ams` | env 로딩, Verilog 이름 규칙, 템플릿 데이터, 파일 생성 |
+| `template` | 작은 템플릿 언어 |
 
-## Known limits / next steps
+## 알려진 한계 / 다음 단계
 
-- Each `analyze` flattens and analyzes the whole netlist; latchfind's hierarchy
-  cache will replace this.
-- Interface thresholds are one set per direction in the example; per supply
-  domain rules belong in the site templates (data is there).
-- Black boxes (latchfind's `blackbox = ...` rule) are not flattened, so their
-  contents cannot be placed: walks stop at their ports (influence-only edges are
-  skipped), a black box touching the region is reported as a warning, and a
-  target inside one is refused.
-- Devices placed directly in the top cell cannot be switched per instance; they
-  are reported and stay digital.
+- `analyze`마다 전체 netlist를 flatten하고 분석합니다; latchfind의 계층 cache가 이를 대체할 예정입니다.
+- 예제의 interface threshold는 방향별로 한 세트입니다; supply domain별 규칙은 사이트 템플릿에서
+  정합니다 (데이터는 이미 있습니다).
+- Black box(latchfind의 `blackbox = ...` 규칙)는 flatten되지 않으므로 그 내용은 배치할 수
+  없습니다: 탐색은 포트에서 멈추고(influence-only 간선은 건너뜀), 영역에 닿는 black box는
+  경고로 보고하며, black box 안의 target은 거부합니다.
+- top cell에 직접 놓인 소자는 instance 단위로 바꿀 수 없어 보고만 하고 digital로 남습니다.
