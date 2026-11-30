@@ -17,6 +17,9 @@ MLS(CDL을 Verilog 모델로 변환한 것) 기반 분할로 DRAM full-chip 아�
 
 문서는 한국어로 작성합니다. 코드, 옵션, 파일 이름은 원문 그대로 둡니다.
 
+사내 적용: 사내 LLM용 작업 가이드는 [docs/inhouse-llm-guide.md](docs/inhouse-llm-guide.md), 문제 보고는
+[docs/issue-guide.md](docs/issue-guide.md) (GitHub 이슈 양식도 같은 형식)를 보세요.
+
 ## CI
 
 `.github/workflows/ci.yml`은 `main`에 대한 모든 push와 모든 pull request에서 실행됩니다.

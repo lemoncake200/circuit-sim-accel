@@ -675,6 +675,15 @@ pub fn all() -> Vec<Case> {
                 vec![r]
             },
         },
+        // ------------------------------------------------------------ cone mode (round 3)
+        Case { name: "oneshot_big_delay_cell", area: Pulse, source: "self-reset one-shot whose delay cell has >256 devices (cone limit)", top: "K_BIGSRC", clocks: &["CK"], rules: None, status: Pass,
+            check: |c| vec![c.latch("XL/N1", None, None)] },
+        Case { name: "ring_big_delay_cell", area: Clock, source: "gated ring through a >256-device delay cell, latch on its output", top: "K_BIGRING", clocks: &["CK"], rules: None, status: Pass,
+            check: |c| vec![c.latch("XL/N1", Some("FREEOSC"), None)] },
+        Case { name: "pass_gate_feedback_cell", area: Latch, source: "latch feedback through TG cells, one with a static enable only", top: "K_PASSFB", clocks: &["CK"], rules: None, status: Pass,
+            check: |c| vec![c.latch("n1", Some("CK"), Some(true))] },
+        Case { name: "unclocked_neighbours", area: Latch, source: "one DFF beside 20 SR latches and 5 free rings (cone size)", top: "K_UNCLOCKED", clocks: &["CK"], rules: None, status: Pass,
+            check: |c| vec![c.latch("XF/XM/N1", Some("CK"), None)] },
     ]
 }
 
