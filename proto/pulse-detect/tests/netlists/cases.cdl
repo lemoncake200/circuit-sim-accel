@@ -1,0 +1,131 @@
+* Synthetic pulse-generator test cases. Each top cell is analyzed on its own
+* with clock root CK. Net names inside are irrelevant to the tool.
+
+* 1. Rising-edge chop: P = CK & !CK_d3
+.SUBCKT CHOP_RISE CK P VDD VSS
+XD0 CK D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XN CK D3 PB VDD VSS NAND2
+XO PB P VDD VSS INV
+.ENDS
+
+* 2. Falling-edge chop: P = NOR(CK, !CK_d3) = !CK & CK_d3
+.SUBCKT CHOP_FALL CK P VDD VSS
+XD0 CK D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XN CK D3 P VDD VSS NOR2
+.ENDS
+
+* 3. Both-edge detector: P = CK xor CK_d4
+.SUBCKT EDGE_BOTH CK P VDD VSS
+XD0 CK D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XD3 D3 D4 VDD VSS DINV
+XX CK D4 P VDD VSS XOR2
+.ENDS
+
+* 4. Clock-delayed window pulse: P = CK_d2 & !CK_d7 (starts late, width 5)
+.SUBCKT WINDOW CK P VDD VSS
+XB0 CK A1 VDD VSS INV
+XB1 A1 A VDD VSS INV
+XD0 A D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XD3 D3 D4 VDD VSS DINV
+XD4 D4 D5 VDD VSS DINV
+XN A D5 PB VDD VSS NAND2
+XO PB P VDD VSS INV
+.ENDS
+
+* 5. Enabled chop: P = EN & CK & !CK_d3
+.SUBCKT CHOP_EN CK EN P VDD VSS
+XD0 CK D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XN EN CK D3 PB VDD VSS NAND3
+XO PB P VDD VSS INV
+.ENDS
+
+* 6. Same-parity reconvergence: P = CK | CK_d4 (stretches high time; not a pulse gen)
+.SUBCKT STRETCH CK P VDD VSS
+XD0 CK D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XD3 D3 D4 VDD VSS DINV
+XN CK D4 PB VDD VSS NOR2
+XO PB P VDD VSS INV
+.ENDS
+
+* 7. Plain clock gating: P = CK & EN (no reconvergence, nothing to report)
+.SUBCKT GATE CK EN P VDD VSS
+XN CK EN PB VDD VSS NAND2
+XO PB P VDD VSS INV
+.ENDS
+
+* 8. One-inverter hazard: P = CK & !CK_d1 (structurally a chop, width 1)
+.SUBCKT HAZARD CK P VDD VSS
+XI CK CB VDD VSS INV
+XN CK CB PB VDD VSS NAND2
+XO PB P VDD VSS INV
+.ENDS
+
+* 9. Self-timed one-shot: short chop sets an SR latch, delayed Q resets it
+.SUBCKT ONESHOT CK Q VDD VSS
+XD0 CK D1 VDD VSS INV
+XD1 D1 D2 VDD VSS INV
+XD2 D2 D3 VDD VSS INV
+XS CK D3 SB VDD VSS NAND2
+XL0 SB QB Q VDD VSS NAND2
+XL1 RB Q QB VDD VSS NAND2
+XR0 Q R1 VDD VSS DINV
+XR1 R1 R2 VDD VSS DINV
+XR2 R2 R3 VDD VSS DINV
+XR3 R3 R4 VDD VSS DINV
+XR4 R4 RB VDD VSS DINV
+.ENDS
+
+* 10. Gated ring oscillator (e.g. refresh timer): not driven by CK at all
+.SUBCKT RINGOSC CK EN OUT VDD VSS
+XN EN R4 R0 VDD VSS NAND2
+XR0 R0 R1 VDD VSS INV
+XR1 R1 R2 VDD VSS INV
+XR2 R2 R3 VDD VSS INV
+XR3 R3 R4 VDD VSS INV
+XO R4 OUT VDD VSS INV
+.ENDS
+
+* 11. SR latch with independent inputs: storage only
+.SUBCKT SRLATCH CK SB RB Q VDD VSS
+XL0 SB QB Q VDD VSS NAND2
+XL1 RB Q QB VDD VSS NAND2
+.ENDS
+
+* 12. Pass-gate chop: a transmission gate opened by CK passes !CK_d5, a
+*     pull-down holds M low otherwise (reconvergence inside one CCC):
+*     M = CK & !CK_d5
+.SUBCKT TGCHOP CK P VDD VSS
+XI CK CKB VDD VSS INV
+XD0 CK D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XD3 D3 D4 VDD VSS DINV
+XD4 D4 D5 VDD VSS DINV
+XT D5 M CK CKB VDD VSS TG
+MN0 M CKB VSS VSS MB W=0.5u L=0.1u
+XO M PB VDD VSS INV
+XO2 PB P VDD VSS INV
+.ENDS
+
+* 13. Chop whose delay line is current-starved (bias nets VCP/VCN). The bias nets
+*     match V* but are gate-only, so they are demoted to signals and show up as
+*     side inputs; the pulse width in reality depends on their analog level.
+.SUBCKT CSCHOP CK P VCP VCN VDD VSS
+XD0 CK D1 VCP VCN VDD VSS CSINV
+XD1 D1 D2 VCP VCN VDD VSS CSINV
+XD2 D2 D3 VCP VCN VDD VSS CSINV
+XN CK D3 PB VDD VSS NAND2
+XO PB P VDD VSS INV
+.ENDS
