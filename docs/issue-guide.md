@@ -1,78 +1,69 @@
-# 이슈 작성법
+# 이슈 작성법 (손으로 옮겨 적는 짧은 형식)
 
-사내 LLM이 이슈 텍스트를 만들고, 사용자가 사내망 밖에서 GitHub에 그대로 붙여 넣습니다.
-그래서 **텍스트만 보고 재현할 수 있어야 하고, 사내 정보가 없어야** 합니다.
+사내에서는 GitHub에 접근할 수 없습니다. 사내 LLM이 이슈를 만들면 사용자가 **화면을 보고 손으로
+옮겨 적어** 밖에서 GitHub에 올립니다. 그래서 이슈는 아래 짧은 형식으로, 필요한 것만 씁니다.
 
-## 비식별화 규칙 (붙여 넣기 전에 반드시)
+## 상한 (반드시 지킴)
 
-- cell / subckt / instance / net 이름은 일관되게 바꿉니다: `CELL_A`, `XI_1`, `NET_1` ...
-  같은 이름은 항상 같은 대체 이름으로. 대응표는 사내에만 둡니다.
-- 단, 의미가 있는 부분은 남깁니다: TOP clock 이름(`CK`, `WCK`), `V*` supply 여부, bus 표기(`<3>`),
-  계층 구분자(`/`), 이름의 모양이 문제라면 그 모양 (예: `X` 접두사, 특수 문자).
-- MOS model 이름은 `nch` / `pch`로, rules regex도 그에 맞게 바꿉니다. 사내 lib 이름, 경로, 서버 이름은 `<path>`로.
-- 실제 netlist 발췌는 넣지 않습니다. 대신 **같은 구조의 합성 netlist**를 만듭니다 (아래).
-- 숫자(소자 수, 실행 시간, latch 수)와 W/L 비율은 괜찮습니다.
+- 전체 **20줄 이하**, 한 줄 **72자 이하**. netlist는 **12줄 이하**.
+- 출력은 다른 부분 한두 줄만 (전체 로그, JSON 전체, 경로 금지).
+- ASCII 위주의 짧은 이름: `A`, `B`, `N1`, `XL`. 헷갈리는 글자(`l`/`1`, `O`/`0`)는 피합니다.
+- 문제 하나에 이슈 하나.
 
-## 최소 재현 netlist 만들기
+## 형식
 
-1. 문제가 되는 latch / clock 경로 / 영역 주변만 남깁니다 (보통 transistor 50개 이하).
-2. 이름을 위 규칙으로 바꾸고, model은 `nch` / `pch`, W/L은 비율만 유지합니다.
-3. 가능하면 `latchfind/tests/netlists/cells.cdl`의 셀(`INV`, `NAND2`, `TGLAT`, `C2LAT`, `DFF` ...)로 표현합니다.
-4. 이 저장소의 도구로 같은 증상이 나는지 사내에서 확인한 뒤 붙입니다. 재현이 안 되면 그렇다고 적습니다.
+한 글자 키 + `:`. 해당 없으면 그 줄을 뺍니다. `T C G W N`은 필수입니다.
 
-## 템플릿
-
-아래를 채워서 제목과 본문을 함께 줍니다. 해당 없는 칸은 `-`로 둡니다.
-GitHub의 "New issue"에서 같은 양식(`.github/ISSUE_TEMPLATE/bug_report.md`)을 고를 수도 있습니다.
-
-````
-제목: [<crate>] <증상 한 줄>      예: [latchfind] C2MOS latch가 Keeper로 분류됨
-
-## 증상
-<무엇이 기대와 다른지 한두 문장>
-
-## 기대 결과
-<무엇이 나와야 하는지, 왜 그런지 (회로 동작 기준)>
-
-## 환경
-- 버전: <git commit hash 또는 CI artifact 날짜>
-- OS / rustc: <예: RHEL 8.1 / 1.88.0>
-- 도구: <latchfind | pulsefind | amsplan | mlsgui | skillview | SKILL>
-
-## 실행한 명령
 ```
-<명령 그대로, 경로는 <path>로>
+T: <도구> | <증상 한 줄>
+V: <commit 앞 7자> <el8|빌드한 곳>
+C: <명령, 파일은 r.cdl, rules는 r.cfg>
+R: <관련 rules만, ; 로 구분>
+G: <실제 결과, 다른 부분만>
+W: <기대 결과 + 이유 한 줄>
+N:
+<합성 netlist, 12줄 이하>
+X: <추가 정보: --cone 여부, review 코드, 규모, 시간>
 ```
 
-## rules / 설정 (관련 부분만, 비식별화)
+도구: `latchfind`, `pulsefind`, `amsplan`, `mlsgui`, `skillview`, `SKILL`.
+
+## 예 (가상의 문제)
+
 ```
-<rules 파일, env.json, csaConfig.il 일부>
+T: latchfind | C2MOS latch가 Keeper로 나옴
+V: 72523fe el8
+C: latchfind cells.cdl r.cdl --top T --clock CK --cone --latches -
+R: nmos=n;pmos=p
+G: XL/n1,n2 class=Keeper
+W: TransparentLatch CK=1 (CK/CKB로 C2MOS 입력이 열림)
+N:
+.SUBCKT T CK D Q VDD VSS
+XB CK CKB VDD VSS INV
+XL D Q CK CKB VDD VSS C2LAT
+.ENDS
+X: --cone 없이도 같음. review=[]
 ```
 
-## 출력 / 오류
-```
-<stderr, JSON 출력 일부, GUI 오류 문구, CIW 메시지 (최대 40줄)>
-```
+## 합성 netlist 줄이기
 
-## 재현 netlist (합성)
-```
-<최소 CDL, 또는 "재현 못 함: 이유">
-```
+- **저장소의 셀을 이름으로 씁니다** (`latchfind/tests/netlists/cells.cdl`, 정의는 적지 않음):
+  `INV a y`, `NAND2 a b y`, `TGLAT d q ck ckb`, `C2LAT d q ck ckb`, `JAMLAT d q ck ckb`,
+  `DFF d q ck`, `CSINV a y ctl` (모두 끝에 `VDD VSS`). 명령에는 `cells.cdl`을 앞에 둡니다.
+- 새 transistor는 `M<이름> d g s b n|p` (W/L이 결과에 영향을 줄 때만 `W=2 L=1` 비율로).
+- 문제가 되는 latch / clock 경로 주변만 남깁니다. 그대로 저장소 도구로 돌려서 같은 증상이 나는지 사내에서
+  확인합니다. 재현이 안 되면 `N:` 대신 `X: 재현 못 함, <구조 설명 한 줄>`.
 
-## 규모 (선택)
-<transistor 수, 고유 subckt 수, 실행 시간, 메모리>
-````
+## 비식별화
 
-## latchfind 문제일 때 함께 주면 좋은 것
+- 사내 cell / net / lib 이름, 경로, 서버 이름은 쓰지 않습니다. 짧은 대체 이름을 일관되게 씁니다.
+- 남길 것: TOP clock 이름(`CK`, `WCK`), `V*` supply 여부, bus 표기(`<3>`), 계층 구분자(`/`),
+  이름 모양이 문제일 때 그 모양.
+- 숫자(소자 수, 시간, latch 수)와 W/L 비율은 괜찮습니다.
 
-- `--timing` 출력 전체 (`[cone]`, `[cache]` 줄 포함). 단계별 시간과 cone 크기를 봅니다.
-- `--cone`으로 놓친 latch라면 `--cone` 없이도 돌려서 둘 다 찾는지 / 둘 다 못 찾는지.
-  둘 다 못 찾으면 cone 문제가 아니라 인식 문제입니다.
-- 해당 latch의 JSONL 한 줄 (net 이름은 비식별화). `review` 코드가 있으면 그대로.
-- 속도 문제라면 MOS 수, 고유 subckt 수, `--cone` 여부, core 수.
+## 도구별로 `X:`에 넣을 것 (짧게)
 
-## 붙여 넣기 전 확인
-
-- [ ] 사내 cell / net / lib 이름, 경로, 서버 이름이 없다.
-- [ ] 명령과 설정만으로 재현 netlist를 돌릴 수 있다.
-- [ ] 한 이슈에는 문제 하나만.
+- latchfind: `--cone` 결과가 다르면 `--cone 없이 OK` 또는 `둘 다 놓침`; `review` 코드;
+  속도 문제면 `--timing`의 total, `[cone]`, `[cache]` 줄의 숫자만 (예: `cone 4it 17open; total 3.3s`).
+- pulsefind: root 이름과 `review` 태그. amsplan / mlsgui: target, before/after, 오류 문구 한 줄.
+- SKILL: CIW 오류 한 줄과 함수 이름.

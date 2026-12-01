@@ -18,7 +18,8 @@ MLS(CDL을 Verilog 모델로 변환한 것) 기반 분할로 DRAM full-chip 아�
 문서는 한국어로 작성합니다. 코드, 옵션, 파일 이름은 원문 그대로 둡니다.
 
 사내 적용: 사내 LLM용 작업 가이드는 [docs/inhouse-llm-guide.md](docs/inhouse-llm-guide.md), 문제 보고는
-[docs/issue-guide.md](docs/issue-guide.md) (GitHub 이슈 양식도 같은 형식)를 보세요.
+[docs/issue-guide.md](docs/issue-guide.md)를 보세요. 사내에는 GitHub 접근이 없으므로 이슈는 손으로 옮겨 적을 수
+있는 20줄 이하의 짧은 형식입니다 (GitHub 이슈 양식도 같은 형식).
 
 ## 사용법
 
@@ -157,9 +158,10 @@ mlsgui --env /path/to/site_env      # 또는 MLSGUI_ENV=..., 또는 바이너리
 
 ### 8. 문제 보고 (이슈)
 
-사내 이름과 netlist를 지운 합성 재현 netlist, 실행한 명령, 설정 일부, 출력(`--timing` 포함)을
-[docs/issue-guide.md](docs/issue-guide.md)의 템플릿대로 써서 GitHub "New issue" → "문제 보고"에 붙여 넣습니다.
-사내 LLM이 이슈 텍스트를 만들 때도 같은 템플릿을 씁니다 ([docs/inhouse-llm-guide.md](docs/inhouse-llm-guide.md)).
+사내에서는 GitHub에 접근할 수 없으므로, 이슈는 손으로 옮겨 적을 수 있게 **20줄 이하**의 한 글자 키 형식
+(`T` 도구와 증상, `C` 명령, `G` 실제 결과, `W` 기대 결과, `N` 합성 netlist ...)으로 씁니다.
+형식과 예: [docs/issue-guide.md](docs/issue-guide.md). 밖에서 GitHub "New issue" → "문제 보고"에 옮겨 적습니다.
+사내 LLM도 같은 형식으로 만듭니다 ([docs/inhouse-llm-guide.md](docs/inhouse-llm-guide.md)).
 
 ## CI
 
