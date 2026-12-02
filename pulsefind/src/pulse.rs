@@ -95,11 +95,15 @@ pub struct Options {
     /// level can take hours. Clock stems are never limited. When the limit is
     /// hit, the remaining data stems are skipped and the run says so.
     pub data_budget: usize,
+    /// Look only for pulses that can control a latch: stems and reconvergence
+    /// points that reach a latch control (`latchfind::summary::ctrl_reach`).
+    /// Off with `--all-findings`.
+    pub latch_only: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { depth: 48, data_depth: 16, max_side: 6, min_width_intentional: 3, data_budget: 20_000 }
+        Options { depth: 48, data_depth: 16, max_side: 6, min_width_intentional: 3, data_budget: 20_000, latch_only: true }
     }
 }
 
@@ -141,6 +145,8 @@ pub struct Detector<'a> {
     data_skipped: std::cell::Cell<usize>,
     /// Per root of `rep`: its nets are data here (see [`Detector::new_from_data`]).
     from_data: Vec<bool>,
+    /// Per net: can reach a latch control (empty = every net); see [`Detector::with_ctrl`].
+    ctrl: Vec<bool>,
 }
 
 impl<'a> Detector<'a> {
@@ -200,13 +206,24 @@ impl<'a> Detector<'a> {
                 }
             }
         }
-        Detector { ckt, g, rep, opt, stage, succ, pred, data_used: Default::default(), data_skipped: Default::default(), from_data }
+        Detector { ckt, g, rep, opt, stage, succ, pred, data_used: Default::default(), data_skipped: Default::default(), from_data, ctrl: vec![] }
     }
 
     /// (reconvergence points examined from data stems, data stems skipped
     /// because `Options::data_budget` ran out) of the last `run`.
     pub fn data_work(&self) -> (usize, usize) {
         (self.data_used.get(), self.data_skipped.get())
+    }
+
+    /// Search only from and to nets with `ctrl[n]` (nets that can reach a
+    /// latch control): a pulse elsewhere controls no latch.
+    pub fn with_ctrl(mut self, ctrl: Vec<bool>) -> Self {
+        self.ctrl = ctrl;
+        self
+    }
+
+    fn to_ctrl(&self, n: u32) -> bool {
+        self.ctrl.get(n as usize).copied().unwrap_or(true)
     }
 
     /// A clock net for the search (see [`Detector::new_from_data`]).
@@ -262,6 +279,9 @@ impl<'a> Detector<'a> {
         let mut depth: Vec<u32> = vec![u32::MAX; nn as usize];
         let mut seen: Vec<u32> = vec![];
         for &(s, max_depth) in &stems {
+            if !self.to_ctrl(s) {
+                continue;
+            }
             let data = !self.is_clock(s);
             if data && self.opt.data_budget > 0 && self.data_used.get() >= self.opt.data_budget {
                 self.data_skipped.set(self.data_skipped.get() + 1);
@@ -301,7 +321,7 @@ impl<'a> Detector<'a> {
             // but the data budget does
             seen.sort_unstable();
             for &r in &seen {
-                if r == s || self.in_loop(r) {
+                if r == s || self.in_loop(r) || !self.to_ctrl(r) {
                     continue;
                 }
                 let Some(c) = ckt.ccc_of[r as usize] else { continue };

@@ -25,7 +25,10 @@ fn main() {
                 cfg = Config::parse(&t).unwrap_or_else(|e| panic!("{p}: {e}"));
             }
             "--jsonl" => jsonl = true,
-            "--all-findings" => all = true,
+            "--all-findings" => {
+                all = true;
+                opt.latch_only = false;
+            }
             "--hier" => use_hier = true,
             "--timing" => timing = true,
             "--hier-open-all" => open_all = true,

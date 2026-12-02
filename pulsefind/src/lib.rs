@@ -36,7 +36,8 @@ pub fn run(ckt: &Circuit, clocks: &[String], opt: Options) -> Result<Output, Str
     let rep1 = analyze(ckt, clocks)?;
     let g = Graph::new(ckt);
     let depth = opt.depth;
-    let det = Detector::new(ckt, &g, &rep1, clocks, opt);
+    let ctrl = if opt.latch_only { latchfind::summary::ctrl_reach(ckt, &Default::default(), &[]) } else { vec![] };
+    let det = Detector::new(ckt, &g, &rep1, clocks, opt).with_ctrl(ctrl);
     let findings = det.run();
     let data_skipped = det.data_work().1;
     let mut derived = vec![];

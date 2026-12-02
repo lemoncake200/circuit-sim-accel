@@ -1,0 +1,23 @@
+* Pulse generator and the latch it clocks in different cells: the generator
+* two levels down, its output going up and into a sibling cell's latch.
+* Also a generator whose pulse reaches no latch (must not be a root in use).
+.SUBCKT CHOP CK P VDD VSS
+XD0 CK D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XN CK D3 PB VDD VSS NAND2
+XO PB P VDD VSS INV
+.ENDS
+.SUBCKT GENWRAP CK P VDD VSS
+XC CK P VDD VSS CHOP
+.ENDS
+.SUBCKT PLAT D P Q VDD VSS
+XI P PB VDD VSS INV
+XL D Q P PB VDD VSS TGLAT
+.ENDS
+.SUBCKT XLEVEL CK DIN Q DEAD VDD VSS
+XG CK P VDD VSS GENWRAP
+XL DIN P Q VDD VSS PLAT
+XG2 CK P2 VDD VSS GENWRAP
+XB P2 DEAD VDD VSS INV
+.ENDS

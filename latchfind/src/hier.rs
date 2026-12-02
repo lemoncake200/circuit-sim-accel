@@ -100,7 +100,16 @@ pub trait LevelHook {
     /// clocks). `from_data[r]`: root `search.roots[r]` is one this hook derived
     /// from a data net (in a child or in the context): what it clocks is data
     /// in a flat run, which searches once with the TOP clocks only.
-    fn derive(&self, master: Option<&str>, ckt: &Circuit, search: &Report, rep: &Report, from_data: &[bool]) -> LevelDerived;
+    /// `ctrl[n]` (empty unless [`LevelHook::ctrl_only`]): net `n` can reach a
+    /// latch control, here or through the ports outside (`summary::ctrl_reach`).
+    #[allow(clippy::too_many_arguments)]
+    fn derive(&self, master: Option<&str>, ckt: &Circuit, search: &Report, rep: &Report, from_data: &[bool], ctrl: &[bool]) -> LevelDerived;
+    /// Compute `ctrl` for [`LevelHook::derive`]: the hook only needs what can
+    /// control a latch. The ports of a child whose net reaches a control in
+    /// the parent are part of its context.
+    fn ctrl_only(&self) -> bool {
+        false
+    }
 }
 
 /// See [`LevelHook::open_small`].
@@ -289,7 +298,8 @@ pub struct Hier<'a> {
     gate_ports: FxHashMap<String, Vec<bool>>,
     /// Small masters with a channel path between two signal ports (TG, pass gate).
     pass: std::cell::RefCell<FxHashMap<String, bool>>,
-    memo: FxHashMap<(String, Ctx), usize>,
+    /// (master, context, ports that reach a latch control outside) -> result
+    memo: FxHashMap<(String, Ctx, Vec<u16>), usize>,
     results: Vec<CellResult>,
     include_unclocked: bool,
     want_report: bool,
@@ -571,21 +581,22 @@ impl<'a> Hier<'a> {
         };
         h.top_roots = clocks.iter().map(|s| s.split(':').next().unwrap_or("").to_string()).collect();
         let specs = clocks.to_vec();
-        h.top = h.cell(top, FxHashSet::default(), &|ckt: &Circuit| {
+        h.top = h.cell(top, FxHashSet::default(), vec![], &|ckt: &Circuit| {
             Seeds::from_specs(ckt, &specs).map_err(|e| format!("{e} (with --hier, --clock names a net of the top cell)"))
         })?;
         Ok(h)
     }
 
-    fn child(&mut self, master: &str, ctx: &Ctx) -> Result<usize, String> {
-        if let Some(&r) = self.memo.get(&(master.to_string(), ctx.clone())) {
+    fn child(&mut self, master: &str, ctx: &Ctx, ctrl_out: Vec<u16>) -> Result<usize, String> {
+        let key = (master.to_string(), ctx.clone(), ctrl_out);
+        if let Some(&r) = self.memo.get(&key) {
             return Ok(r);
         }
         let nslots = ctx.iter().filter_map(|(_, c)| if let PortCtx::Clock { slot, .. } = c { Some(*slot as usize + 1) } else { None }).max().unwrap_or(0);
         let data0: FxHashSet<String> =
             ctx.iter().filter_map(|(_, c)| if let PortCtx::Clock { slot, from_data: true, .. } = c { Some(format!("@{slot}")) } else { None }).collect();
         let ctx2 = ctx.clone();
-        let r = self.cell(Some(master), data0, &move |ckt: &Circuit| {
+        let r = self.cell(Some(master), data0, key.2.clone(), &move |ckt: &Circuit| {
             let mut s = Seeds { roots: (0..nslots).map(|i| format!("@{i}")).collect(), ..Default::default() };
             for &(k, c) in &ctx2 {
                 let Some(&n) = ckt.flat.top_ports.get(k as usize) else {
@@ -604,7 +615,7 @@ impl<'a> Hier<'a> {
             }
             Ok(s)
         })?;
-        self.memo.insert((master.to_string(), ctx.clone()), r);
+        self.memo.insert(key, r);
         Ok(r)
     }
 
@@ -616,6 +627,8 @@ impl<'a> Hier<'a> {
         // root names of the context and of children made from data (see
         // `DerivedRoot::from_data`)
         mut data_roots: FxHashSet<String>,
+        // ports whose net reaches a latch control outside (see `LevelHook::ctrl_only`)
+        ctrl_out: Vec<u16>,
         base: &dyn Fn(&Circuit) -> Result<Seeds, String>,
     ) -> Result<usize, String> {
         self.stats.cells += 1;
@@ -675,6 +688,9 @@ impl<'a> Hier<'a> {
             }
             let b = base(&ckt)?;
             let nslots = b.roots.len();
+            // nets from which a latch control can be reached, here or outside
+            let ctrl: Vec<bool> =
+                if self.hook.is_some_and(|h| h.ctrl_only()) { summary::ctrl_reach(&ckt, &self.sums, &ctrl_out) } else { vec![] };
             let mut lv = LevelSeeds { seeds: b.clone(), nslots };
             let mut rounds = 0;
             // which closed instances seeded each net last round
@@ -689,7 +705,7 @@ impl<'a> Hier<'a> {
             let (rep, boxes) = loop {
                 let rep = analyze_seeded(&ckt, &lv.seeds, &derived);
                 lap(&mut ph, 2, &mut tp);
-                let opens = self.wanted_opens(&ckt, &rep);
+                let opens = self.wanted_opens(&ckt, &rep, &ctrl);
                 lap(&mut ph, 3, &mut tp);
                 if !opens.is_empty() {
                     let before = open.len();
@@ -713,7 +729,7 @@ impl<'a> Hier<'a> {
                         &rep0
                     };
                     let fd: Vec<bool> = search.roots.iter().map(|r| data_roots.contains(r)).collect();
-                    let d = h.derive(master, &ckt, search, &rep, &fd);
+                    let d = h.derive(master, &ckt, search, &rep, &fd, &ctrl);
                     lap(&mut ph, 6, &mut tp);
                     let same = d.roots.len() == derived.len()
                         && d.roots.iter().zip(&derived).all(|(a, b)| a.derived.net == b.net && a.derived.name == b.name);
@@ -726,7 +742,7 @@ impl<'a> Hier<'a> {
                     }
                 }
                 let nested = self.nested;
-                let (next, boxes, org, names) = self.children(&ckt, &rep, &b, &origin, &mut data_roots, &own_data)?;
+                let (next, boxes, org, names) = self.children(&ckt, &rep, &b, &origin, &mut data_roots, &own_data, &ctrl)?;
                 // own time only: the children's levels add theirs themselves
                 ph[4] += tp.elapsed().as_secs_f64() - (self.nested - nested);
                 tp = std::time::Instant::now();
@@ -785,7 +801,7 @@ impl<'a> Hier<'a> {
 
     /// Closed children to expand into this level: small ones that a clocked
     /// channel-connected component or a clock-touched loop crosses into.
-    fn wanted_opens(&self, ckt: &Circuit, rep: &Report) -> Vec<usize> {
+    fn wanted_opens(&self, ckt: &Circuit, rep: &Report, ctrl: &[bool]) -> Vec<usize> {
         let f = &ckt.flat;
         let nn = f.net_names.len();
         let sup = &f.is_supply;
@@ -1008,19 +1024,26 @@ impl<'a> Hier<'a> {
                 }
             }
         }
+        let to_ctrl = |n: u32| ctrl.get(n as usize).copied().unwrap_or(true);
         match self.hook.map(|h| h.open_small()).unwrap_or(OpenSmall::No) {
             OpenSmall::No => {}
+            // with `ctrl` (the hook looks only at what can control a latch): only
+            // children on nets that reach a latch control
             OpenSmall::Reconvergent => {
-                let on = reconvergent_paths(&adj, nn, |n| !sup[n as usize] && clocked(n), RECONV_DEPTH);
+                // paths that stop at storage, as the pulse search's (a clock
+                // reaching a flop's CK and, through a flop before it, its D is
+                // not a pulse generator)
+                let comb = summary::comb_graph(ckt, &self.sums);
+                let on = reconvergent_paths(&comb, nn, |n| !sup[n as usize] && clocked(n) && to_ctrl(n), RECONV_DEPTH);
                 for (bi, &i) in f.closed.iter().enumerate() {
-                    if !want[bi] && small(i) && f.instances[i].ports.iter().any(|&(_, p)| !sup[p as usize] && on[p as usize]) {
+                    if !want[bi] && small(i) && f.instances[i].ports.iter().any(|&(_, p)| !sup[p as usize] && on[p as usize] && to_ctrl(p)) {
                         want[bi] = true;
                     }
                 }
             }
             OpenSmall::All => {
                 for (bi, &i) in f.closed.iter().enumerate() {
-                    if small(i) {
+                    if small(i) && f.instances[i].ports.iter().any(|&(_, p)| !sup[p as usize] && to_ctrl(p)) {
                         want[bi] = true;
                     }
                 }
@@ -1088,6 +1111,7 @@ impl<'a> Hier<'a> {
         origin: &FxHashMap<u32, Vec<usize>>,
         data_roots: &mut FxHashSet<String>,
         own_data: &FxHashSet<String>,
+        ctrl: &[bool],
     ) -> Result<(Seeds, Vec<(usize, usize, Vec<usize>)>, FxHashMap<u32, Vec<usize>>, Vec<String>), String> {
         #[derive(Clone, Copy, PartialEq)]
         enum Out {
@@ -1207,7 +1231,12 @@ impl<'a> Hier<'a> {
                     continue;
                 }
                 let master = inst.master.clone();
-                let r = self.child(&master, &ctx)?;
+                let co: Vec<u16> = if ctrl.is_empty() {
+                    vec![]
+                } else {
+                    inst.ports.iter().enumerate().filter(|&(_, &(_, p))| !sup[p as usize] && ctrl[p as usize]).map(|(k, _)| k as u16).collect()
+                };
+                let r = self.child(&master, &ctx, co)?;
                 // the child's port values, in this level's roots
                 for (k, po) in self.results[r].outputs.clone() {
                     // a context port comes back as it went in

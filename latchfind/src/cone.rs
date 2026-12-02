@@ -97,7 +97,7 @@ pub fn run(
 
 const STATE_MAGIC: &[u8; 4] = b"LFS1";
 /// Bump when the summary rules change (old files are then ignored).
-const STATE_VERSION: u32 = 6;
+const STATE_VERSION: u32 = 8;
 
 impl ConeState {
     pub fn save(&self, path: &str) -> std::io::Result<()> {
@@ -120,12 +120,17 @@ impl ConeState {
                 w.write_all(&a.to_le_bytes())?;
                 w.write_all(&b.to_le_bytes())?;
             }
+            w.write_all(&(s.comb_reach.len() as u32).to_le_bytes())?;
+            for &(a, b) in &s.comb_reach {
+                w.write_all(&a.to_le_bytes())?;
+                w.write_all(&b.to_le_bytes())?;
+            }
             w.write_all(&(s.rails.len() as u32).to_le_bytes())?;
             for &(a, high) in &s.rails {
                 w.write_all(&a.to_le_bytes())?;
                 w.write_all(&[high as u8])?;
             }
-            for v in [&s.static_out, &s.pass_in] {
+            for v in [&s.static_out, &s.pass_in, &s.ctrl_in] {
                 w.write_all(&(v.len() as u32).to_le_bytes())?;
                 for &a in v {
                     w.write_all(&a.to_le_bytes())?;
@@ -162,19 +167,24 @@ impl ConeState {
                     reach.push((r.u16()?, r.u16()?));
                 }
                 let n = r.u32()?;
+                let mut comb_reach = Vec::with_capacity(n as usize);
+                for _ in 0..n {
+                    comb_reach.push((r.u16()?, r.u16()?));
+                }
+                let n = r.u32()?;
                 let mut rails = Vec::with_capacity(n as usize);
                 for _ in 0..n {
                     rails.push((r.u16()?, r.take(1)?[0] != 0));
                 }
-                let mut lists = [vec![], vec![]];
+                let mut lists = [vec![], vec![], vec![]];
                 for l in &mut lists {
                     let n = r.u32()?;
                     for _ in 0..n {
                         l.push(r.u16()?);
                     }
                 }
-                let [static_out, pass_in] = lists;
-                st.summaries.insert(h, CellSummary { osc, paths, reach, rails, static_out, pass_in });
+                let [static_out, pass_in, ctrl_in] = lists;
+                st.summaries.insert(h, CellSummary { osc, paths, reach, rails, static_out, pass_in, ctrl_in, comb_reach });
             }
             Ok(st)
         };

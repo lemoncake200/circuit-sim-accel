@@ -204,6 +204,7 @@ latchfind chip.cdl --config chip.rules --clock CK --clock WCK --hier --latches o
 | --- | --- | --- |
 | `chip.cdl` (기본) | 26.3 s, peak 97 MB, latch 137,308 (수렴 실패 8층, latch 누락) | 3.8 s, peak 84 MB, latch 168,872 |
 | `chip2.cdl` (X 줄 90만) | 281 s, peak 885 MB | 71 s, peak 436 MB, latch 562,680 |
+| `--flat-cells 400000 --peri 20000 --variants 400` (logic 한 층 셀 5만, flop 2만 한 층) | (재지 않음) | 25 s, peak 223 MB, latch 288,548 |
 
 `chip2.cdl`의 남은 시간은 닫힌 자식 10만 개짜리 logic 층들(층마다 3~4번 다시 펼침)입니다:
 flatten 16.5 s, build 3.8 s, analyze 9.6 s, opens 16.1 s, children 12.0 s, finish 3.8 s.
@@ -218,7 +219,9 @@ flatten 16.5 s, build 3.8 s, analyze 9.6 s, opens 16.1 s, children 12.0 s, finis
 
 다른 분석을 얹는 hook (`hier::LevelHook`, `Hier::run_hooked`; pulsefind `--hier`가 사용):
 분석하는 층마다 파생 root(pulse 출력 등)를 받아 seed하고 다시 분석하며 (hook은 그 층의 파생 root를
-뺀 분석 `search`와 넣은 분석 `rep`, 그리고 data에서 만든 root 표시 `from_data`를 받음), `OpenSmall`로 작은 자식을
+뺀 분석 `search`와 넣은 분석 `rep`, data에서 만든 root 표시 `from_data`, 그리고 `ctrl_only()`면 latch
+제어 입력으로 이어지는 net 표시 `ctrl`(`summary::ctrl_reach`; 자식에는 부모 쪽에서 제어 입력에 닿는 port를
+문맥으로 넘김)을 받음), `OpenSmall`로 작은 자식을
 더 펼칠 수 있습니다 (`Reconvergent`: clock이 두 갈래로 나뉘었다 다시 만나는 경로 위의 자식, `All`:
 모든 작은 자식). root 이름은 라운드 사이에 이름으로 맞춥니다 (`analysis::root_index`).
 

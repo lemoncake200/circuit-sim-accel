@@ -74,6 +74,7 @@ fn hier_matches_flat() {
         (include_str!("netlists/paths.cdl"), "ATD", &["CK"]),
         (include_str!("netlists/paths.cdl"), "TRILAT", &["CK"]),
         (include_str!("netlists/paths.cdl"), "HAZARD", &["CK"]),
+        (include_str!("netlists/xlevel.cdl"), "XLEVEL", &["CK"]),
     ];
     let mut bad = vec![];
     for (text, top, clocks) in cases {

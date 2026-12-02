@@ -110,7 +110,7 @@ subckt 이름(이름이 하나뿐이면 그것으로 연결), 자기 자신을 �
 ```
 pulsefind $N --clock CK --clock WCK                  # 텍스트
 pulsefind $N --clock CK --clock WCK --jsonl > pulses.jsonl
-pulsefind $N --clock CK --all-findings               # latch에 닿지 않는 pulse, 기타 검출 결과도
+pulsefind $N --clock CK --all-findings               # latch를 제어하지 않는 pulse, 기타 검출 결과도 (탐색 범위도 넓힘)
 pulsefind $N --clock CK --data-depth 0               # clock net에서 만든 pulse만 (data net 출발 pulse 제외)
 pulsefind $N --clock CK --clock WCK --hier --timing > pulses.jsonl   # full chip (JSONL)
 ```
@@ -118,9 +118,10 @@ pulsefind $N --clock CK --clock WCK --hier --timing > pulses.jsonl   # full chip
 | 옵션 | 뜻 |
 | --- | --- |
 | `--hier` | latchfind `--hier` 위에서 계층마다 pulse를 찾음 (full chip용, flatten 하지 않음). `--clock`은 top cell의 net |
+| (기본) latch 제어 pulse만 | latch 제어 입력(loop CCC 소자의 gate, loop 위 자식 cell의 입력)으로 이어지는 net에서만 pulse를 찾음. 계층을 넘어 위/아래로 이어 봄. latch D 입력에만 닿는 pulse(glitch)는 찾지 않음. `--all-findings`면 전부 찾음 |
 | `--hier-open-all` | clock이 닿지 않는 작은 cell도 펼침 (data에서 만든 pulse, 예: ATD) |
 | `--data-depth N` | data net 출발 pulse를 찾는 깊이 (기본 16, 0 = clock net 출발만) |
-| `--data-budget N` | 계층(또는 flat 전체)마다 data net 출발 재수렴 검사 횟수 상한 (기본 20000, 0 = 무제한). 다 쓰면 남은 data stem은 건너뛰고 `[pulsefind] warning:`에 계층 이름과 건너뛴 수를 출력. clock net 출발 탐색은 제한하지 않음 |
+| `--data-budget N` | 계층(또는 flat 전체)마다 data net 출발 재수렴 검사 횟수 상한 (기본 20000, 0 = 무제한). 다 쓰면 남은 data stem은 건너뛰고 `[pulsefind] warning:`에 계층 이름과 건너뛴 수를 출력 (그 계층의 data pulse가 빠질 수 있음). clock net 출발 탐색은 제한하지 않음. 합성 full chip에서는 latch 제어 pulse만 찾을 때 이 상한에 닿지 않음 |
 | `--timing` | 끝에 latchfind `--hier`와 같은 `[hier] steps:` 줄(+ `level hook` = 계층별 pulse 탐색 시간)과 계층별 자기 시간 |
 
 latch마다 `ctrl`(net, root, phase), `input`, `storage`, `out`, `review` 태그를 줍니다. `--hier` 없이 실행하면 전체를

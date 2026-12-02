@@ -48,7 +48,11 @@ impl LevelHook for PulseHook {
         }
     }
 
-    fn derive(&self, master: Option<&str>, ckt: &Circuit, search: &Report, rep: &Report, from_data: &[bool]) -> LevelDerived {
+    fn ctrl_only(&self) -> bool {
+        self.opt.latch_only
+    }
+
+    fn derive(&self, master: Option<&str>, ckt: &Circuit, search: &Report, rep: &Report, from_data: &[bool], ctrl: &[bool]) -> LevelDerived {
         let g = Graph::new(ckt);
         // the search depends only on the circuit and `search`: a later round
         // whose seeds did not change, or another context that clocks the same
@@ -70,6 +74,7 @@ impl LevelHook for PulseHook {
             d.hash(&mut h);
             search.roots.hash(&mut h);
             from_data.hash(&mut h);
+            ctrl.hash(&mut h);
             search.reach_top.hash(&mut h);
             h.finish()
         };
@@ -88,7 +93,7 @@ impl LevelHook for PulseHook {
                     })
                     .map(|&n| ckt.flat.name(n).to_string())
                     .collect();
-                let det = Detector::new_from_data(ckt, &g, search, &srcs, self.opt, from_data.to_vec());
+                let det = Detector::new_from_data(ckt, &g, search, &srcs, self.opt, from_data.to_vec()).with_ctrl(ctrl.to_vec());
                 let f = std::rc::Rc::new(det.run());
                 let (used, skipped) = det.data_work();
                 let mut dw = self.data_work.borrow_mut();
@@ -198,6 +203,11 @@ pub fn run(
 ) -> Result<RunStats, String> {
     let mut cache = CccCache::default();
     let mut state = ConeState::default();
+    let mut opt = opt;
+    if all {
+        // every pulse is listed, not only those that control a latch
+        opt.latch_only = false;
+    }
     let hook = PulseHook { opt, open_all, data_work: Default::default(), last: Default::default() };
     let h = Hier::run_hooked(lib, top, cfg, clocks, &mut cache, &mut state, false, false, Some(&hook))?;
     let roots = h.derived_roots();
