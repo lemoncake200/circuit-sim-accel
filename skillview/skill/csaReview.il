@@ -17,12 +17,14 @@
 ;;   csaShowNet("XA/XB/net1")    any flat net name from latchfind / pulsefind
 ;;   csaClear()                  remove the highlights
 ;;
-;; VERIFICATION STATUS: written without access to Virtuoso. Plain SKILL
-;; (lists, tables, strings, file I/O) is standard. The calls marked
-;; [unverified] below are from memory of the Virtuoso API; their names and
-;; argument forms must be checked against the local documentation
-;; (cdsFinder / Help) before relying on them. Each of them is wrapped in
-;; errset() so a mismatch prints a message instead of aborting.
+;; TARGET VERSION: Virtuoso IC23.1. Written without access to Virtuoso and
+;; without the IC23.1 SKILL references (they are behind Cadence Support login).
+;; Plain SKILL (lists, tables, strings, file I/O) is standard. Virtuoso calls
+;; were checked against public Cadence forum examples (mostly IC6.1.x) and the
+;; in-house IC23.1 report in issue #29; calls marked [unverified in IC23.1]
+;; still need a check in the local documentation (cdnshelp). Each Virtuoso call
+;; is wrapped in errset() so a mismatch prints a message instead of aborting.
+;; The list of what to check is in ../README.md.
 
 ;; ------------------------------------------------------------------ state
 ;; csaItems: table index -> item (disembodied property list):
@@ -188,7 +190,9 @@ procedure(csaOpenPath(path)
 
 ;; ------------------------------------------------------------- display
 procedure(csaWindowFor(cv)
-  ;; [unverified] geOpen keyword arguments (?window ?lib ?cell ?view ?mode).
+  ;; geOpen(?lib ?cell ?view ?mode) is the documented keyword form (Cadence forum,
+  ;; IC6.1.x). Reusing a window with ?window is [unverified in IC23.1]; if it
+  ;; fails, a new window is opened.
   let((w)
     when(and(!csaNewWindow csaWin member(csaWin hiGetWindowList()))
       w = car(errset(geOpen(?window csaWin ?lib cv~>libName ?cell cv~>cellName
@@ -200,19 +204,29 @@ procedure(csaWindowFor(cv)
     w))
 
 procedure(csaClear()
-  ;; [unverified] geDeleteHilightSet
-  foreach(s csaSets errset(geDeleteHilightSet(s)))
+  ;; geDeleteHilightSet(set), guarded by geIsValidHilightSet as in Cadence
+  ;; forum examples (IC6.1.x era) [unverified in IC23.1]
+  foreach(s csaSets
+    when(or(!isCallable('geIsValidHilightSet) car(errset(geIsValidHilightSet(s))))
+      errset(geDeleteHilightSet(s))))
   csaSets = nil
   ;; hiRedraw so removed highlights disappear without a manual redraw (issue #29)
   errset(hiRedraw())
   t)
+
+csaZoomWin = nil
+csaZoomBox = nil
+procedure(csaDoZoom()
+  when(and(csaZoomWin csaZoomBox)
+    errset(hiZoomIn(csaZoomWin csaZoomBox))))
 
 procedure(csaSetFor(cv role sets)
   ;; one highlight set per layer; sets = assoc list (layer . set)
   ;; geCreateHilightSet takes the cellview, not the window: with a window it
   ;; returns nil (checked in IC23.1, issue #29). The highlighted objects come
   ;; from the same cv, so the set must be on it.
-  ;; [unverified] set->enable
+  ;; set->enable = t: the documented set attribute in forum examples (a set is
+  ;; not drawn until enabled) [unverified in IC23.1]
   let((lpp e s)
     lpp = csaLayer(role)
     e = assoc(lpp sets)
@@ -277,13 +291,20 @@ procedure(csaShowEntries(cell entries title)
       printf(", %d not found:" length(missing))
       foreach(e reverse(missing) printf(" %s:%s(%s)" nth(1 e) nth(3 e) nth(4 e))))
     printf("\n")
-    ;; [unverified] hiZoomIn(window bBox)
+    ;; hiZoomIn(window bBox), as in forum examples [unverified in IC23.1].
+    ;; geOpen does its own fit; a zoom issued right after it can be undone by
+    ;; that, so it is queued with hiEnqueueCmd when available (Cadence forum
+    ;; advice for the same problem) and run directly otherwise.
     when(and(csaZoom shown)
       box = csaBox(shown)
       when(box
         m = max(0.5 0.1 * max(caadr(box) - caar(box) cadadr(box) - cadar(box)))
-        errset(hiZoomIn(w list(list(caar(box) - m cadar(box) - m)
-                               list(caadr(box) + m cadadr(box) + m))))))
+        csaZoomWin = w
+        csaZoomBox = list(list(caar(box) - m cadar(box) - m)
+                          list(caadr(box) + m cadadr(box) + m))
+        if(isCallable('hiEnqueueCmd)
+          errset(hiEnqueueCmd("csaDoZoom()"))
+          csaDoZoom())))
     ;; without this the new highlights may not show until the next redraw (issue #29)
     errset(hiRedraw())
     return(length(shown))))
