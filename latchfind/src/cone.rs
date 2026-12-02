@@ -97,7 +97,7 @@ pub fn run(
 
 const STATE_MAGIC: &[u8; 4] = b"LFS1";
 /// Bump when the summary rules change (old files are then ignored).
-const STATE_VERSION: u32 = 4;
+const STATE_VERSION: u32 = 6;
 
 impl ConeState {
     pub fn save(&self, path: &str) -> std::io::Result<()> {
@@ -124,6 +124,12 @@ impl ConeState {
             for &(a, high) in &s.rails {
                 w.write_all(&a.to_le_bytes())?;
                 w.write_all(&[high as u8])?;
+            }
+            for v in [&s.static_out, &s.pass_in] {
+                w.write_all(&(v.len() as u32).to_le_bytes())?;
+                for &a in v {
+                    w.write_all(&a.to_le_bytes())?;
+                }
             }
         }
         w.flush()
@@ -160,7 +166,15 @@ impl ConeState {
                 for _ in 0..n {
                     rails.push((r.u16()?, r.take(1)?[0] != 0));
                 }
-                st.summaries.insert(h, CellSummary { osc, paths, reach, rails });
+                let mut lists = [vec![], vec![]];
+                for l in &mut lists {
+                    let n = r.u32()?;
+                    for _ in 0..n {
+                        l.push(r.u16()?);
+                    }
+                }
+                let [static_out, pass_in] = lists;
+                st.summaries.insert(h, CellSummary { osc, paths, reach, rails, static_out, pass_in });
             }
             Ok(st)
         };

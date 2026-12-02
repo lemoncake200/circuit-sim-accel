@@ -66,6 +66,14 @@ pulsefind chip.cdl --top TOP --clock CK --clock WCK --hier --timing > out.jsonl
 - 분석하는 층마다 pulse 검출을 돌리고(`src/hier.rs`의 `PulseHook`), 찾은 pulse / one-shot /
   free oscillator 출력을 그 층의 파생 root로 넣어 다시 분석합니다. 자식 안에서 만든 root는 이름에
   instance 경로가 붙습니다 (`XA/XB/PULSE0`).
+- **flat과 같은 탐색 규칙**: flat은 TOP clock만으로 한 번 탐색하고 그 결과를 root로 넣습니다.
+  `--hier`도 각 층에서 그 층이 만든 파생 root를 뺀 분석으로 탐색하고, data net에서 만든 root
+  (`from_data_net`, free oscillator; 자식이나 부모 문맥에서 온 것 포함)가 clock하는 net은 clock stem이
+  아니라 data net으로 봅니다. 이전에는 랜덤 logic의 data pulse root 하나가 블록 전체를 clock net으로
+  만들어 다음 라운드에서 net 수천 개를 clock stem(48단, 상한 없음)으로 다시 탐색했습니다 (합성 칩에서
+  pulse 탐색만 300 s 이상).
+- 같은 회로와 같은 clock 상태(라운드에서 seed가 바뀌지 않았거나 다른 문맥이 같은 net을 clock)면
+  이전 탐색 결과를 다시 씁니다.
 - **어떤 작은 자식을 펼치나**: clock net에서 두 갈래로 나뉘었다가 다시 만나는 경로(이 층의 logic과
   자식 요약의 port 간 도달 관계로 판단, 48단 이내) 위에 있는 소자 256개 이하의 자식만 펼칩니다.
   gate cell로 만든 chop(지연 cell + NAND)은 이렇게 한 층에서 보입니다. 그 밖의 자식은 상자로 두고
@@ -77,7 +85,13 @@ pulsefind chip.cdl --top TOP --clock CK --clock WCK --hier --timing > out.jsonl
   latch record의 `review` 중 pulse 관련 코드는 이름 없이 붙고(`mode_dependent`, `narrow_pulse: ...`),
   자세한 내용(조건, 폭, stem)은 해당 `root` record에 있습니다. latch의 `out`은 latchfind 정의
   (storage를 읽는 쪽의 출력 net)를 따릅니다.
-- `--timing`: 분석한 (master, 문맥) 수, 가장 큰 층의 크기, 펼친 자식 수, 전체 시간과 peak RSS.
+- `--data-budget N` (기본 20000, flat에도 적용): 한 층에서 data net 출발 재수렴 검사를 N번 하면 남은
+  data stem은 건너뜁니다. 랜덤 logic 층(합성 칩의 LOGIC, 소자 3만)은 stem 약 2,500개 중 1,500~2,500개를
+  건너뛰고 검사 한 번에 약 1~1.5 s입니다. 건너뛴 층은 끝에 `[pulsefind] warning:`으로 이름과 수를
+  출력합니다; 그 층의 data pulse(ATD)가 빠질 수 있으니 필요하면 값을 올리거나 0(무제한)으로 돌립니다.
+  clock net 출발 탐색은 제한하지 않습니다.
+- `--timing`: 분석한 (master, 문맥) 수, 가장 큰 층의 크기, 펼친 자식 수, 전체 시간과 peak RSS, 그리고
+  latchfind `--hier`의 `[hier] steps:` 줄(`level hook` = pulse 탐색 시간)과 자기 시간이 긴 층 12개.
 
 시험 netlist 10개(latch가 있는 모든 경우)에서 flat과 같은 latch / ctrl / input, 같은 종류의
 root를 찾습니다 (`tests/hier.rs`; ATD는 `--hier-open-all`에서).
@@ -89,6 +103,7 @@ root를 찾습니다 (`tests/hier.rs`; ATD는 `--hier-open-all`에서).
 | DRAM형 계층 `gen_dram.py 1 2 2 4 4` (MOS 110만) | 9.4 s, 1,130 MB | 0.1 s, 13 MB |
 | DRAM형 계층 `gen_dram.py 2 8 8 8 8` (MOS 1억 4천만, latch 32만 7천) | (돌리지 않음, 추정 약 140 GB) | 2.6 s, 13 MB |
 | 넓은 한 층 `gen_wide.py 20000 200` (MOS 86만, 서로 다른 slice 200종) | 19.0 s, 619 MB | 1.5 s, 53 MB |
+| full chip 모양 `latchfind/benches/gen_chip.py` 기본값 (subckt 6,036개, flatten 시 MOS 2억 2천만, latch 16만 9천) | (돌리지 않음) | 70 s, 143 MB (이 중 pulse 탐색 58 s; `--data-depth 0`이면 8 s) |
 
 `gen_dram.py`의 SUB에는 1T1C 배열 4개, sense amp 32개(SAE), chop pulse generator, pulse로 clock되는
 TG latch 8개가 있습니다. flat 실행은 bit line이 배열의 access transistor 64개와 한 CCC로 묶여
@@ -111,7 +126,7 @@ Net 이름은 flat 이름입니다 (각 net의 가장 위쪽 이름, instance �
 ## 한계
 
 - Pulse 폭은 ps가 아니라 단 수입니다; 짧은 펄스가 살아남는지는 W/L이나 시뮬레이션이 필요합니다.
-- Flat만 지원; buffer tree 위의 latch instance 400개에 약 0.34초 (driver 하나가 latch 8개를
+- Flat 실행: buffer tree 위의 latch instance 400개에 약 0.34초 (driver 하나가 latch 8개를
   구동해도 모두 찾음, latchfind가 static gate 출력에서 CCC를 자르기 때문).
 - Domino/precharge 노드로 만든 펄스는 pulse로 판정하지 않습니다 (그런 ctrl은 `dynamic_ctrl`로
   표시). 지연 경로 안의 loop(Schmitt)와 RC 등 analog 지연 소자로 만든 펄스도 다루지 않습니다.

@@ -154,11 +154,23 @@ flatten 크기만큼 메모리를 씁니다 (사내 칩: MOS 2.25억 개, 약 10
   port로 내보내는 clock(자식 안에서 만든 OSC / DIV root 포함)을 부모에 다시 seed하고, 바뀌는 것이
   없을 때까지 부모를 다시 분석합니다 (clock이 자식에서 나와 부모 logic을 지나 다른 자식으로
   들어가는 경우). 자기 출력이 되돌아온 값은 그 자식의 문맥에 넣지 않습니다.
+  한 라운드 안에서 자식의 출력은 worklist로 바로 다음 자식에 전해집니다 (buffer cell 40단처럼 닫힌
+  자식이 길게 이어진 clock 경로도 라운드 한 번에 끝까지 감; 전에는 라운드당 한 단, 16 라운드에서
+  멈춰 그 뒤 latch를 놓쳤음). 라운드 한도는 64이고, 넘은 층은 `--timing` 없이도 이름과 함께 경고합니다.
 - 경계를 넘는 구조는 작은 자식(소자 256개 이하)을 부모 층에 펼쳐서 봅니다: clock이 걸린
   pass-through cell(TG, pass gate), 경계에서 갈라진 CCC에 clock이 있음, clock이 닿는 loop가 자식을
   지남(요약의 port 간 도달 관계로 판단; clock이 구동하는 loop면 소자 65,536개까지), clock이 닿는
-  loop의 window 입력을 구동하는 cell (level shifter 앞의 CK / CKB 인버터), port 두 개가 한 net에
-  묶인 cell (D=QB인 TSPC divider).
+  loop의 window 입력 중 서로 상관될 수 있는 것(같은 net이나 같은 닫힌 cell에서 나옴: level shifter
+  앞의 CK / CKB 인버터)을 구동하는 cell, port 두 개가 한 net에 묶인 cell (D=QB인 TSPC divider).
+- 펼치지 않는 경계: net에 완전한 static gate 출력이 정확히 하나 있고(자식 요약의 `static_out`) 그 net의
+  다른 channel 연결이 자식의 pass 입력(`pass_in`, TG 입력)뿐이며 이 층의 소자가 없으면, flat에서도
+  그 pass 소자는 거기서 잘리므로 CCC가 갈라진 것으로 보지 않습니다 (gate cell → flop cell의 D).
+  wide한 logic 층에서 수만 개를 펼치던 원인이었습니다.
+- 펼친 뒤 다시 만든 층에서, 닫힌 채 남은 자식이 지난 패스에 준 clock은 이름으로 이어받고(첫
+  라운드부터 다시 전파하지 않음), 같은 master의 다음 문맥은 앞 문맥에서 펼친 자식을 처음부터 펼칩니다.
+- 자식 요약의 port 간 도달 관계는 극성을 정하지 못한 cell(모델 이름이 규칙에 안 맞고 혼자서는
+  rail을 모르는 NAND2 등)에서 비어 있었습니다; 이제 그런 CCC는 모든 입력 → 모든 출력으로 봅니다
+  (도달 관계는 극성과 무관). 이 때문에 그런 cell로 만든 SR loop / one-shot을 지나는 loop를 놓쳤습니다.
 - 그보다 큰 자식이 그런 위치에 있으면 상자로 두고 stderr에 `boundary_ccc` / `boundary_loop`
   메모로 알립니다 (검토 대상).
 - clock이 닿지 않는 자식(cell array, data path)은 아예 만들지 않습니다. 안에 홀수 loop가 있는
@@ -173,9 +185,28 @@ flat과 다른 점: 자식 안에서 만든 root 이름에 instance 경로가 �
 층마다 매김). 아무것도 구동하지 않는 떠 있는 net이 TG로 들어가는 경우, flat은 그 net을 CCC에
 넣지만 `--hier`는 자식 port를 외부 입력으로 봅니다.
 
-검증 (2026-12-02): latchfind 시험 netlist 17개, red-team 68개 사례 전부에서 full flatten과 같은
-latch 목록 (`tests/hier.rs`, `redteam/tests/redteam.rs`의 `hier_matches_full`). 실제 칩 netlist로는
-아직 돌려보지 않았습니다.
+검증 (2026-12-02): latchfind 시험 netlist 18개, red-team 68개 사례 전부에서 full flatten과 같은
+latch 목록 (`tests/hier.rs`, `redteam/tests/redteam.rs`의 `hier_matches_full`), 그리고 full chip
+모양 생성기의 작은 칩(`tests/netlists/t_chip_small.cdl`, latch 1,188개)에서 같은 목록
+(`hier_matches_full_flatten_on_chip_shape`). 실제 칩 netlist로는 아직 돌려보지 않았습니다.
+
+full chip 모양 생성기 `benches/gen_chip.py` (std cell, ICG, MUX, DIV2, pulse 생성기, ring osc, VREF
+차동 수신기, 1T1C 배열 / sense amp / X decoder를 가진 mat, 변형 master, buffer cell 사슬, 소문자
+`inv`와 `m=` 섞인 큰 flat logic 층; `--help`로 크기 조절):
+
+```
+python3 benches/gen_chip.py > chip.cdl                       # 기본: subckt 6,036, X 줄 10만 7천, flatten MOS 2억 2천만
+python3 benches/gen_chip.py --flat-cells 8000 --variants 400 > chip2.cdl   # X 줄 90만, MOS 2억 3천만
+latchfind chip.cdl --config chip.rules --clock CK --clock WCK --hier --latches out.jsonl --timing
+```
+
+| netlist | 이 변경 전 | 이 변경 후 |
+| --- | --- | --- |
+| `chip.cdl` (기본) | 26.3 s, peak 97 MB, latch 137,308 (수렴 실패 8층, latch 누락) | 3.8 s, peak 84 MB, latch 168,872 |
+| `chip2.cdl` (X 줄 90만) | 281 s, peak 885 MB | 71 s, peak 436 MB, latch 562,680 |
+
+`chip2.cdl`의 남은 시간은 닫힌 자식 10만 개짜리 logic 층들(층마다 3~4번 다시 펼침)입니다:
+flatten 16.5 s, build 3.8 s, analyze 9.6 s, opens 16.1 s, children 12.0 s, finish 3.8 s.
 
 측정 (반복이 많은 합성 DRAM형 계층 `TOP > A > B > C > D > SUB > MAT`, 4 core):
 
@@ -186,7 +217,8 @@ latch 목록 (`tests/hier.rs`, `redteam/tests/redteam.rs`의 `hier_matches_full`
 | 무작위 master 6,800개, MOS 210만 (반복 적음) | 20.0 s, 1,571 MB | 8.4 s, 428 MB |
 
 다른 분석을 얹는 hook (`hier::LevelHook`, `Hier::run_hooked`; pulsefind `--hier`가 사용):
-분석하는 층마다 파생 root(pulse 출력 등)를 받아 seed하고 다시 분석하며, `OpenSmall`로 작은 자식을
+분석하는 층마다 파생 root(pulse 출력 등)를 받아 seed하고 다시 분석하며 (hook은 그 층의 파생 root를
+뺀 분석 `search`와 넣은 분석 `rep`, 그리고 data에서 만든 root 표시 `from_data`를 받음), `OpenSmall`로 작은 자식을
 더 펼칠 수 있습니다 (`Reconvergent`: clock이 두 갈래로 나뉘었다 다시 만나는 경로 위의 자식, `All`:
 모든 작은 자식). root 이름은 라운드 사이에 이름으로 맞춥니다 (`analysis::root_index`).
 

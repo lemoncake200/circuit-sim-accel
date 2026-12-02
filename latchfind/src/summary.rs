@@ -43,6 +43,14 @@ pub struct CellSummary {
     /// Supply ports whose rail value is known from the devices inside (port,
     /// high): lets a level built alone orient its polarity classes.
     pub rails: Vec<(u16, bool)>,
+    /// Small masters only: ports that are the output of a complete static gate
+    /// inside (INV, NAND, AOI ...). A pass device outside on such a net is cut
+    /// there (as in a flat build), so the cell need not be expanded for it.
+    pub static_out: Vec<u16>,
+    /// Small masters only: channel ports whose every device inside is a pass
+    /// device to a real signal net (a TG / pass-gate input): cut at the port in
+    /// a flat build when a static gate outside drives the net.
+    pub pass_in: Vec<u16>,
 }
 
 /// Parity of an edge for loop classification. `Bin` (inverting or not depending
@@ -270,7 +278,7 @@ fn summarize_one(
     }
     let mut paths = vec![];
     if small {
-        let (Some(gp), Some(cp)) = (gate_ports.get(name), chan_ports.get(name)) else { return CellSummary { osc, paths, reach, rails } };
+        let (Some(gp), Some(cp)) = (gate_ports.get(name), chan_ports.get(name)) else { return CellSummary { osc, paths, reach, rails, ..Default::default() } };
         let port = |k: usize| f.top_ports.get(k).copied().filter(|&n| !f.is_supply[n as usize]);
         let mut seen = vec![false; g.adj.len()];
         for (a, _) in gp.iter().enumerate().filter(|(_, &y)| y) {
@@ -298,7 +306,37 @@ fn summarize_one(
             }
         }
     }
-    CellSummary { osc, paths, reach, rails }
+    let mut static_out = vec![];
+    let mut pass_in = vec![];
+    if small {
+        let nn = f.net_names.len();
+        let mut chan: Vec<Vec<u32>> = vec![vec![]; nn];
+        for d in &f.devices {
+            let (a, b) = match d.kind {
+                crate::cdl::DevKind::Mos => (d.pins[0], d.pins[2]),
+                crate::cdl::DevKind::Res => (d.pins[0], d.pins[1]),
+                crate::cdl::DevKind::Cap => continue,
+            };
+            chan[a as usize].push(b);
+            chan[b as usize].push(a);
+        }
+        let is_top = |n: u32| f.top_ports.contains(&n);
+        let stack = |n: u32| !f.is_supply[n as usize] && !ckt.gate_used[n as usize] && !is_top(n) && chan[n as usize].len() <= 2;
+        let drv = |n: u32| ckt.static_driver.get(n as usize).copied().unwrap_or(false);
+        for (k, &n) in f.top_ports.iter().enumerate() {
+            if f.is_supply[n as usize] {
+                continue;
+            }
+            if drv(n) {
+                static_out.push(k as u16);
+            } else if !chan[n as usize].is_empty()
+                && chan[n as usize].iter().all(|&y| y != n && !f.is_supply[y as usize] && !stack(y) && !drv(y) && !is_top(y))
+            {
+                pass_in.push(k as u16);
+            }
+        }
+    }
+    CellSummary { osc, paths, reach, rails, static_out, pass_in }
 }
 
 /// Everything a level built alone knows from its closed children (and from its
@@ -378,6 +416,21 @@ pub fn reach_graph(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>) -> Vec<
     let mut adj: Vec<Vec<u32>> = vec![vec![]; f.net_names.len()];
     for e in &ckt.edges {
         adj[e.from as usize].push(e.to);
+    }
+    // a CCC with a MOS of unknown polarity (a cell built alone whose classes
+    // nothing orients: NAND2 with meaningless model names) evaluates to X and
+    // gets no edges; which input reaches which output does not depend on the
+    // polarity, so take every input to every output
+    for cc in &ckt.cccs {
+        if cc.devs.iter().any(|&d| f.devices[d].kind == crate::cdl::DevKind::Mos && ckt.is_p[d].is_none()) {
+            for &i in &cc.inputs {
+                for &o in &cc.outputs {
+                    if i != o && !adj[i as usize].contains(&o) {
+                        adj[i as usize].push(o);
+                    }
+                }
+            }
+        }
     }
     for &i in &f.closed {
         let inst = &f.instances[i];

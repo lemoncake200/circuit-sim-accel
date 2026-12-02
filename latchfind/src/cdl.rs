@@ -57,6 +57,10 @@ pub struct Flat {
     pub blackboxes: Vec<(u32, usize)>,
     /// Instances left closed by `Library::flatten_with` (not flattened; index in `instances`).
     pub closed: Vec<usize>,
+    /// Instances of an undefined master, or whose pin count differs from the
+    /// master's ports (index in `instances`; ports connected by position, nothing
+    /// inside, never analyzed). `Library::warnings` lists them once.
+    pub unresolved: Vec<usize>,
     /// Instances of subckts matching `std_cell` patterns: (instance path, master, gate type).
     pub std_cells: Vec<(String, String, String)>,
     /// Names of nets merged away by `Rt` shorts -> the surviving net id.
@@ -145,6 +149,10 @@ pub struct Library {
     order: Vec<String>,
     top_elems: Vec<Elem>,
     globals: Vec<String>,
+    /// Netlist problems found while reading (`parse_all` / `Library::finish`):
+    /// undefined masters, pin-count mismatches, duplicate or unterminated
+    /// subckts, recursive instances. The run goes on; these are for the user.
+    pub warnings: Vec<String>,
 }
 
 pub fn parse_eng(s: &str) -> Option<f64> {
@@ -195,11 +203,16 @@ impl Library {
             for line in part? {
                 match line {
                     Line::Skip => {}
-                    Line::Subckt(name, ports) => cur = Some((name, Subckt { ports, elems: vec![] })),
+                    Line::Subckt(name, ports) => {
+                        if let Some((n, s)) = cur.take() {
+                            self.warnings.push(format!("subckt {n}: no .ENDS before .SUBCKT {name} (closed there)"));
+                            self.add_subckt(n, s);
+                        }
+                        cur = Some((name, Subckt { ports, elems: vec![] }))
+                    }
                     Line::Ends => {
                         if let Some((n, s)) = cur.take() {
-                            self.order.push(n.clone());
-                            self.subckts.insert(n, s);
+                            self.add_subckt(n, s);
                         }
                     }
                     Line::Global(g) => self.globals.extend(g),
@@ -210,7 +223,125 @@ impl Library {
                 }
             }
         }
+        if let Some((n, s)) = cur.take() {
+            self.warnings.push(format!("subckt {n}: file ends without .ENDS (closed there)"));
+            self.add_subckt(n, s);
+        }
         Ok(())
+    }
+
+    fn add_subckt(&mut self, n: String, s: Subckt) {
+        if self.subckts.insert(n.clone(), s).is_some() {
+            self.warnings.push(format!("subckt {n} defined twice: the later definition is used"));
+        } else {
+            self.order.push(n);
+        }
+    }
+
+    /// Checks after all files are read (called by [`parse_all`]): resolves a
+    /// master that is undefined as written but defined in another letter case
+    /// (CDL / SPICE names are case-insensitive for most tools), drops recursive
+    /// instances (a cell containing itself), and records warnings for undefined
+    /// masters and pin-count mismatches (those instances stay unresolved:
+    /// connected, empty, not analyzed; see [`Flat::unresolved`]).
+    pub fn finish(&mut self) {
+        let mut lower: HashMap<String, Option<String>> = HashMap::new();
+        for n in &self.order {
+            lower.entry(n.to_lowercase()).and_modify(|v| *v = None).or_insert_with(|| Some(n.clone()));
+        }
+        let owners: Vec<Option<String>> = self.order.iter().cloned().map(Some).chain(std::iter::once(None)).collect();
+        let mut case_fixed: std::collections::BTreeMap<(String, String), usize> = Default::default();
+        let mut unknown: std::collections::BTreeMap<String, (usize, String)> = Default::default();
+        let mut mismatch: std::collections::BTreeMap<(String, usize, usize), (usize, String)> = Default::default();
+        let mut ifx = Interner::default();
+        for owner in &owners {
+            let elems = match owner {
+                Some(o) => std::mem::take(&mut self.subckts.get_mut(o).expect("listed subckt").elems),
+                None => std::mem::take(&mut self.top_elems),
+            };
+            let mut elems = elems;
+            for e in &mut elems {
+                let Elem::Inst { name, nodes, master } = e else { continue };
+                if !self.subckts.contains_key(&**master) {
+                    if let Some(Some(t)) = lower.get(&master.to_lowercase()) {
+                        *case_fixed.entry((master.to_string(), t.clone())).or_default() += 1;
+                        *master = ifx.get(t);
+                    }
+                }
+                let where_ = format!("{}/{}", owner.as_deref().unwrap_or("(top)"), name);
+                match self.subckts.get(&**master) {
+                    None => {
+                        let u = unknown.entry(master.to_string()).or_insert((0, where_));
+                        u.0 += 1;
+                    }
+                    Some(m) if m.ports.len() != nodes.len() => {
+                        let u = mismatch.entry((master.to_string(), nodes.len(), m.ports.len())).or_insert((0, where_));
+                        u.0 += 1;
+                    }
+                    _ => {}
+                }
+            }
+            match owner {
+                Some(o) => self.subckts.get_mut(o).expect("listed subckt").elems = elems,
+                None => self.top_elems = elems,
+            }
+        }
+        for ((a, b), n) in case_fixed {
+            self.warnings.push(format!("master {a} is not defined; using {b} (same name in another case) for {n} instance(s)"));
+        }
+        for (m, (n, w)) in unknown {
+            self.warnings.push(format!("master {m} is not defined: {n} instance(s) left unresolved (empty, not analyzed, or a black box when a rule names it), e.g. {w}"));
+        }
+        for ((m, pins, ports), (n, w)) in mismatch {
+            self.warnings.push(format!(
+                "master {m} has {ports} ports but {n} instance(s) give {pins} pins: left unresolved (empty, not analyzed), e.g. {w}"
+            ));
+        }
+        // recursive instances: a back edge of a depth-first walk over masters
+        let idx: HashMap<&str, usize> = self.order.iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
+        let mut color = vec![0u8; self.order.len()];
+        let mut back: Vec<(usize, usize)> = vec![];
+        for r in 0..self.order.len() {
+            if color[r] != 0 {
+                continue;
+            }
+            let mut st: Vec<(usize, usize)> = vec![(r, 0)];
+            color[r] = 1;
+            while let Some(&mut (v, ref mut ei)) = st.last_mut() {
+                let elems = &self.subckts[&self.order[v]].elems;
+                if *ei >= elems.len() {
+                    color[v] = 2;
+                    st.pop();
+                    continue;
+                }
+                let k = *ei;
+                *ei += 1;
+                let Elem::Inst { master, .. } = &elems[k] else { continue };
+                let Some(&c) = idx.get(&**master) else { continue };
+                match color[c] {
+                    0 => {
+                        color[c] = 1;
+                        st.push((c, 0));
+                    }
+                    1 => back.push((v, k)),
+                    _ => {}
+                }
+            }
+        }
+        back.sort();
+        for &(v, k) in back.iter().rev() {
+            let owner = self.order[v].clone();
+            let e = self.subckts.get_mut(&owner).expect("listed subckt").elems.remove(k);
+            if let Elem::Inst { name, master, .. } = e {
+                self.warnings.push(format!("instance {owner}/{name} of {master} makes the hierarchy recursive: dropped"));
+            }
+        }
+        for n in &self.order {
+            let np = self.subckts[n].ports.len();
+            if np > u16::MAX as usize {
+                self.warnings.push(format!("subckt {n} has {np} ports; only the first {} are followed across its boundary", u16::MAX));
+            }
+        }
     }
 
     /// For every subckt: which ports reach a device channel (MOS drain/source,
@@ -495,20 +626,23 @@ impl Library {
         // nets local to this instance: `prefix + name` is unique to it, so they
         // need no global name lookup (one string per net, not one per pin)
         let local: std::cell::RefCell<FxHashMap<&'s str, u32>> = Default::default();
+        // a net's supply flag is set once, when the net is made here (ports were
+        // marked by the parent: by its own name there, or this port's name)
         let get = |f: &mut Flat, names: &mut FxHashMap<String, u32>, n: &'s str| -> u32 {
-            let id = if let Some(&id) = map.get(n) {
-                id
-            } else if self.globals.iter().any(|g| g == n) {
+            if let Some(&id) = local.borrow().get(n) {
+                return id;
+            }
+            if let Some(&id) = map.get(n) {
+                return id;
+            }
+            let id = if self.globals.iter().any(|g| g == n) {
                 new_net(f, names, n)
             } else {
-                let known = local.borrow().get(n).copied();
-                known.unwrap_or_else(|| {
-                    let id = f.net_names.len() as u32;
-                    f.net_names.push(format!("{prefix}{n}"));
-                    f.is_supply.push(false);
-                    local.borrow_mut().insert(n, id);
-                    id
-                })
+                let id = f.net_names.len() as u32;
+                f.net_names.push(format!("{prefix}{n}"));
+                f.is_supply.push(false);
+                local.borrow_mut().insert(n, id);
+                id
             };
             if is_sup(n) {
                 f.is_supply[id as usize] = true;
@@ -548,29 +682,50 @@ impl Library {
                     });
                 }
                 Elem::Inst { name, nodes, master } => {
-                    let m = self.subckts.get(&**master).ok_or(format!("unknown subckt {master}"))?;
-                    if m.ports.len() != nodes.len() {
-                        return Err(format!("{prefix}{name}: {} pins vs {} ports", nodes.len(), m.ports.len()));
-                    }
-                    let mut sub_map = FxHashMap::default();
-                    for (p, n) in m.ports.iter().zip(nodes) {
+                    let m = match self.subckts.get(&**master) {
+                        Some(m) if m.ports.len() == nodes.len() => m,
+                        _ => {
+                            // undefined master or pin-count mismatch (warned once by
+                            // `Library::finish`): ports connected by position, nothing
+                            // inside; a black box when a rule says so
+                            let ports: Vec<(Name, u32)> =
+                                nodes.iter().enumerate().map(|(k, n)| (Name::from(k.to_string()), get(f, names, n))).collect();
+                            let path = format!("{prefix}{name}");
+                            f.instances.push(Instance { path: path.clone(), master: master.to_string(), ports });
+                            if cfg.is_blackbox(master) {
+                                let hub = new_net(f, names, &format!("{path}/__blackbox__"));
+                                f.blackboxes.push((hub, f.instances.len() - 1));
+                            } else {
+                                f.unresolved.push(f.instances.len() - 1);
+                            }
+                            continue;
+                        }
+                    };
+                    // per master once: rule answers and which ports are supply-named
+                    let known = sup.borrow().master.get(&**master).cloned();
+                    let (std_type, blackbox, open_rule, sup_ports) = known.unwrap_or_else(|| {
+                        let v = (
+                            cfg.std_cell_type(master).map(str::to_string),
+                            cfg.is_blackbox(master),
+                            cfg.is_open(master),
+                            std::rc::Rc::new(m.ports.iter().map(|p| cfg.is_supply(p)).collect::<Vec<bool>>()),
+                        );
+                        sup.borrow_mut().master.insert(master.to_string(), v.clone());
+                        v
+                    });
+                    let mut ids: Vec<u32> = Vec::with_capacity(nodes.len());
+                    for (k, n) in nodes.iter().enumerate() {
                         let id = get(f, names, n);
-                        if is_sup(p) {
+                        if sup_ports[k] {
                             f.is_supply[id as usize] = true;
                         }
-                        sub_map.insert(p.clone(), id);
+                        ids.push(id);
                     }
                     let path = format!("{prefix}{name}");
                     f.instances.push(Instance {
                         path: path.clone(),
                         master: master.to_string(),
-                        ports: m.ports.iter().map(|p| (p.clone(), sub_map[p])).collect(),
-                    });
-                    let known = sup.borrow().master.get(&**master).cloned();
-                    let (std_type, blackbox, open_rule) = known.unwrap_or_else(|| {
-                        let v = (cfg.std_cell_type(master).map(str::to_string), cfg.is_blackbox(master), cfg.is_open(master));
-                        sup.borrow_mut().master.insert(master.to_string(), v.clone());
-                        v
+                        ports: m.ports.iter().cloned().zip(ids.iter().copied()).collect(),
                     });
                     if let Some(t) = std_type {
                         f.std_cells.push((path.clone(), master.to_string(), t));
@@ -583,7 +738,7 @@ impl Library {
                     let straps = m.elems.iter().all(|e| matches!(e, Elem::Strap { .. }));
                     let mut forced = all_open || open_rule;
                     if !straps && !forced {
-                        let pn: Vec<&str> = m.ports.iter().map(|p| f.net_names[sub_map[p] as usize].as_str()).collect();
+                        let pn: Vec<&str> = ids.iter().map(|&id| f.net_names[id as usize].as_str()).collect();
                         match open(&path, master, &pn) {
                             Open::No => {
                                 f.closed.push(f.instances.len() - 1);
@@ -593,6 +748,7 @@ impl Library {
                             Open::All => forced = true,
                         }
                     }
+                    let sub_map: FxHashMap<Name, u32> = m.ports.iter().cloned().zip(ids).collect();
                     self.inst(f, names, m, &format!("{path}/"), &sub_map, sup, depth + 1, cfg, shorts, open, forced)?;
                 }
             }
@@ -605,8 +761,9 @@ impl Library {
 #[derive(Default)]
 struct Memo {
     supply: FxHashMap<String, bool>,
-    /// master -> (std cell type, black box, `open` rule)
-    master: FxHashMap<String, (Option<String>, bool, bool)>,
+    /// master -> (std cell type, black box, `open` rule, supply-named ports)
+    #[allow(clippy::type_complexity)]
+    master: FxHashMap<String, (Option<String>, bool, bool, std::rc::Rc<Vec<bool>>)>,
 }
 
 /// Merge nets joined by closed straps and renumber densely.
@@ -680,11 +837,85 @@ pub fn load(texts: &[String], top: Option<&str>, cfg: &Config) -> Result<Flat, S
     parse_all(texts)?.flatten(top, cfg)
 }
 
+/// Read netlist files for [`parse_all`]: bytes that are not UTF-8 (a comment in
+/// EUC-KR / Latin-1) are replaced instead of failing the run, and `.INCLUDE` /
+/// `.INC` lines (path quoted or bare, relative to the including file) pull in
+/// the named file once, before the rest of the including file. Returns the
+/// texts and warnings (an include that cannot be read).
+pub fn read_netlists(paths: &[String]) -> Result<(Vec<String>, Vec<String>), String> {
+    fn read(
+        p: &std::path::Path,
+        top: bool,
+        seen: &mut std::collections::HashSet<std::path::PathBuf>,
+        out: &mut Vec<String>,
+        warn: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let key = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        if !seen.insert(key) {
+            return Ok(());
+        }
+        let bytes = match std::fs::read(p) {
+            Ok(b) => b,
+            Err(e) if top => return Err(format!("{}: {e}", p.display())),
+            Err(e) => {
+                warn.push(format!(".INCLUDE {}: {e} (skipped)", p.display()));
+                return Ok(());
+            }
+        };
+        let text = match String::from_utf8(bytes) {
+            Ok(t) => t,
+            Err(e) => {
+                warn.push(format!("{}: not UTF-8; invalid bytes replaced (comments in another encoding are harmless)", p.display()));
+                String::from_utf8_lossy(e.as_bytes()).into_owned()
+            }
+        };
+        let dir = p.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+        for line in text.lines() {
+            let t = line.trim_start();
+            if !t.starts_with('.') {
+                continue;
+            }
+            let mut it = t.splitn(2, char::is_whitespace);
+            let head = it.next().unwrap_or("").to_ascii_lowercase();
+            if head != ".include" && head != ".inc" {
+                continue;
+            }
+            let arg = it.next().unwrap_or("").split('$').next().unwrap_or("").trim();
+            let arg = arg.trim_matches(|c| c == '\'' || c == '"');
+            if arg.is_empty() {
+                continue;
+            }
+            let q = std::path::Path::new(arg);
+            let q = if q.is_absolute() { q.to_path_buf() } else { dir.join(q) };
+            read(&q, false, seen, out, warn)?;
+        }
+        out.push(text);
+        Ok(())
+    }
+    let mut seen = Default::default();
+    let (mut out, mut warn) = (vec![], vec![]);
+    for p in paths {
+        read(std::path::Path::new(p), true, &mut seen, &mut out, &mut warn)?;
+    }
+    Ok((out, warn))
+}
+
+/// Print netlist warnings on stderr: at most `max` lines, then a count.
+pub fn print_warnings(w: &[String], max: usize) {
+    for x in w.iter().take(max) {
+        eprintln!("[netlist] warning: {x}");
+    }
+    if w.len() > max {
+        eprintln!("[netlist] ... {} more warnings", w.len() - max);
+    }
+}
+
 pub fn parse_all(texts: &[String]) -> Result<Library, String> {
     let mut lib = Library::default();
     for t in texts {
         lib.parse(t)?;
     }
+    lib.finish();
     Ok(lib)
 }
 
@@ -774,7 +1005,14 @@ fn parse_line(line: &str, it: &mut Interner) -> Result<Line, String> {
         let head = toks[0].to_ascii_lowercase();
         if head == ".subckt" {
             let name = toks.get(1).ok_or("SUBCKT without name")?.to_string();
-            let ports = toks[2..].iter().filter(|t| !t.contains('=')).flat_map(|s| expand_bus(s)).map(|p| it.get(&p)).collect();
+            // `PARAM:` / `PARAMS:` (HSPICE, some CDL writers) ends the port list
+            let ports = toks[2..]
+                .iter()
+                .take_while(|t| !t.ends_with(':'))
+                .filter(|t| !t.contains('='))
+                .flat_map(|s| expand_bus(s))
+                .map(|p| it.get(&p))
+                .collect();
             return Ok(Line::Subckt(name, ports));
         }
         if head == ".ends" {
@@ -788,17 +1026,19 @@ fn parse_line(line: &str, it: &mut Interner) -> Result<Line, String> {
         }
         let first = head.chars().next().unwrap();
         let params = |from: usize| -> (f64, f64) {
-            let (mut w, mut l) = (1.0, 1.0);
+            let (mut w, mut l, mut m) = (1.0, 1.0, 1.0);
             for t in &toks[from.min(toks.len())..] {
                 if let Some((k, v)) = t.split_once('=') {
                     match k.to_ascii_lowercase().as_str() {
                         "w" => w = parse_eng(v).unwrap_or(w),
                         "l" => l = parse_eng(v).unwrap_or(l),
+                        // parallel devices: the drive strength is m times one device
+                        "m" => m = parse_eng(v).filter(|&x| x > 0.0).unwrap_or(m),
                         _ => {}
                     }
                 }
             }
-            (w, l)
+            (w * m, l)
         };
         let elem = match first {
             'm' if toks.len() >= 5 && toks[1] == toks[3] => {
@@ -923,8 +1163,41 @@ mod tests {
             assert_eq!(seq.own_text(n), par.own_text(n));
         }
         assert_eq!(seq.globals, par.globals);
-        // and through the threaded entry point
+        // and through the threaded entry point: the second copy redefines every
+        // subckt (one warning each, listed once)
         let lib = super::parse_all(&[t.clone(), t]).unwrap();
-        assert_eq!(lib.order.len(), 2 * seq.order.len());
+        assert_eq!(lib.order.len(), seq.order.len());
+        assert_eq!(lib.warnings.iter().filter(|w| w.contains("defined twice")).count(), seq.order.len());
+    }
+
+    /// Netlist problems are warnings, not a failed run: undefined master,
+    /// pin-count mismatch, another letter case, recursion, missing `.ENDS`,
+    /// `PARAM:` on `.SUBCKT`, `M=` multiplier.
+    #[test]
+    fn netlist_problems_are_warnings() {
+        let t = "\
+.SUBCKT INV A Y VDD VSS PARAM: wp=1u
+MP Y A VDD VDD pch W=1u L=0.1u M=4
+MN Y A VSS VSS nch W=1u L=0.1u
+.ENDS
+.SUBCKT LOOPY A VDD VSS
+XL A VDD VSS LOOPY
+.SUBCKT TOP A Y VDD VSS
+X1 A Y VDD VSS inv
+X2 A Z VDD VSS NOSUCH
+X3 A VDD VSS INV
+XR A VDD VSS LOOPY
+.ENDS
+";
+        let lib = super::parse_all(&[t.to_string()]).unwrap();
+        let w = lib.warnings.join("\n");
+        for k in ["no .ENDS", "using INV", "NOSUCH is not defined", "4 ports but 1 instance(s) give 3 pins", "recursive"] {
+            assert!(w.contains(k), "missing warning {k:?} in:\n{w}");
+        }
+        let f = lib.flatten(Some("TOP"), &crate::config::Config::default()).unwrap();
+        // X1 flattened (2 MOS, P with W = 4 x 1u), X2 / X3 unresolved, XR empty
+        assert_eq!(f.devices.len(), 2);
+        assert!((f.devices[0].w - 4e-6).abs() < 1e-12);
+        assert_eq!(f.unresolved.len(), 2);
     }
 }

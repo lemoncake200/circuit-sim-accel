@@ -28,13 +28,17 @@ pub struct Output {
     pub derived: Vec<DerivedRoot>,
     pub report: Report,
     pub latches: Vec<latches::LatchIo>,
+    /// Data stems skipped because `Options::data_budget` ran out (0 = none).
+    pub data_skipped: usize,
 }
 
 pub fn run(ckt: &Circuit, clocks: &[String], opt: Options) -> Result<Output, String> {
     let rep1 = analyze(ckt, clocks)?;
     let g = Graph::new(ckt);
     let depth = opt.depth;
-    let findings = Detector::new(ckt, &g, &rep1, clocks, opt).run();
+    let det = Detector::new(ckt, &g, &rep1, clocks, opt);
+    let findings = det.run();
+    let data_skipped = det.data_work().1;
     let mut derived = vec![];
     let mut seeds = vec![];
     for (i, name, clear_osc) in select_roots(&findings, &rep1) {
@@ -44,7 +48,7 @@ pub fn run(ckt: &Circuit, clocks: &[String], opt: Options) -> Result<Output, Str
     let report = analyze_with(ckt, clocks, &seeds)?;
     let mut latches = latches::extract(ckt, &report);
     review(ckt, &g, &report, &findings, &derived, &mut latches, depth);
-    Ok(Output { findings, derived, report, latches })
+    Ok(Output { findings, derived, report, latches, data_skipped })
 }
 
 /// Name of a finding kind in the output.

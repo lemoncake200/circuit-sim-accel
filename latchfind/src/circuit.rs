@@ -98,6 +98,9 @@ pub struct Circuit {
     pub self_loops: FxHashSet<u32>,
     /// `V*` nets reclassified as analog signals (gate-driving, never a bulk).
     pub demoted_supplies: Vec<u32>,
+    /// Output nets of complete static gates (see "static drivers" in
+    /// `build_hinted`): a pass device leaving one is cut there.
+    pub static_driver: Vec<bool>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -704,6 +707,7 @@ impl Circuit {
             in_adj: vec![vec![]; nn],
             self_loops: FxHashSet::default(),
             demoted_supplies: demoted,
+            static_driver: driver,
         };
         ckt.build_tables_and_edges(cache);
         ckt
