@@ -1,4 +1,4 @@
-use latchfind::{analysis, cache::CccCache, cdl, circuit::Circuit, cone, config::Config, latches};
+use latchfind::{analysis, cache::CccCache, cdl, circuit::Circuit, cone, config::Config, hier, latches};
 use std::time::Instant;
 
 const USAGE: &str = "usage: latchfind FILE.cdl... [--top SUBCKT] [--config rules.cfg] --clock CK [--clock WCK]
@@ -12,7 +12,10 @@ const USAGE: &str = "usage: latchfind FILE.cdl... [--top SUBCKT] [--config rules
               (unchanged cells are not re-evaluated on the next run); with --cone
               also FILE.cone: cell loop summaries by subtree content hash
   --cone      flatten only the instances the clock tree reaches (see src/cone.rs);
-              config `open = REGEX` always expands matching subckts (PLL/DLL)";
+              config `open = REGEX` always expands matching subckts (PLL/DLL)
+  --hier      analyze each subckt once per clock context and reuse it for every
+              instance (see src/hier.rs); memory follows the largest level, not
+              the flattened size. --clock names a net of the top cell";
 
 fn main() {
     let mut files = vec![];
@@ -22,6 +25,7 @@ fn main() {
     let (mut latch_out, mut all, mut report, mut timing) = (None, false, false, false);
     let mut cache_path: Option<String> = None;
     let mut use_cone = false;
+    let mut use_hier = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -38,6 +42,7 @@ fn main() {
             "--timing" => timing = true,
             "--cache" => cache_path = Some(args.next().expect("--cache FILE")),
             "--cone" => use_cone = true,
+            "--hier" => use_hier = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return;
@@ -67,6 +72,62 @@ fn main() {
         None => CccCache::default(),
     };
     lap("cache load", &mut t);
+    if use_hier {
+        let state_path = cache_path.as_ref().map(|p| format!("{p}.cone"));
+        let mut state = match &state_path {
+            Some(p) => cone::ConeState::load(p).unwrap_or_else(|e| panic!("{p}: {e}")),
+            None => cone::ConeState::default(),
+        };
+        let want_report = report || latch_out.is_none();
+        let h = hier::Hier::run(&lib, top.as_deref(), &cfg, &clocks, &mut cache, &mut state, all, want_report)
+            .unwrap_or_else(|e| panic!("{e}"));
+        lap("hier", &mut t);
+        let st = h.stats.clone();
+        if timing {
+            eprintln!(
+                "[hier] {} cells analyzed, largest level {} devices / {} nets, {} children expanded, {} unconverged; {} cell summaries rebuilt",
+                st.cells, st.max_devices, st.max_nets, st.opened, st.unconverged, st.summaries_built
+            );
+        }
+        let notes = h.boundary_notes_all();
+        if !notes.is_empty() {
+            eprintln!("[hier] {} boundary notes (large cells a clocked structure crosses into; kept closed):", notes.len());
+            for (p, m, c) in notes.iter().take(20) {
+                eprintln!("  {c} {p} ({m})");
+            }
+        }
+        if want_report {
+            print!("{}", h.render());
+        }
+        if let Some(p) = &latch_out {
+            let n = if p == "-" {
+                let so = std::io::stdout();
+                let mut w = std::io::BufWriter::new(so.lock());
+                h.write_latches(&mut w).expect("write latches")
+            } else {
+                let mut w = std::io::BufWriter::new(std::fs::File::create(p).expect("create latches file"));
+                h.write_latches(&mut w).expect("write latches")
+            };
+            if p != "-" {
+                eprintln!("{n} latches -> {p}");
+            }
+            lap("latches", &mut t);
+        }
+        drop(h);
+        if let Some(p) = &state_path {
+            state.save(p).unwrap_or_else(|e| panic!("{p}: {e}"));
+        }
+        if let Some(p) = &cache_path {
+            if cache.misses > 0 {
+                cache.save(p).unwrap_or_else(|e| panic!("{p}: {e}"));
+            }
+        }
+        if timing {
+            eprintln!("[time] total      {:>8.3} s   peak RSS {} MB", t0.elapsed().as_secs_f64(), cone::rss_mb().1);
+        }
+        std::mem::forget((lib, cache));
+        return;
+    }
     let (ckt, rep) = if use_cone {
         let state_path = cache_path.as_ref().map(|p| format!("{p}.cone"));
         let mut state = match &state_path {

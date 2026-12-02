@@ -219,7 +219,7 @@ fn review(rep: &Report, r: &LatchRecord) -> Vec<String> {
     v.into_iter().map(String::from).collect()
 }
 
-fn js(s: &str) -> String {
+pub(crate) fn js(s: &str) -> String {
     let mut o = String::with_capacity(s.len() + 2);
     o.push('"');
     for c in s.chars() {
@@ -234,7 +234,7 @@ fn js(s: &str) -> String {
     o
 }
 
-/// One JSON object per line.
+/// One JSON object per line. Net lists are sorted by name (the same order as `--hier`).
 pub fn to_jsonl(ckt: &Circuit, rep: &Report, recs: &[LatchRecord]) -> String {
     let nm = |n: &u32| js(ckt.flat.name(*n));
     let list = |v: &[u32]| format!("[{}]", v.iter().map(nm).collect::<Vec<_>>().join(","));
@@ -242,8 +242,14 @@ pub fn to_jsonl(ckt: &Circuit, rep: &Report, recs: &[LatchRecord]) -> String {
     let opt = |b: Option<bool>| b.map(|b| (b as u8).to_string()).unwrap_or_else(|| "null".into());
     let mut s = String::new();
     for r in recs {
-        let ctrl = r
-            .ctrl
+        let mut ctrl: Vec<&CtrlNet> = r.ctrl.iter().collect();
+        ctrl.sort_by(|a, b| ckt.flat.name(a.net).cmp(ckt.flat.name(b.net)));
+        let sorted = |v: &[u32]| {
+            let mut v = v.to_vec();
+            v.sort_by(|a, b| ckt.flat.name(*a).cmp(ckt.flat.name(*b)));
+            v
+        };
+        let ctrl = ctrl
             .iter()
             .map(|c| format!("{{\"net\":{},\"root\":{},\"inverted\":{}}}", nm(&c.net), root(c.root), opt(c.inverted)))
             .collect::<Vec<_>>()
@@ -254,9 +260,9 @@ pub fn to_jsonl(ckt: &Circuit, rep: &Report, recs: &[LatchRecord]) -> String {
             root(r.root),
             opt(r.transparent_when),
             ctrl,
-            list(&r.data),
-            list(&r.storage),
-            list(&r.out),
+            list(&sorted(&r.data)),
+            list(&sorted(&r.storage)),
+            list(&sorted(&r.out)),
             r.samples_clock,
             r.divider,
             r.review.iter().map(|x| js(x)).collect::<Vec<_>>().join(",")

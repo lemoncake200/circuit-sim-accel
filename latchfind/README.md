@@ -139,6 +139,56 @@ red-team 70개 사례 전부에서 `--cone`이 full flatten과 같은 latch를 �
 극성은 따라가지 않음 (`open =` 규칙 사용), CCC 진리표는 전수 계산 (입력 <= 14개),
 window 검사는 입력 <= 12개 / loop net <= 10개. MSRV 1.88; 의존성 하나 (`regex`, MSRV 1.65).
 
+## `--hier`: subckt별 분석, instance마다 재사용 (full chip 권장)
+
+`--cone`은 clock이 닿는 instance를 결국 펼칩니다. DRAM full chip은 같은 블록(mat, sense amp 열,
+decoder)이 수없이 반복되고 clock(SAE 등)이 그 안까지 들어가므로, cone이 거의 전부를 펼쳐
+flatten 크기만큼 메모리를 씁니다 (사내 칩: MOS 2.25억 개, 약 100 GB). `--hier`(`src/hier.rs`)는
+펼치지 않습니다.
+
+- 각 master를 **자기 층만** 만들고(자식은 닫힌 상자), 부모가 그 port에서 보는 clock(root, 위상,
+  floating 여부)을 seed로 줍니다. 이 port별 clock 값이 "문맥"이고, (master, 문맥)마다 한 번만
+  분석해 모든 instance가 결과를 같이 씁니다. 같은 root의 CK / CKB는 문맥 안에서 상관관계가
+  유지됩니다.
+- **graph는 port에서 끊기지 않습니다.** 아래로: 부모의 clock이 자식 port의 seed. 위로: 자식이
+  port로 내보내는 clock(자식 안에서 만든 OSC / DIV root 포함)을 부모에 다시 seed하고, 바뀌는 것이
+  없을 때까지 부모를 다시 분석합니다 (clock이 자식에서 나와 부모 logic을 지나 다른 자식으로
+  들어가는 경우). 자기 출력이 되돌아온 값은 그 자식의 문맥에 넣지 않습니다.
+- 경계를 넘는 구조는 작은 자식(소자 256개 이하)을 부모 층에 펼쳐서 봅니다: clock이 걸린
+  pass-through cell(TG, pass gate), 경계에서 갈라진 CCC에 clock이 있음, clock이 닿는 loop가 자식을
+  지남(요약의 port 간 도달 관계로 판단; clock이 구동하는 loop면 소자 65,536개까지), clock이 닿는
+  loop의 window 입력을 구동하는 cell (level shifter 앞의 CK / CKB 인버터), port 두 개가 한 net에
+  묶인 cell (D=QB인 TSPC divider).
+- 그보다 큰 자식이 그런 위치에 있으면 상자로 두고 stderr에 `boundary_ccc` / `boundary_loop`
+  메모로 알립니다 (검토 대상).
+- clock이 닿지 않는 자식(cell array, data path)은 아예 만들지 않습니다. 안에 홀수 loop가 있는
+  자식은 clock이 logic을 거쳐 닿기만 해도 분석합니다 (enable이 clock에서 오는 timer).
+- 따로 만든 층에서도 맞게 보도록 자식 요약에서 정보를 가져옵니다: port의 rail 값(극성 추론),
+  자식 channel port가 구동하는 net(부모 pass 소자의 source), V*로 시작하지만 자식이 gate로
+  읽는 net(신호로 강등).
+- `--latches` 출력은 instance 트리를 따라가며 flat 이름으로 씁니다 (latch가 없는 subtree는 건너뜀).
+  storage net이 port면 부모 쪽 reader의 출력도 `out`에 넣습니다.
+
+flat과 다른 점: 자식 안에서 만든 root 이름에 instance 경로가 붙습니다 (`XA/XB/OSC3`; 번호는
+층마다 매김). 아무것도 구동하지 않는 떠 있는 net이 TG로 들어가는 경우, flat은 그 net을 CCC에
+넣지만 `--hier`는 자식 port를 외부 입력으로 봅니다.
+
+검증 (2026-12-02): latchfind 시험 netlist 17개, red-team 68개 사례 전부에서 full flatten과 같은
+latch 목록 (`tests/hier.rs`, `redteam/tests/redteam.rs`의 `hier_matches_full`). 실제 칩 netlist로는
+아직 돌려보지 않았습니다.
+
+측정 (반복이 많은 합성 DRAM형 계층 `TOP > A > B > C > D > SUB > MAT`, 4 core):
+
+| flatten 크기 | `--cone` | `--hier` |
+| --- | --- | --- |
+| MOS 1,240만 | 110.5 s, peak RSS 10,989 MB | 0.3 s, peak RSS 14 MB (latch 목록 동일) |
+| MOS 1억 7,200만 | (돌리지 않음) | 3.0 s, peak RSS 67 MB |
+| 무작위 master 6,800개, MOS 210만 (반복 적음) | 20.0 s, 1,571 MB | 8.4 s, 428 MB |
+
+메모리는 펼친 크기가 아니라 가장 큰 한 층 + master별 결과에 비례합니다. `--timing`은
+`[hier]` 줄(분석한 (master, 문맥) 수, 가장 큰 층의 소자 / net 수, 펼친 작은 자식 수)을 출력합니다.
+`--cache FILE`을 주면 cell 요약을 `FILE.cone`에 저장해 다음 실행에 재사용합니다.
+
 ## 성능 (flat, release 빌드, 이 컨테이너)
 
 생성한 shift register (`benches/gen_shiftreg.py N`: N x (DFF + INV + NAND2), 블록당 30 MOS):
@@ -151,5 +201,5 @@ window 검사는 입력 <= 12개 / loop net <= 10개. MSRV 1.88; 의존성 하�
 
 거의 선형입니다 (2026-11-30, 4 core). 약 450만 MOS flat netlist는 24.5 s에서 20.7 s로 줄었습니다
 (parse 병렬화, flatten의 net 이름 처리, FxHash, 종료 시 메모리 해제 생략).
-Full chip은 flat으로 돌리지 않고 `--cone`으로 돌립니다: 비용은 clock cone의 크기와 *고유한*
-subckt 수에 비례합니다.
+Full chip은 flat으로 돌리지 않고 `--hier`로 돌립니다: 비용은 *고유한* (master, clock 문맥) 수와
+가장 큰 한 층의 크기에 비례합니다.

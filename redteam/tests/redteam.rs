@@ -46,3 +46,23 @@ fn cone_leaves_unclocked_logic_closed() {
     let (opened, closed) = redteam::cone_stats("K_UNCLOCKED", &["CK"]).unwrap();
     assert_eq!(closed, 25, "K_UNCLOCKED: cone opened {opened} instances, left {closed} closed");
 }
+
+/// Cases where `--hier` differs from the full flattening, with the reason.
+const HIER_KNOWN: &[(&str, &str)] = &[
+];
+
+/// `--hier` must give the same latch list as the full flattening.
+#[test]
+fn hier_matches_full() {
+    let mut bad = vec![];
+    for c in redteam::cases::all() {
+        let known = HIER_KNOWN.iter().any(|k| k.0 == c.name);
+        match redteam::hier_diff(c.top, c.clocks, c.rules) {
+            Ok((m, e)) if m.is_empty() && e.is_empty() && known => bad.push(format!("{}: hier now matches, remove it from HIER_KNOWN", c.name)),
+            Ok((m, e)) if (m.is_empty() && e.is_empty()) || known => {}
+            Ok((m, e)) => bad.push(format!("{}:\n  missing {m:#?}\n  extra {e:#?}", c.name)),
+            Err(e) => bad.push(format!("{}: error {e}", c.name)),
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}

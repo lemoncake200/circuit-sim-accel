@@ -1,0 +1,90 @@
+//! `--hier` (per-master analysis, reused per instance) must give the same latch
+//! list as a full flatten.
+use latchfind::{analysis::analyze, cache::CccCache, cdl, circuit::Circuit, cone::ConeState, config::Config, hier::Hier, latches};
+
+/// Derived roots are numbered per level (and path-prefixed) in `--hier`.
+fn sorted(s: &str) -> Vec<String> {
+    let mut v: Vec<String> = s.lines().map(norm_roots).collect();
+    v.sort();
+    v
+}
+
+fn both(case: &str, cfg: &Config) -> (Vec<String>, Vec<String>) {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
+    let texts = vec![
+        std::fs::read_to_string(format!("{dir}cells.cdl")).unwrap(),
+        std::fs::read_to_string(format!("{dir}{case}.cdl")).unwrap(),
+    ];
+    let clocks = vec!["CK".to_string()];
+    let lib = cdl::parse_all(&texts).unwrap();
+    let flat = lib.flatten(Some("TOP"), cfg).unwrap();
+    let ckt = Circuit::build(flat, cfg);
+    let rep = analyze(&ckt, &clocks).unwrap();
+    let recs = latches::latches(&ckt, &rep, false);
+    let full = sorted(&latches::to_jsonl(&ckt, &rep, &recs));
+    let mut cache = CccCache::default();
+    let h = Hier::run(&lib, Some("TOP"), cfg, &clocks, &mut cache, &mut ConeState::default(), false, false).unwrap();
+    let mut buf = vec![];
+    h.write_latches(&mut buf).unwrap();
+    (full, sorted(&String::from_utf8(buf).unwrap()))
+}
+
+fn norm_roots(l: &str) -> String {
+    let mut o = String::new();
+    for (k, part) in l.split('"').enumerate() {
+        if k > 0 {
+            o.push('"');
+        }
+        let last = part.rsplit('/').next().unwrap_or(part);
+        if (last.starts_with("OSC") || last.starts_with("DIV")) && last[3..].chars().all(|c| c.is_ascii_digit()) && last.len() > 3 {
+            o.push_str(&last[..3]);
+        } else {
+            o.push_str(part);
+        }
+    }
+    o
+}
+
+#[test]
+fn hier_matches_full_flatten() {
+    let mut bad = vec![];
+    for case in [
+        "t_tglat", "t_c2lat", "t_divider", "t_domino", "t_sa", "t_ls", "t_broadcast", "t_dialect", "t_gated",
+        "t_diffrx", "t_wide", "t_cone_loops", "t_cone_osc", "t_xorsrc", "t_xor9",
+    ] {
+        let (full, h) = both(case, &Config::default());
+        if full != h {
+            bad.push(format!("{case}:\n  full {full:#?}\n  hier {h:#?}"));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// A repeated hierarchy: same latches as a full flatten, while no level built
+/// is more than a fraction of the flattened circuit (the MAT arrays are built
+/// once, not once per instance).
+#[test]
+fn hier_builds_each_master_once() {
+    let (full, h) = both("t_hier_deep", &Config::default());
+    assert_eq!(full, h);
+    assert!(!full.is_empty());
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
+    let texts = vec![
+        std::fs::read_to_string(format!("{dir}cells.cdl")).unwrap(),
+        std::fs::read_to_string(format!("{dir}t_hier_deep.cdl")).unwrap(),
+    ];
+    let lib = cdl::parse_all(&texts).unwrap();
+    let cfg = Config::default();
+    let flat = lib.flatten(Some("TOP"), &cfg).unwrap();
+    let mut cache = CccCache::default();
+    let hh = Hier::run(&lib, Some("TOP"), &cfg, &["CK".to_string()], &mut cache, &mut ConeState::default(), false, false).unwrap();
+    assert!(hh.stats.max_devices * 10 < flat.devices.len(), "{:?} vs {} flat devices", hh.stats, flat.devices.len());
+}
+
+#[test]
+fn hier_reaches_pll_clock_with_open_rule() {
+    let cfg = Config::parse("open = PLL\n").unwrap();
+    let (full, h) = both("t_pll_sub", &cfg);
+    assert_eq!(full, h);
+    assert!(h.iter().any(|l| l.contains("OSC")), "{h:?}");
+}

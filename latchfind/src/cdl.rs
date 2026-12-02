@@ -276,6 +276,11 @@ impl Library {
         memo
     }
 
+    /// `.GLOBAL` net: same name at every level.
+    pub fn is_global(&self, n: &str) -> bool {
+        self.globals.iter().any(|g| g == n)
+    }
+
     pub fn has(&self, name: &str) -> bool {
         self.subckts.contains_key(name)
     }

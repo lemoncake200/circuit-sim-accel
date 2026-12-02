@@ -40,6 +40,9 @@ pub struct CellSummary {
     /// Every master: (port a, port b) when some signal path leads from a to b
     /// inside (any polarity, through children by their own `reach`).
     pub reach: Vec<(u16, u16)>,
+    /// Supply ports whose rail value is known from the devices inside (port,
+    /// high): lets a level built alone orient its polarity classes.
+    pub rails: Vec<(u16, bool)>,
 }
 
 /// Parity of an edge for loop classification. `Bin` (inverting or not depending
@@ -227,7 +230,8 @@ fn summarize_one(
         lib.flatten_with(Some(name), cfg, &|_, _, _| Open::No)
     };
     let Ok(flat) = flat else { return CellSummary::default() };
-    let ckt = Circuit::build_cached(flat, cfg, cache);
+    let hints = level_hints(&flat, sums, None, chan_ports, gate_ports);
+    let ckt = Circuit::build_hinted(flat, cfg, cache, &hints);
     let g = Signed::of_circuit(&ckt, sums);
     let (_, odd) = g.odd_components();
     let f = &ckt.flat;
@@ -236,9 +240,15 @@ fn summarize_one(
         osc |= sums.get(&f.instances[i].master).is_some_and(|s| s.osc);
     }
     let reach = port_reach_pairs(&ckt, sums);
+    let mut rails: Vec<(u16, bool)> = vec![];
+    for (k, &n) in ckt.flat.top_ports.iter().enumerate() {
+        if let Some(h) = ckt.rail[n as usize].or_else(|| hints.rails.get(&n).copied()) {
+            rails.push((k as u16, h));
+        }
+    }
     let mut paths = vec![];
     if small {
-        let (Some(gp), Some(cp)) = (gate_ports.get(name), chan_ports.get(name)) else { return CellSummary { osc, paths, reach } };
+        let (Some(gp), Some(cp)) = (gate_ports.get(name), chan_ports.get(name)) else { return CellSummary { osc, paths, reach, rails } };
         let port = |k: usize| f.top_ports.get(k).copied().filter(|&n| !f.is_supply[n as usize]);
         let mut seen = vec![false; g.adj.len()];
         for (a, _) in gp.iter().enumerate().filter(|(_, &y)| y) {
@@ -266,7 +276,77 @@ fn summarize_one(
             }
         }
     }
-    CellSummary { osc, paths, reach }
+    CellSummary { osc, paths, reach, rails }
+}
+
+/// Everything a level built alone knows from its closed children (and from its
+/// own master's summary `own`, for its ports).
+pub fn level_hints(
+    flat: &crate::cdl::Flat,
+    sums: &FxHashMap<String, CellSummary>,
+    own: Option<&CellSummary>,
+    chan_ports: &FxHashMap<String, Vec<bool>>,
+    gate_ports: &FxHashMap<String, Vec<bool>>,
+) -> crate::circuit::Hints {
+    let mut h = crate::circuit::Hints { rails: rail_hint(flat, sums, own), driven: box_driven(flat, chan_ports), ..Default::default() };
+    for &i in &flat.closed {
+        let inst = &flat.instances[i];
+        let rails: Vec<u16> = sums.get(&inst.master).map(|s| s.rails.iter().map(|r| r.0).collect()).unwrap_or_default();
+        let g = gate_ports.get(&inst.master);
+        for (k, &(_, p)) in inst.ports.iter().enumerate() {
+            if !flat.is_supply[p as usize] {
+                continue;
+            }
+            if rails.contains(&(k as u16)) {
+                h.rail_in_child.insert(p);
+            } else if g.and_then(|g| g.get(k).copied()).unwrap_or(false) {
+                h.gate_read.insert(p);
+            }
+        }
+    }
+    h
+}
+
+/// Nets on a channel port of a closed child (driven from inside it).
+pub fn box_driven(flat: &crate::cdl::Flat, chan_ports: &FxHashMap<String, Vec<bool>>) -> crate::fx::FxHashSet<u32> {
+    let mut v = crate::fx::FxHashSet::default();
+    for &i in &flat.closed {
+        let inst = &flat.instances[i];
+        if let Some(cp) = chan_ports.get(&inst.master) {
+            for (k, &(_, p)) in inst.ports.iter().enumerate() {
+                if cp.get(k).copied().unwrap_or(false) && !flat.is_supply[p as usize] {
+                    v.insert(p);
+                }
+            }
+        }
+    }
+    v
+}
+
+/// Rail values of a level's supply nets from its closed children's summaries
+/// (and from `own`, the summary of the level's master, for its ports).
+pub fn rail_hint(flat: &crate::cdl::Flat, sums: &FxHashMap<String, CellSummary>, own: Option<&CellSummary>) -> FxHashMap<u32, bool> {
+    let mut h: FxHashMap<u32, bool> = FxHashMap::default();
+    for &i in &flat.closed {
+        let inst = &flat.instances[i];
+        if let Some(s) = sums.get(&inst.master) {
+            for &(k, high) in &s.rails {
+                if let Some(&(_, n)) = inst.ports.get(k as usize) {
+                    if flat.is_supply[n as usize] {
+                        h.insert(n, high);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(s) = own {
+        for &(k, high) in &s.rails {
+            if let Some(&n) = flat.top_ports.get(k as usize) {
+                h.insert(n, high);
+            }
+        }
+    }
+    h
 }
 
 /// Unsigned influence graph of the visible circuit: CCC edges of any polarity

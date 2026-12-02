@@ -62,6 +62,22 @@ pub struct Table {
     pub vals: Vec<Val>, // [row * outputs.len() + out_idx]
 }
 
+/// What a hierarchy level built alone (`--hier`) knows from outside.
+#[derive(Debug, Default, Clone)]
+pub struct Hints {
+    /// Supply nets with a known rail value (net -> high).
+    pub rails: FxHashMap<u32, bool>,
+    /// Nets a closed child drives through a channel port: like an undriven top
+    /// port, a source for the pass devices here (the child's driver is inside it).
+    pub driven: FxHashSet<u32>,
+    /// V*-named nets a closed child reads as a gate input (a signal there):
+    /// evidence for demoting them to signals, like a MOS gate here.
+    pub gate_read: FxHashSet<u32>,
+    /// Nets that are a known rail inside some closed child (bulk / source of
+    /// typed devices there): never demoted.
+    pub rail_in_child: FxHashSet<u32>,
+}
+
 pub struct Circuit {
     pub flat: Flat,
     pub is_p: Vec<Option<bool>>,
@@ -147,7 +163,17 @@ impl Circuit {
     }
 
     /// Like `build`, reusing (and filling) a CCC shape cache.
-    pub fn build_cached(mut flat: Flat, cfg: &Config, cache: &mut CccCache) -> Circuit {
+    pub fn build_cached(flat: Flat, cfg: &Config, cache: &mut CccCache) -> Circuit {
+        Circuit::build_hinted(flat, cfg, cache, &Hints::default())
+    }
+
+    /// Like `build_cached`, with known rail values of some supply nets (net ->
+    /// high). Used when a hierarchy level is built alone (`--hier`): a level with
+    /// few devices of its own has no inverter to orient its polarity classes,
+    /// so a MOS whose bulk or source sits on a known rail votes P (high) / N (low)
+    /// for its class when nothing else decided it.
+    pub fn build_hinted(mut flat: Flat, cfg: &Config, cache: &mut CccCache, hints: &Hints) -> Circuit {
+        let rail_hint = &hints.rails;
         // V* also matches analog nets (VREF, VCTRL, VBIAS) and, through port
         // names, signals (a cell output port called VOUT). Structural refinement:
         // a V* net that is the bulk of no MOS is demoted to a signal when
@@ -168,6 +194,12 @@ impl Circuit {
             let mut pair: FxHashMap<(u32, u32), Vec<(u32, u32)>> = FxHashMap::default();
             // (gate, non-supply output) -> [(bulk, supply side)]
             let mut gate_out: FxHashMap<(u32, u32), Vec<(u32, u32)>> = FxHashMap::default();
+            for &x in &hints.gate_read {
+                gate[x as usize] += 1;
+            }
+            for &x in &hints.rail_in_child {
+                bulk[x as usize] = true;
+            }
             for d in flat.devices.iter().filter(|d| d.kind == DevKind::Mos) {
                 let p = &d.pins;
                 bulk[p[3] as usize] = true;
@@ -319,6 +351,22 @@ impl Circuit {
                 vote.insert(r, v);
             }
         }
+        if !rail_hint.is_empty() {
+            let mut hvote: FxHashMap<usize, f64> = FxHashMap::default();
+            for &d in &mos {
+                let p = &devs[d].pins;
+                let h = [p[3], p[0], p[2]].iter().find_map(|t| rail_hint.get(t).copied());
+                if let Some(high) = h {
+                    let (r, par) = uf.find(d);
+                    *hvote.entry(r).or_default() += if (par == 0) == high { 1.0 } else { -1.0 };
+                }
+            }
+            for (r, v) in hvote {
+                if v != 0.0 && vote.get(&r).copied().unwrap_or(0.0) == 0.0 {
+                    vote.insert(r, v);
+                }
+            }
+        }
         let mut is_p = vec![None; devs.len()];
         let mut roots = FxHashSet::default();
         for &d in &mos {
@@ -367,7 +415,12 @@ impl Circuit {
                 DevKind::Cap => None,
             }
         };
-        let top: FxHashSet<u32> = flat.top_ports.iter().copied().collect();
+        // top ports, and ports of closed / black-box instances (read or driven
+        // there): never an internal stack node
+        let mut top: FxHashSet<u32> = flat.top_ports.iter().copied().collect();
+        for inst in flat.blackboxes.iter().map(|b| b.1).chain(flat.closed.iter().copied()) {
+            top.extend(flat.instances[inst].ports.iter().map(|p| p.1));
+        }
         // channel adjacency
         let mut ch_adj: Vec<Vec<usize>> = vec![vec![]; nn];
         for d in 0..devs.len() {
@@ -493,10 +546,11 @@ impl Circuit {
                 read[p as usize] = true;
             }
         }
-        let top_src: Vec<u32> = flat
-            .top_ports
-            .iter()
-            .copied()
+        let mut src_cand: Vec<u32> = flat.top_ports.iter().copied().chain(hints.driven.iter().copied()).collect();
+        src_cand.sort();
+        src_cand.dedup();
+        let top_src: Vec<u32> = src_cand
+            .into_iter()
             .filter(|&x| {
                 !sup[x as usize]
                     && !driver[x as usize]

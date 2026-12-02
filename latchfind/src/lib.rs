@@ -6,5 +6,6 @@ pub mod circuit;
 pub mod cone;
 pub mod config;
 pub mod fx;
+pub mod hier;
 pub mod latches;
 pub mod summary;
