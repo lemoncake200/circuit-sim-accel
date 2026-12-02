@@ -6,17 +6,22 @@ use pulsefind::{run, Output};
 const CELLS: &str = include_str!("netlists/cells.cdl");
 
 fn go(extra: &str, top: &str, clocks: &[&str]) -> (Circuit, Output) {
+    go_opt(extra, top, clocks, Options::default())
+}
+
+fn go_opt(extra: &str, top: &str, clocks: &[&str], opt: Options) -> (Circuit, Output) {
     let texts = vec![CELLS.to_string(), extra.to_string()];
     let cfg = Config::default();
     let flat = cdl::load(&texts, Some(top), &cfg).expect("load");
     let ckt = Circuit::build(flat, &cfg);
     let clocks: Vec<String> = clocks.iter().map(|s| s.to_string()).collect();
-    let out = run(&ckt, &clocks, Options::default()).expect("run");
+    let out = run(&ckt, &clocks, opt).expect("run");
     (ckt, out)
 }
 
+// generator-only netlists (no latch): every finding, as with --all-findings
 fn pulses(top: &str) -> (Circuit, Output) {
-    go(include_str!("netlists/pulses.cdl"), top, &["CK"])
+    go_opt(include_str!("netlists/pulses.cdl"), top, &["CK"], Options { latch_only: false, ..Options::default() })
 }
 
 fn latches(top: &str, clocks: &[&str]) -> (Circuit, Output) {
@@ -171,9 +176,14 @@ fn paths(top: &str) -> (Circuit, Output) {
     go(include_str!("netlists/paths.cdl"), top, &["CK"])
 }
 
+// a generator with no latch on it: every finding, as with --all-findings
+fn paths_all(top: &str) -> (Circuit, Output) {
+    go_opt(include_str!("netlists/paths.cdl"), top, &["CK"], Options { latch_only: false, ..Options::default() })
+}
+
 #[test]
 fn mux_with_clock_select_makes_a_pulse() {
-    let (_, o) = paths("MUXCHOP");
+    let (_, o) = paths_all("MUXCHOP");
     let f = only(&o, Kind::PulseGen);
     assert!(f.from_clock);
     assert_eq!((width(f, true), width(f, false)), (Some(3), None));
@@ -182,7 +192,7 @@ fn mux_with_clock_select_makes_a_pulse() {
 #[test]
 fn mode_dependent_pulse() {
     // CK ? !CK_d3 : EN -> pulse when EN=0, follows the clock when EN=1
-    let (_, o) = paths("MUXMODE");
+    let (_, o) = paths_all("MUXMODE");
     let f = only(&o, Kind::PulseGen);
     assert_eq!(f.condition.as_deref(), Some("EN=0"));
     assert!(f.detail.contains("mode-dependent"), "{}", f.detail);
@@ -190,7 +200,7 @@ fn mode_dependent_pulse() {
 
 #[test]
 fn tri_state_in_the_delay_line() {
-    let (_, o) = paths("TRIDELAY");
+    let (_, o) = paths_all("TRIDELAY");
     assert_eq!(only(&o, Kind::PulseGen).condition.as_deref(), Some("EN=1"));
 }
 
@@ -228,7 +238,7 @@ fn pulse_from_data_net_clocks_a_latch() {
 
 #[test]
 fn pulses_that_reach_no_latch_are_not_roots_in_use() {
-    let (_, o) = paths("TRIDELAY");
+    let (_, o) = paths_all("TRIDELAY");
     assert!(o.latches.is_empty());
     assert!(o.used_roots().is_empty());
 }

@@ -38,7 +38,7 @@
 
 use crate::analysis::{analyze_seeded, Clk, Derived, Report, Seeds, MULTI};
 use crate::cache::CccCache;
-use crate::cdl::{DevKind, Library, Open};
+use crate::cdl::{DevKind, Library, Name, Open};
 use crate::circuit::Circuit;
 use crate::config::Config;
 use crate::fx::{FxHashMap, FxHashSet};
@@ -55,14 +55,16 @@ pub const LOOP_OPEN_LIMIT: u64 = 1 << 16;
 /// Steps searched from a clocked net for [`OpenSmall::Reconvergent`].
 pub const RECONV_DEPTH: usize = 48;
 /// Rounds of the per-level fixpoint (child outputs seeded back).
-const MAX_ROUNDS: usize = 16;
+const MAX_ROUNDS: usize = 64;
 
 /// Value on one port of a child, seen from its parent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PortCtx {
     /// Clock of context root `slot`; phase relative to it (None = unknown);
-    /// `dynamic`: the net can float (precharged node, tri-state driver).
-    Clock { slot: u16, phase: Option<bool>, dynamic: bool },
+    /// `dynamic`: the net can float (precharged node, tri-state driver);
+    /// `from_data`: the root is one a [`LevelHook`] derived from a data net
+    /// (see [`DerivedRoot::from_data`]).
+    Clock { slot: u16, phase: Option<bool>, dynamic: bool, from_data: bool },
     /// Clock of several roots.
     Multi,
     /// Reached from a clock through logic, not clock-like.
@@ -93,8 +95,21 @@ pub trait LevelHook {
     }
     /// Roots derived from a level's analysis (`master` None = top cell). Called
     /// every round; the roots are seeded (pinned) and the level analyzed again
-    /// until they stop changing.
-    fn derive(&self, master: Option<&str>, ckt: &Circuit, rep: &Report) -> LevelDerived;
+    /// until they stop changing. `search`: the level analyzed without the roots
+    /// derived here (what a flat run searches); `rep`: with them (the latches'
+    /// clocks). `from_data[r]`: root `search.roots[r]` is one this hook derived
+    /// from a data net (in a child or in the context): what it clocks is data
+    /// in a flat run, which searches once with the TOP clocks only.
+    /// `ctrl[n]` (empty unless [`LevelHook::ctrl_only`]): net `n` can reach a
+    /// latch control, here or through the ports outside (`summary::ctrl_reach`).
+    #[allow(clippy::too_many_arguments)]
+    fn derive(&self, master: Option<&str>, ckt: &Circuit, search: &Report, rep: &Report, from_data: &[bool], ctrl: &[bool]) -> LevelDerived;
+    /// Compute `ctrl` for [`LevelHook::derive`]: the hook only needs what can
+    /// control a latch. The ports of a child whose net reaches a control in
+    /// the parent are part of its context.
+    fn ctrl_only(&self) -> bool {
+        false
+    }
 }
 
 /// See [`LevelHook::open_small`].
@@ -128,6 +143,11 @@ pub struct DerivedRoot {
     pub fields: Vec<(String, Field)>,
     /// Review tags added to every latch this root controls.
     pub review: Vec<String>,
+    /// Made from a data net (not clocked by a TOP clock in a flat run): the
+    /// nets it clocks are passed to later [`LevelHook::derive`] calls as
+    /// `from_data`, so one pulse root does not turn a block of logic into
+    /// clock nets for the next search.
+    pub from_data: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -163,20 +183,20 @@ struct HRoot {
 
 #[derive(Clone, Debug)]
 struct HCtrl {
-    net: String,
+    net: Name,
     root: Option<RootRef>,
     inverted: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
 struct HLatch {
-    class: String,
+    class: Name,
     root: Option<RootRef>,
     transparent_when: Option<bool>,
     ctrl: Vec<HCtrl>,
-    data: Vec<String>,
-    storage: Vec<String>,
-    out: Vec<String>,
+    data: Vec<Name>,
+    storage: Vec<Name>,
+    out: Vec<Name>,
     samples_clock: bool,
     divider: bool,
     review: Vec<String>,
@@ -188,12 +208,15 @@ struct BoxUse {
     /// Instance path relative to the cell.
     path: String,
     /// Child port index -> net name in the cell.
-    ports: Vec<(u16, String)>,
+    ports: Vec<(u16, Name)>,
     /// Child context slot -> root in the cell.
     roots: Vec<RootRef>,
     result: usize,
     /// Child storage ports: readers' output nets in the cell (latch `out`).
-    port_out: Vec<(u16, Vec<String>)>,
+    port_out: Vec<(u16, Vec<Name>)>,
+    /// Child ports whose net nothing reads here (no gate, no channel, no other
+    /// child, not a port of this cell): not a latch `out` (as in a flat run).
+    unread: Vec<u16>,
 }
 
 /// Value a cell drives (or sees) on its port.
@@ -208,7 +231,7 @@ enum PortOut {
 struct CellResult {
     master: String,
     /// Local net name of each port (index = port order).
-    port_names: Vec<String>,
+    port_names: Vec<Name>,
     latches: Vec<HLatch>,
     boxes: Vec<BoxUse>,
     outputs: Vec<(u16, PortOut)>,
@@ -223,6 +246,8 @@ struct CellResult {
     derived: Vec<HRoot>,
     /// Derived roots in this cell or below.
     any_derived: bool,
+    /// Local root names (as in [`RootRef::Local`]) that a hook derived here or below.
+    data_roots: FxHashSet<String>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -237,6 +262,30 @@ pub struct HierStats {
     /// Levels whose fixpoint hit `MAX_ROUNDS`.
     pub unconverged: usize,
     pub summaries_built: usize,
+    /// Slowest levels by own time (children excluded), longest first:
+    /// (seconds, master, devices, nets, closed children, flattens, rounds).
+    pub slowest: Vec<(f64, String, usize, usize, usize, usize, usize)>,
+    /// Masters whose level fixpoint hit the round limit (first few).
+    pub unconverged_cells: Vec<String>,
+    /// Seconds in each step over all levels (own time, children excluded):
+    /// flatten, build (hints + circuit), analyze, opens, children, finish,
+    /// level hook (pulsefind's per-level pulse search).
+    pub phase: [f64; 7],
+}
+
+impl HierStats {
+    /// `--timing` lines: time per step and the levels with the most own time.
+    pub fn print_timing(&self) {
+        let p = self.phase;
+        let hook = if p[6] > 0.0 { format!(", level hook {:.1} s", p[6]) } else { String::new() };
+        eprintln!(
+            "[hier] steps: flatten {:.1} s, build {:.1} s, analyze {:.1} s, opens {:.1} s, children {:.1} s, finish {:.1} s{hook}",
+            p[0], p[1], p[2], p[3], p[4], p[5]
+        );
+        for (t, m, d, n, c, fl, r) in &self.slowest {
+            eprintln!("[hier] own time {t:>7.3} s  {m}: {d} devices, {n} nets, {c} closed children, {fl} flattens, {r} rounds");
+        }
+    }
 }
 
 pub struct Hier<'a> {
@@ -249,7 +298,8 @@ pub struct Hier<'a> {
     gate_ports: FxHashMap<String, Vec<bool>>,
     /// Small masters with a channel path between two signal ports (TG, pass gate).
     pass: std::cell::RefCell<FxHashMap<String, bool>>,
-    memo: FxHashMap<(String, Ctx), usize>,
+    /// (master, context, ports that reach a latch control outside) -> result
+    memo: FxHashMap<(String, Ctx, Vec<u16>), usize>,
     results: Vec<CellResult>,
     include_unclocked: bool,
     want_report: bool,
@@ -259,6 +309,13 @@ pub struct Hier<'a> {
     last_progress: std::time::Instant,
     depth: usize,
     hook: Option<&'a dyn LevelHook>,
+    /// Wall time spent in `cell` calls so far (for own-time accounting).
+    nested: f64,
+    /// Children expanded in an earlier context of the same master: a later
+    /// context starts with them open (each expansion wave costs a flatten, a
+    /// build and an analysis of the whole level; opening a small child is never
+    /// less exact than keeping it closed).
+    open_hint: FxHashMap<String, FxHashSet<String>>,
 }
 
 /// Nets on a path from a stem (`is_stem`, with two or more successors) to a net
@@ -347,6 +404,100 @@ enum Sink<'x> {
     },
 }
 
+/// What closed children drove on a level's nets, kept by name across an
+/// expansion (the level is flattened again, net ids change): the next pass
+/// starts from it instead of finding it again one round at a time. Only values
+/// whose drivers all stay closed are kept; the convergence check still decides.
+#[derive(Default)]
+struct Carry {
+    roots: Vec<String>,
+    /// (net, root index into `roots` or `MULTI`, phase, dynamic, driver paths)
+    clocks: Vec<(String, usize, Option<bool>, bool, Vec<String>)>,
+    reach: Vec<(String, Vec<String>)>,
+}
+
+impl Carry {
+    fn save(ckt: &Circuit, base: &Seeds, seeds: &Seeds, origin: &FxHashMap<u32, Vec<usize>>, open: &FxHashSet<String>) -> Carry {
+        let f = &ckt.flat;
+        let drivers = |n: u32| -> Option<Vec<String>> {
+            let v = origin.get(&n)?;
+            let p: Vec<String> = v.iter().map(|&i| f.instances[i].path.clone()).collect();
+            (!p.is_empty() && p.iter().all(|x| !open.contains(x))).then_some(p)
+        };
+        let in_base: FxHashSet<(u32, usize, Option<bool>)> = base.clocks.iter().map(|&(n, c)| (n, c.root, c.phase)).collect();
+        let base_reach: FxHashSet<u32> = base.reach.iter().copied().collect();
+        let dynamic: FxHashSet<u32> = seeds.dynamic.iter().copied().collect();
+        let mut c = Carry { roots: seeds.roots.clone(), ..Default::default() };
+        for &(n, k) in &seeds.clocks {
+            if in_base.contains(&(n, k.root, k.phase)) {
+                continue;
+            }
+            if let Some(d) = drivers(n) {
+                c.clocks.push((f.name(n).to_string(), k.root, k.phase, dynamic.contains(&n), d));
+            }
+        }
+        for &n in &seeds.reach {
+            if !base_reach.contains(&n) {
+                if let Some(d) = drivers(n) {
+                    c.reach.push((f.name(n).to_string(), d));
+                }
+            }
+        }
+        c
+    }
+
+    fn restore(&self, ckt: &Circuit, seeds: &mut Seeds, origin: &mut FxHashMap<u32, Vec<usize>>) {
+        if self.clocks.is_empty() && self.reach.is_empty() {
+            return;
+        }
+        let f = &ckt.flat;
+        let want: FxHashSet<&str> = self.clocks.iter().map(|x| x.0.as_str()).chain(self.reach.iter().map(|x| x.0.as_str())).collect();
+        let mut id: FxHashMap<&str, u32> = FxHashMap::default();
+        for (k, n) in f.net_names.iter().enumerate() {
+            if want.contains(n.as_str()) {
+                id.insert(n.as_str(), k as u32);
+            }
+        }
+        let closed: FxHashMap<&str, usize> = f.closed.iter().map(|&i| (f.instances[i].path.as_str(), i)).collect();
+        let drivers = |d: &[String]| -> Option<Vec<usize>> { d.iter().map(|p| closed.get(p.as_str()).copied()).collect() };
+        for (net, r, phase, dynamic, d) in &self.clocks {
+            let (Some(&n), Some(di)) = (id.get(net.as_str()), drivers(d)) else { continue };
+            let root = if *r == MULTI {
+                MULTI
+            } else {
+                let name = &self.roots[*r];
+                match seeds.roots.iter().position(|x| x == name) {
+                    Some(x) => x,
+                    None => {
+                        seeds.roots.push(name.clone());
+                        seeds.roots.len() - 1
+                    }
+                }
+            };
+            seeds.clocks.push((n, Clk { root, phase: *phase }));
+            if *dynamic {
+                seeds.dynamic.push(n);
+            }
+            origin.entry(n).or_default().extend(di);
+        }
+        for (net, d) in &self.reach {
+            let (Some(&n), Some(di)) = (id.get(net.as_str()), drivers(d)) else { continue };
+            seeds.reach.push(n);
+            origin.entry(n).or_default().extend(di);
+        }
+        seeds.clocks.sort_by_key(|&(n, c)| (n, c.root, c.phase));
+        seeds.clocks.dedup();
+        seeds.reach.sort();
+        seeds.reach.dedup();
+        seeds.dynamic.sort();
+        seeds.dynamic.dedup();
+        for v in origin.values_mut() {
+            v.sort_unstable();
+            v.dedup();
+        }
+    }
+}
+
 /// Seeds of a level: context ports plus what children drive back.
 struct LevelSeeds {
     seeds: Seeds,
@@ -425,29 +576,34 @@ impl<'a> Hier<'a> {
             last_progress: std::time::Instant::now(),
             depth: 0,
             hook,
+            nested: 0.0,
+            open_hint: FxHashMap::default(),
         };
         h.top_roots = clocks.iter().map(|s| s.split(':').next().unwrap_or("").to_string()).collect();
         let specs = clocks.to_vec();
-        h.top = h.cell(top, &|ckt: &Circuit| {
+        h.top = h.cell(top, FxHashSet::default(), vec![], &|ckt: &Circuit| {
             Seeds::from_specs(ckt, &specs).map_err(|e| format!("{e} (with --hier, --clock names a net of the top cell)"))
         })?;
         Ok(h)
     }
 
-    fn child(&mut self, master: &str, ctx: &Ctx) -> Result<usize, String> {
-        if let Some(&r) = self.memo.get(&(master.to_string(), ctx.clone())) {
+    fn child(&mut self, master: &str, ctx: &Ctx, ctrl_out: Vec<u16>) -> Result<usize, String> {
+        let key = (master.to_string(), ctx.clone(), ctrl_out);
+        if let Some(&r) = self.memo.get(&key) {
             return Ok(r);
         }
         let nslots = ctx.iter().filter_map(|(_, c)| if let PortCtx::Clock { slot, .. } = c { Some(*slot as usize + 1) } else { None }).max().unwrap_or(0);
+        let data0: FxHashSet<String> =
+            ctx.iter().filter_map(|(_, c)| if let PortCtx::Clock { slot, from_data: true, .. } = c { Some(format!("@{slot}")) } else { None }).collect();
         let ctx2 = ctx.clone();
-        let r = self.cell(Some(master), &move |ckt: &Circuit| {
+        let r = self.cell(Some(master), data0, key.2.clone(), &move |ckt: &Circuit| {
             let mut s = Seeds { roots: (0..nslots).map(|i| format!("@{i}")).collect(), ..Default::default() };
             for &(k, c) in &ctx2 {
                 let Some(&n) = ckt.flat.top_ports.get(k as usize) else {
                     continue;
                 };
                 match c {
-                    PortCtx::Clock { slot, phase, dynamic } => {
+                    PortCtx::Clock { slot, phase, dynamic, .. } => {
                         s.clocks.push((n, Clk { root: slot as usize, phase }));
                         if dynamic {
                             s.dynamic.push(n);
@@ -459,15 +615,25 @@ impl<'a> Hier<'a> {
             }
             Ok(s)
         })?;
-        self.memo.insert((master.to_string(), ctx.clone()), r);
+        self.memo.insert(key, r);
         Ok(r)
     }
 
     /// Analyze one cell (master, or the top-level elements when `None`) with
     /// the seeds `base` builds on its circuit; returns its result index.
-    fn cell(&mut self, master: Option<&str>, base: &dyn Fn(&Circuit) -> Result<Seeds, String>) -> Result<usize, String> {
+    fn cell(
+        &mut self,
+        master: Option<&str>,
+        // root names of the context and of children made from data (see
+        // `DerivedRoot::from_data`)
+        mut data_roots: FxHashSet<String>,
+        // ports whose net reaches a latch control outside (see `LevelHook::ctrl_only`)
+        ctrl_out: Vec<u16>,
+        base: &dyn Fn(&Circuit) -> Result<Seeds, String>,
+    ) -> Result<usize, String> {
         self.stats.cells += 1;
         let t_cell = std::time::Instant::now();
+        let nested0 = self.nested;
         let name = master.unwrap_or("(top)");
         if crate::cone::progress() && self.last_progress.elapsed().as_secs() >= 10 {
             self.last_progress = std::time::Instant::now();
@@ -480,7 +646,16 @@ impl<'a> Hier<'a> {
         }
         self.depth += 1;
         let mut flattens = 0usize;
-        let mut open: FxHashSet<String> = FxHashSet::default();
+        let mut open: FxHashSet<String> = master.and_then(|m| self.open_hint.get(m).cloned()).unwrap_or_default();
+        // what closed children drove before the last expansion, by name (see `Carry`)
+        let mut carry = Carry::default();
+        // per-step time of this level (children's own steps are counted in theirs)
+        let mut ph = [0f64; 7];
+        let mut tp = std::time::Instant::now();
+        let lap = |ph: &mut [f64; 7], k: usize, tp: &mut std::time::Instant| {
+            ph[k] += tp.elapsed().as_secs_f64();
+            *tp = std::time::Instant::now();
+        };
         loop {
             let sizes = &self.sizes;
             let flat = self.lib.flatten_with(master, self.cfg, &|path, m, _| {
@@ -493,15 +668,18 @@ impl<'a> Hier<'a> {
                 }
             })?;
             flattens += 1;
+            lap(&mut ph, 0, &mut tp);
             self.stats.max_devices = self.stats.max_devices.max(flat.devices.len());
             self.stats.max_nets = self.stats.max_nets.max(flat.net_names.len());
             let hints = summary::level_hints(&flat, &self.sums, master.and_then(|m| self.sums.get(m)), &self.chan_ports, &self.gate_ports);
             let ckt = Circuit::build_hinted(flat, self.cfg, self.cache, &hints);
+            lap(&mut ph, 1, &mut tp);
             // a big level can take a while inside one analysis: say which one
-            if crate::cone::progress() && ckt.flat.devices.len() >= 200_000 {
+            if crate::cone::progress() && (ckt.flat.devices.len() >= 200_000 || ckt.flat.closed.len() + open.len() >= 20_000) {
                 eprintln!(
-                    "[hier] analyzing {name} (depth {}): {} devices, {} nets, {} closed children, RSS {} MB",
+                    "[hier] analyzing {name} (depth {}, pass {flattens}, {} expanded): {} devices, {} nets, {} closed children, RSS {} MB",
                     self.depth - 1,
+                    open.len(),
                     ckt.flat.devices.len(),
                     ckt.flat.net_names.len(),
                     ckt.flat.closed.len(),
@@ -510,17 +688,25 @@ impl<'a> Hier<'a> {
             }
             let b = base(&ckt)?;
             let nslots = b.roots.len();
+            // nets from which a latch control can be reached, here or outside
+            let ctrl: Vec<bool> =
+                if self.hook.is_some_and(|h| h.ctrl_only()) { summary::ctrl_reach(&ckt, &self.sums, &ctrl_out) } else { vec![] };
             let mut lv = LevelSeeds { seeds: b.clone(), nslots };
             let mut rounds = 0;
             // which closed instances seeded each net last round
             let mut origin: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
+            carry.restore(&ckt, &mut lv.seeds, &mut origin);
             // roots the hook derived (seeded from the next analysis on)
             let mut lvd = LevelDerived::default();
             let mut derived: Vec<Derived> = vec![];
+            let mut own_data: FxHashSet<String> = FxHashSet::default();
+            let mut root_names: Vec<String> = vec![];
             // per closed instance (index into flat.closed): analyzed child result and its slot map
             let (rep, boxes) = loop {
                 let rep = analyze_seeded(&ckt, &lv.seeds, &derived);
-                let opens = self.wanted_opens(&ckt, &rep);
+                lap(&mut ph, 2, &mut tp);
+                let opens = self.wanted_opens(&ckt, &rep, &ctrl);
+                lap(&mut ph, 3, &mut tp);
                 if !opens.is_empty() {
                     let before = open.len();
                     for i in opens {
@@ -528,25 +714,46 @@ impl<'a> Hier<'a> {
                     }
                     if open.len() > before {
                         self.stats.opened += open.len() - before;
+                        carry = Carry::save(&ckt, &b, &lv.seeds, &origin, &open);
                         break (rep, None);
                     }
                 }
                 if let Some(h) = self.hook {
-                    let d = h.derive(master, &ckt, &rep);
+                    // the search sees the level without its own derived roots,
+                    // as a flat run searches before seeding any
+                    let rep0;
+                    let search = if derived.is_empty() {
+                        &rep
+                    } else {
+                        rep0 = analyze_seeded(&ckt, &lv.seeds, &[]);
+                        &rep0
+                    };
+                    let fd: Vec<bool> = search.roots.iter().map(|r| data_roots.contains(r)).collect();
+                    let d = h.derive(master, &ckt, search, &rep, &fd, &ctrl);
+                    lap(&mut ph, 6, &mut tp);
                     let same = d.roots.len() == derived.len()
                         && d.roots.iter().zip(&derived).all(|(a, b)| a.derived.net == b.net && a.derived.name == b.name);
                     lvd = d;
                     if !same && rounds < MAX_ROUNDS {
                         derived = lvd.roots.iter().map(|r| r.derived.clone()).collect();
+                        own_data = lvd.roots.iter().filter(|r| r.from_data).map(|r| r.derived.name.clone()).collect();
                         rounds += 1;
                         continue;
                     }
                 }
-                let (next, boxes, org) = self.children(&ckt, &rep, &b, &origin)?;
+                let nested = self.nested;
+                let (next, boxes, org, names) = self.children(&ckt, &rep, &b, &origin, &mut data_roots, &own_data, &ctrl)?;
+                // own time only: the children's levels add theirs themselves
+                ph[4] += tp.elapsed().as_secs_f64() - (self.nested - nested);
+                tp = std::time::Instant::now();
                 origin = org;
+                root_names = names;
                 if next == lv.seeds || rounds >= MAX_ROUNDS {
                     if rounds >= MAX_ROUNDS {
                         self.stats.unconverged += 1;
+                        if self.stats.unconverged_cells.len() < 20 {
+                            self.stats.unconverged_cells.push(name.to_string());
+                        }
                     }
                     break (rep, Some(boxes));
                 }
@@ -554,9 +761,28 @@ impl<'a> Hier<'a> {
                 rounds += 1;
             };
             let Some(boxes) = boxes else { continue };
-            let r = self.finish(master, &ckt, &rep, lv.nslots, boxes, &lvd);
+            let r = self.finish(master, &ckt, &rep, lv.nslots, boxes, &lvd, &root_names, &data_roots);
+            if let Some(m) = master {
+                if !open.is_empty() {
+                    self.open_hint.entry(m.to_string()).or_default().extend(open.iter().cloned());
+                }
+            }
+            lap(&mut ph, 5, &mut tp);
+            for k in 0..7 {
+                self.stats.phase[k] += ph[k];
+            }
             self.results.push(r);
             self.depth -= 1;
+            let total = t_cell.elapsed().as_secs_f64();
+            let own = total - (self.nested - nested0);
+            self.nested = nested0 + total;
+            const KEEP: usize = 12;
+            let sl = &mut self.stats.slowest;
+            if sl.len() < KEEP || sl.last().is_some_and(|x| x.0 < own) {
+                sl.push((own, name.to_string(), ckt.flat.devices.len(), ckt.flat.net_names.len(), ckt.flat.closed.len(), flattens, rounds));
+                sl.sort_by(|a, b| b.0.total_cmp(&a.0));
+                sl.truncate(KEEP);
+            }
             // own time only would need bookkeeping; this includes children analyzed first
             if crate::cone::progress() && t_cell.elapsed().as_secs_f64() >= 5.0 {
                 eprintln!(
@@ -575,7 +801,7 @@ impl<'a> Hier<'a> {
 
     /// Closed children to expand into this level: small ones that a clocked
     /// channel-connected component or a clock-touched loop crosses into.
-    fn wanted_opens(&self, ckt: &Circuit, rep: &Report) -> Vec<usize> {
+    fn wanted_opens(&self, ckt: &Circuit, rep: &Report, ctrl: &[bool]) -> Vec<usize> {
         let f = &ckt.flat;
         let nn = f.net_names.len();
         let sup = &f.is_supply;
@@ -623,6 +849,53 @@ impl<'a> Hier<'a> {
             }
         }
         let small = |i: usize| self.sizes.get(&f.instances[i].master).is_some_and(|&n| n <= OPEN_LIMIT);
+        // nets with exactly one complete static gate output on them (a closed
+        // child's port, or a gate of this level) and no other device to a rail:
+        // every pass device leaving such a net is cut there in a flat build too,
+        // so no CCC continues across it (a gate cell driving the TG input of a
+        // flop cell: neither needs expanding)
+        let mut st_out = vec![0u8; nn];
+        for &i in &f.closed {
+            let inst = &f.instances[i];
+            if let Some(s) = self.sums.get(&inst.master) {
+                for &k in &s.static_out {
+                    if let Some(&(_, p)) = inst.ports.get(k as usize) {
+                        st_out[p as usize] = st_out[p as usize].saturating_add(1);
+                    }
+                }
+            }
+        }
+        // channel devices of this level on each net
+        let mut level_chan = vec![0u32; nn];
+        for d in &f.devices {
+            match d.kind {
+                DevKind::Mos => {
+                    level_chan[d.pins[0] as usize] += 1;
+                    level_chan[d.pins[2] as usize] += 1;
+                }
+                DevKind::Res => {
+                    level_chan[d.pins[0] as usize] += 1;
+                    level_chan[d.pins[1] as usize] += 1;
+                }
+                DevKind::Cap => {}
+            }
+        }
+        // closed children's channel ports on each net that are not plain pass inputs
+        let mut other_chan = vec![0u32; nn];
+        for &i in &f.closed {
+            let inst = &f.instances[i];
+            let s = self.sums.get(&inst.master);
+            for (k, &(_, p)) in inst.ports.iter().enumerate() {
+                let k16 = k as u16;
+                if cp(i, k) && !s.is_some_and(|s| s.static_out.contains(&k16) || s.pass_in.contains(&k16)) {
+                    other_chan[p as usize] += 1;
+                }
+            }
+        }
+        let cut_net = |p: u32| {
+            let p = p as usize;
+            st_out[p] == 1 && other_chan[p] == 0 && level_chan[p] == 0
+        };
         let mut out = vec![];
         let mut want = vec![false; f.closed.len()];
         for (bi, &i) in f.closed.iter().enumerate() {
@@ -642,7 +915,7 @@ impl<'a> Hier<'a> {
             }
             // CCC split across the boundary (another channel on the net here) with a clock in it
             let split = f.instances[i].ports.iter().enumerate().any(|(k, &(_, p))| {
-                !sup[p as usize] && cp(i, k) && chan[p as usize] >= 2 && (warm[p as usize] || box_clocked[bi])
+                !sup[p as usize] && cp(i, k) && chan[p as usize] >= 2 && (warm[p as usize] || box_clocked[bi]) && !cut_net(p)
             });
             if split && small(i) {
                 want[bi] = true;
@@ -703,39 +976,74 @@ impl<'a> Hier<'a> {
                 want[bi] = true;
             }
         }
-        // drivers of the window inputs of a loop a clock touches or reaches: the
-        // window check needs the logic in front of the loop (CK / CKB from one
-        // inverter are not independent inputs of a level shifter)
-        let mut win = vec![false; nn];
-        for l in &rep.loops {
-            let touched = l.nets.iter().chain(&l.window_inputs).any(|&n| clocked(n) || rep.reach_top[n as usize]);
-            if touched {
-                for &w in &l.window_inputs {
-                    win[w as usize] = true;
+        // drivers of the window inputs of a loop a clock touches or reaches, when
+        // two of those inputs may be correlated through them: the window check
+        // takes its inputs as independent, but CK / CKB made by one inverter cell
+        // (or two cells fed from one net) are not (a level shifter would look
+        // like it can hold a forbidden state). Window inputs whose drivers share
+        // no net with another window input are independent as seen from here,
+        // and their drivers stay closed (a flop's D from a gate cell).
+        let mut drivers_of: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
+        for (bi, &i) in f.closed.iter().enumerate() {
+            if !small(i) {
+                continue;
+            }
+            for (k, &(_, p)) in f.instances[i].ports.iter().enumerate() {
+                if !sup[p as usize] && cp(i, k) {
+                    drivers_of.entry(p).or_default().push(bi);
                 }
             }
         }
-        for (bi, &i) in f.closed.iter().enumerate() {
-            if !want[bi]
-                && small(i)
-                && f.instances[i].ports.iter().enumerate().any(|(k, &(_, p))| !sup[p as usize] && win[p as usize] && cp(i, k))
-            {
-                want[bi] = true;
+        for l in &rep.loops {
+            let touched = l.nets.iter().chain(&l.window_inputs).any(|&n| clocked(n) || rep.reach_top[n as usize]);
+            if !touched || l.window_inputs.len() < 2 {
+                continue;
+            }
+            // source nets of each window input: itself + its closed drivers' nets
+            let srcs: Vec<(u32, Vec<u32>)> = l
+                .window_inputs
+                .iter()
+                .filter(|&&w| !sup[w as usize])
+                .map(|&w| {
+                    let mut v = vec![w];
+                    for &bi in drivers_of.get(&w).into_iter().flatten() {
+                        v.extend(f.instances[f.closed[bi]].ports.iter().map(|x| x.1).filter(|&q| !sup[q as usize]));
+                    }
+                    v.sort_unstable();
+                    v.dedup();
+                    (w, v)
+                })
+                .collect();
+            for (x, (w, sw)) in srcs.iter().enumerate() {
+                let Some(ds) = drivers_of.get(w) else { continue };
+                let correlated = srcs.iter().enumerate().any(|(y, (_, so))| y != x && so.iter().any(|q| sw.binary_search(q).is_ok()));
+                if correlated {
+                    for &bi in ds {
+                        want[bi] = true;
+                    }
+                }
             }
         }
+        let to_ctrl = |n: u32| ctrl.get(n as usize).copied().unwrap_or(true);
         match self.hook.map(|h| h.open_small()).unwrap_or(OpenSmall::No) {
             OpenSmall::No => {}
+            // with `ctrl` (the hook looks only at what can control a latch): only
+            // children on nets that reach a latch control
             OpenSmall::Reconvergent => {
-                let on = reconvergent_paths(&adj, nn, |n| !sup[n as usize] && clocked(n), RECONV_DEPTH);
+                // paths that stop at storage, as the pulse search's (a clock
+                // reaching a flop's CK and, through a flop before it, its D is
+                // not a pulse generator)
+                let comb = summary::comb_graph(ckt, &self.sums);
+                let on = reconvergent_paths(&comb, nn, |n| !sup[n as usize] && clocked(n) && to_ctrl(n), RECONV_DEPTH);
                 for (bi, &i) in f.closed.iter().enumerate() {
-                    if !want[bi] && small(i) && f.instances[i].ports.iter().any(|&(_, p)| !sup[p as usize] && on[p as usize]) {
+                    if !want[bi] && small(i) && f.instances[i].ports.iter().any(|&(_, p)| !sup[p as usize] && on[p as usize] && to_ctrl(p)) {
                         want[bi] = true;
                     }
                 }
             }
             OpenSmall::All => {
                 for (bi, &i) in f.closed.iter().enumerate() {
-                    if small(i) {
+                    if small(i) && f.instances[i].ports.iter().any(|&(_, p)| !sup[p as usize] && to_ctrl(p)) {
                         want[bi] = true;
                     }
                 }
@@ -785,7 +1093,15 @@ impl<'a> Hier<'a> {
     }
 
     /// Analyze the closed children a clock reaches; return the next seeds of
-    /// this level (base + what the children drive) and the analyzed children.
+    /// this level (base + what the children drive), the analyzed children, the
+    /// child that put each value on a net, and the level's roots (`rep.roots`,
+    /// then roots first seen from children this round; box slot maps index it).
+    ///
+    /// Within one call, what a child drives is passed straight to the children on
+    /// the same net (a worklist), so a clock through a chain of closed cells (the
+    /// buffer cells of a clock tree, all at one level) goes down the whole chain
+    /// in one round. Only logic of the level itself between two children needs
+    /// another analysis round.
     #[allow(clippy::type_complexity)]
     fn children(
         &mut self,
@@ -793,16 +1109,52 @@ impl<'a> Hier<'a> {
         rep: &Report,
         base: &Seeds,
         origin: &FxHashMap<u32, Vec<usize>>,
-    ) -> Result<(Seeds, Vec<(usize, usize, Vec<usize>)>, FxHashMap<u32, Vec<usize>>), String> {
+        data_roots: &mut FxHashSet<String>,
+        own_data: &FxHashSet<String>,
+        ctrl: &[bool],
+    ) -> Result<(Seeds, Vec<(usize, usize, Vec<usize>)>, FxHashMap<u32, Vec<usize>>, Vec<String>), String> {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Out {
+            Clock(usize, Option<bool>, bool),
+            Multi,
+            Reached,
+        }
         let f = &ckt.flat;
         let sup = &f.is_supply;
-        let mut next = base.clone();
-        let mut boxes = vec![];
-        let mut org: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
-        let mut reach_set: FxHashSet<u32> = next.reach.iter().copied().collect();
-        let mut dyn_set: FxHashSet<u32> = next.dynamic.iter().copied().collect();
+        let nb = f.closed.len();
         let in_base: FxHashSet<u32> = base.clocks.iter().map(|x| x.0).chain(base.reach.iter().copied()).collect();
-        for &i in &f.closed {
+        // roots in one index space: the analysis' roots, then new ones from children
+        let mut names: Vec<String> = rep.roots.clone();
+        // values children drove this call on nets the analysis has no clock on
+        let mut over: FxHashMap<u32, (Clk, bool)> = FxHashMap::default();
+        let mut over_reach: FxHashSet<u32> = FxHashSet::default();
+        let mut over_org: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
+        let mut on_net: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
+        for (bi, &i) in f.closed.iter().enumerate() {
+            for &(_, p) in &f.instances[i].ports {
+                if !sup[p as usize] {
+                    let v = on_net.entry(p).or_default();
+                    if v.last() != Some(&bi) {
+                        v.push(bi);
+                    }
+                }
+            }
+        }
+        let mut last_ctx: Vec<Option<(Ctx, Vec<usize>, bool)>> = vec![None; nb];
+        let mut result: Vec<Option<(usize, Vec<usize>)>> = vec![None; nb];
+        let mut outs: Vec<Vec<(u32, Out)>> = vec![vec![]; nb];
+        let mut queue: std::collections::VecDeque<usize> = (0..nb).collect();
+        let mut queued = vec![true; nb];
+        // values only grow (none -> reached -> clock -> multi), so this ends; the
+        // cap is a guard against a bug, not a limit expected to be hit
+        let mut budget = nb.saturating_mul(8).max(1024);
+        while let Some(bi) = queue.pop_front() {
+            queued[bi] = false;
+            if budget == 0 {
+                break;
+            }
+            budget -= 1;
+            let i = f.closed[bi];
             let inst = &f.instances[i];
             // context: parent root -> slot in first-seen order
             let mut slot_of: Vec<usize> = vec![];
@@ -813,14 +1165,26 @@ impl<'a> Hier<'a> {
                 if sup[p as usize] {
                     continue;
                 }
+                let rc = rep.clocks.get(&p).copied();
                 // a value only this child put on the net (its own output) is not its context
-                if !in_base.contains(&p)
-                    && ckt.ccc_of[p as usize].is_none()
-                    && origin.get(&p).is_some_and(|v| v.iter().all(|&j| j == i))
-                {
+                if rc.is_some() || rep.reach_top[p as usize] {
+                    if !in_base.contains(&p)
+                        && ckt.ccc_of[p as usize].is_none()
+                        && origin.get(&p).is_some_and(|v| v.iter().all(|&j| j == i))
+                    {
+                        continue;
+                    }
+                } else if over_org.get(&p).is_some_and(|v| v.iter().all(|&j| j == bi)) {
                     continue;
                 }
-                if let Some(c) = rep.clocks.get(&p) {
+                let (c, dynamic) = match rc {
+                    Some(c) => (Some(c), rep.dynamic.contains(&p)),
+                    None => match over.get(&p) {
+                        Some(&(c, d)) => (Some(c), d),
+                        None => (None, false),
+                    },
+                };
+                if let Some(c) = c {
                     any_clock = true;
                     let pc = if c.root == MULTI {
                         PortCtx::Multi
@@ -829,99 +1193,188 @@ impl<'a> Hier<'a> {
                             slot_of.push(c.root);
                             slot_of.len() - 1
                         });
-                        PortCtx::Clock { slot: s as u16, phase: c.phase, dynamic: rep.dynamic.contains(&p) }
+                        let fd = names.get(c.root).is_some_and(|r| data_roots.contains(r) || own_data.contains(r));
+                        PortCtx::Clock { slot: s as u16, phase: c.phase, dynamic, from_data: fd }
                     };
                     ctx.push((k as u16, pc));
-                } else if rep.reach_top[p as usize] {
+                } else if rep.reach_top[p as usize] || over_reach.contains(&p) {
                     any_reach = true;
                     ctx.push((k as u16, PortCtx::Reached));
                 }
             }
+            // slot maps are part of the key: the same shape on other roots is
+            // another use of the same result, but its outputs name other roots
+            let key = (ctx.clone(), slot_of.clone(), any_clock || any_reach);
+            if last_ctx[bi].as_ref() == Some(&key) {
+                continue;
+            }
+            last_ctx[bi] = Some(key);
             let sum = self.sums.get(&inst.master);
             let osc = sum.is_some_and(|s| s.osc);
+            let mut new_outs: Vec<(u32, Out)> = vec![];
             if !(any_clock || (osc && any_reach)) {
+                result[bi] = None;
                 // reachability through the child's summary
                 if any_reach || any_clock {
                     if let Some(s) = sum {
                         for &(a, b) in &s.reach {
                             let (Some(pa), Some(pb)) = (inst.ports.get(a as usize), inst.ports.get(b as usize)) else { continue };
-                            if rep.reach_top[pa.1 as usize] && !sup[pb.1 as usize] {
-                                if reach_set.insert(pb.1) {
-                                    next.reach.push(pb.1);
-                                }
-                                org.entry(pb.1).or_default().push(i);
+                            let ra = rep.reach_top[pa.1 as usize] || over_reach.contains(&pa.1) || over.contains_key(&pa.1);
+                            if ra && !sup[pb.1 as usize] {
+                                new_outs.push((pb.1, Out::Reached));
                             }
                         }
                     }
                 }
-                continue;
-            }
-            if !self.lib.has(&inst.master) || self.cfg.is_blackbox(&inst.master) {
-                continue;
-            }
-            let master = inst.master.clone();
-            let r = self.child(&master, &ctx)?;
-            // the child's port values, in this level's roots
-            for (k, po) in self.results[r].outputs.clone() {
-                // a context port comes back as it went in
-                if ctx.iter().any(|&(c, _)| c == k) {
+            } else {
+                if !self.lib.has(&inst.master) || self.cfg.is_blackbox(&inst.master) {
                     continue;
                 }
-                let Some(&(_, p)) = inst.ports.get(k as usize) else {
-                    continue;
+                let master = inst.master.clone();
+                let co: Vec<u16> = if ctrl.is_empty() {
+                    vec![]
+                } else {
+                    inst.ports.iter().enumerate().filter(|&(_, &(_, p))| !sup[p as usize] && ctrl[p as usize]).map(|(k, _)| k as u16).collect()
                 };
-                if sup[p as usize] {
-                    continue;
+                let r = self.child(&master, &ctx, co)?;
+                // the child's port values, in this level's roots
+                for (k, po) in self.results[r].outputs.clone() {
+                    // a context port comes back as it went in
+                    if ctx.iter().any(|&(c, _)| c == k) {
+                        continue;
+                    }
+                    let Some(&(_, p)) = inst.ports.get(k as usize) else {
+                        continue;
+                    };
+                    if sup[p as usize] {
+                        continue;
+                    }
+                    new_outs.push((
+                        p,
+                        match po {
+                            PortOut::Clock { root, phase, dynamic } => {
+                                let ri = match root {
+                                    RootRef::Ctx(s) => slot_of[s as usize],
+                                    RootRef::Local(name) => {
+                                        let full = format!("{}/{}", inst.path, name);
+                                        if self.results[r].data_roots.contains(&name) {
+                                            data_roots.insert(full.clone());
+                                        }
+                                        match names.iter().position(|x| *x == full) {
+                                            Some(x) => x,
+                                            None => {
+                                                names.push(full);
+                                                names.len() - 1
+                                            }
+                                        }
+                                    }
+                                };
+                                Out::Clock(ri, phase, dynamic)
+                            }
+                            PortOut::Multi => Out::Multi,
+                            PortOut::Reached => Out::Reached,
+                        },
+                    ));
                 }
+                result[bi] = Some((r, slot_of));
+            }
+            // pass new values on to the other children on those nets
+            for &(p, o) in &new_outs {
+                let mut changed = false;
+                match o {
+                    Out::Reached => {
+                        if !rep.reach_top[p as usize] && !rep.clocks.contains_key(&p) && over_reach.insert(p) {
+                            changed = true;
+                        }
+                    }
+                    Out::Clock(..) | Out::Multi if rep.clocks.contains_key(&p) => {}
+                    _ => {
+                        let c = match o {
+                            Out::Clock(ri, phase, _) => Clk { root: ri, phase },
+                            _ => Clk { root: MULTI, phase: None },
+                        };
+                        let d = matches!(o, Out::Clock(_, _, true));
+                        match over.get_mut(&p) {
+                            None => {
+                                over.insert(p, (c, d));
+                                changed = true;
+                            }
+                            Some(x) => {
+                                // two drivers, two clocks: several roots
+                                let merged = if x.0 == c { c } else if x.0.root == c.root { Clk { root: c.root, phase: None } } else { Clk { root: MULTI, phase: None } };
+                                if merged != x.0 || (d && !x.1) {
+                                    *x = (merged, x.1 || d);
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                let og = over_org.entry(p).or_default();
+                if !og.contains(&bi) {
+                    og.push(bi);
+                    changed = true;
+                }
+                if changed {
+                    for &bj in on_net.get(&p).into_iter().flatten() {
+                        if bj != bi && !queued[bj] {
+                            queued[bj] = true;
+                            queue.push_back(bj);
+                        }
+                    }
+                }
+            }
+            outs[bi] = new_outs;
+        }
+        // next seeds from each child's final outputs, in instance order
+        let mut next = base.clone();
+        let mut org: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
+        let mut reach_set: FxHashSet<u32> = next.reach.iter().copied().collect();
+        let mut dyn_set: FxHashSet<u32> = next.dynamic.iter().copied().collect();
+        let mut boxes = vec![];
+        for bi in 0..nb {
+            let i = f.closed[bi];
+            for &(p, o) in &outs[bi] {
                 org.entry(p).or_default().push(i);
-                match po {
-                    PortOut::Clock { root, phase, dynamic } => {
+                match o {
+                    Out::Clock(ri, phase, dynamic) => {
                         if dynamic && dyn_set.insert(p) {
                             next.dynamic.push(p);
                         }
-                        let ri = match root {
-                            // any root beyond the context slots (a child's root seeded last
-                            // round, an oscillator or derived root of this level): by name,
-                            // since `next` starts again from the context slots
-                            RootRef::Ctx(s) if slot_of[s as usize] >= base.roots.len() => {
-                                let name = &rep.roots[slot_of[s as usize]];
-                                match next.roots.iter().position(|x| x == name) {
-                                    Some(x) => x,
-                                    None => {
-                                        next.roots.push(name.clone());
-                                        next.roots.len() - 1
-                                    }
-                                }
-                            }
-                            RootRef::Ctx(s) => slot_of[s as usize],
-                            RootRef::Local(name) => {
-                                let full = format!("{}/{}", inst.path, name);
-                                match next.roots.iter().position(|x| *x == full) {
-                                    Some(x) => x,
-                                    None => {
-                                        next.roots.push(full);
-                                        next.roots.len() - 1
-                                    }
+                        // any root beyond the base slots (a child's root seeded last
+                        // round, an oscillator or derived root of this level, a new
+                        // child root): by name, since `next` starts from the base
+                        let ri = if ri < base.roots.len() {
+                            ri
+                        } else {
+                            let name = &names[ri];
+                            match next.roots.iter().position(|x| x == name) {
+                                Some(x) => x,
+                                None => {
+                                    next.roots.push(name.clone());
+                                    next.roots.len() - 1
                                 }
                             }
                         };
                         next.clocks.push((p, Clk { root: ri, phase }));
                     }
-                    PortOut::Multi => next.clocks.push((p, Clk { root: MULTI, phase: None })),
-                    PortOut::Reached => {
+                    Out::Multi => next.clocks.push((p, Clk { root: MULTI, phase: None })),
+                    Out::Reached => {
                         if reach_set.insert(p) {
                             next.reach.push(p);
                         }
                     }
                 }
             }
-            boxes.push((i, r, slot_of));
+            if let Some((r, slot_of)) = result[bi].take() {
+                boxes.push((i, r, slot_of));
+            }
         }
         next.clocks.sort_by_key(|&(n, c)| (n, c.root, c.phase));
         next.clocks.dedup();
         next.reach.sort();
         next.dynamic.sort();
-        Ok((next, boxes, org))
+        Ok((next, boxes, org, names))
     }
 
     fn finish(
@@ -932,10 +1385,17 @@ impl<'a> Hier<'a> {
         nslots: usize,
         boxes: Vec<(usize, usize, Vec<usize>)>,
         lvd: &LevelDerived,
+        names: &[String],
+        data_roots: &FxHashSet<String>,
     ) -> CellResult {
         let f = &ckt.flat;
-        let nm = |n: u32| f.name(n).to_string();
-        let rref = |r: usize| -> RootRef { if r < nslots { RootRef::Ctx(r as u16) } else { RootRef::Local(rep.roots[r].clone()) } };
+        // one shared string per net of this level (a net is named by many
+        // latches and child ports; results stay in memory for the whole run)
+        let pool: std::cell::RefCell<FxHashMap<u32, Name>> = Default::default();
+        let nm = |n: u32| -> Name { pool.borrow_mut().entry(n).or_insert_with(|| Name::from(f.name(n))).clone() };
+        let nm_s = |n: u32| f.name(n).to_string();
+        let pool_class: std::cell::RefCell<FxHashMap<String, Name>> = Default::default();
+        let rref = |r: usize| -> RootRef { if r < nslots { RootRef::Ctx(r as u16) } else { RootRef::Local(names.get(r).unwrap_or(&rep.roots[r]).clone()) } };
         let port_of: FxHashMap<u32, u16> = f.top_ports.iter().enumerate().map(|(k, &n)| (n, k as u16)).collect();
         // readers of a net at this level: outputs of CCCs here, reach pairs of closed children
         // (a net nobody reads is no output, as in a flat run)
@@ -975,7 +1435,7 @@ impl<'a> Hier<'a> {
             .map(|r| {
                 storage_ports.extend(r.storage.iter().filter_map(|n| port_of.get(n).copied()));
                 HLatch {
-                    class: r.class.clone(),
+                    class: { let c: &str = &r.class; pool_class.borrow_mut().entry(c.to_string()).or_insert_with(|| Name::from(c)).clone() },
                     root: r.root.map(rref),
                     transparent_when: r.transparent_when,
                     ctrl: r.ctrl.iter().map(|c| HCtrl { net: nm(c.net), root: c.root.map(rref), inverted: c.inverted }).collect(),
@@ -1007,13 +1467,42 @@ impl<'a> Hier<'a> {
                 }
             })
             .collect();
-        let readers = |n: u32| -> Vec<String> {
+        let readers = |n: u32| -> Vec<Name> {
             let mut v: Vec<u32> = ckt.out_adj[n as usize].iter().map(|&e| ckt.edges[e].to).filter(|&t| t != n).collect();
             v.extend(box_reach.get(&n).into_iter().flatten().copied());
             v.sort();
             v.dedup();
             v.into_iter().map(nm).collect()
         };
+        // channel connections here: devices, and closed children's channel ports
+        let mut chan_here = vec![0u32; f.net_names.len()];
+        for d in &f.devices {
+            match d.kind {
+                DevKind::Mos => {
+                    chan_here[d.pins[0] as usize] += 1;
+                    chan_here[d.pins[2] as usize] += 1;
+                }
+                DevKind::Res => {
+                    chan_here[d.pins[0] as usize] += 1;
+                    chan_here[d.pins[1] as usize] += 1;
+                }
+                DevKind::Cap => {}
+            }
+        }
+        // closed children that pass a signal on from a net (a reach pair from that
+        // port: a TG cell's input, a gate input inside)
+        let mut box_pass = vec![false; f.net_names.len()];
+        for &i in &f.closed {
+            let inst = &f.instances[i];
+            if let Some(sm) = self.sums.get(&inst.master) {
+                for &(a, _) in &sm.reach {
+                    if let Some(&(_, p)) = inst.ports.get(a as usize) {
+                        box_pass[p as usize] = true;
+                    }
+                }
+            }
+        }
+        let unread_net = |p: u32| !read(p) && chan_here[p as usize] == 0 && !box_pass[p as usize];
         let mut out_boxes = vec![];
         for (i, r, slot_of) in boxes {
             let inst = &f.instances[i];
@@ -1033,6 +1522,7 @@ impl<'a> Hier<'a> {
                 roots: slot_of.iter().map(|&x| rref(x)).collect(),
                 result: r,
                 port_out,
+                unread: inst.ports.iter().enumerate().filter(|&(_, &(_, p))| !f.is_supply[p as usize] && unread_net(p)).map(|(k, _)| k as u16).collect(),
             });
         }
         storage_ports.sort();
@@ -1070,13 +1560,13 @@ impl<'a> Hier<'a> {
                         (
                             k.clone(),
                             match v {
-                                Field::Net(n) => HField::Net(nm(*n)),
+                                Field::Net(n) => HField::Net(nm_s(*n)),
                                 Field::Text(parts) => HField::Text(
                                     parts
                                         .iter()
                                         .map(|p| match p {
                                             TextPart::Lit(t) => Err(t.clone()),
-                                            TextPart::Net(n) => Ok(nm(*n)),
+                                            TextPart::Net(n) => Ok(nm_s(*n)),
                                         })
                                         .collect(),
                                 ),
@@ -1105,6 +1595,12 @@ impl<'a> Hier<'a> {
             any_latch,
             derived,
             any_derived,
+            data_roots: data_roots
+                .iter()
+                .filter(|r| !r.starts_with('@'))
+                .cloned()
+                .chain(lvd.roots.iter().filter(|d| d.from_data).map(|d| d.derived.name.clone()))
+                .collect(),
         }
     }
 
@@ -1190,7 +1686,7 @@ impl<'a> Hier<'a> {
         root_review: &FxHashMap<String, Vec<String>>,
         used: &mut FxHashSet<String>,
     ) -> std::io::Result<usize> {
-        let ports: FxHashMap<String, (String, Vec<String>)> = FxHashMap::default();
+        let ports: FxHashMap<String, (String, Vec<String>, bool)> = FxHashMap::default();
         let mut n = 0;
         let mut sink = Sink::Latches { w, count: &mut n, root_review, used };
         self.emit(self.top, "", &ports, &self.top_roots, &mut sink)?;
@@ -1200,7 +1696,7 @@ impl<'a> Hier<'a> {
     /// Every root a [`LevelHook`] derived, per instance: (full root name, JSON
     /// record line, review tags). Net names are flat, as in the latch records.
     pub fn derived_roots(&self) -> Vec<(String, String, Vec<String>)> {
-        let ports: FxHashMap<String, (String, Vec<String>)> = FxHashMap::default();
+        let ports: FxHashMap<String, (String, Vec<String>, bool)> = FxHashMap::default();
         let mut out = vec![];
         let mut sink = Sink::Roots { out: &mut out };
         let _ = self.emit(self.top, "", &ports, &self.top_roots, &mut sink);
@@ -1211,13 +1707,13 @@ impl<'a> Hier<'a> {
         &self,
         rid: usize,
         prefix: &str,
-        ports: &FxHashMap<String, (String, Vec<String>)>,
+        ports: &FxHashMap<String, (String, Vec<String>, bool)>,
         roots: &[String],
         sink: &mut Sink,
     ) -> std::io::Result<()> {
         let r = &self.results[rid];
         let map = |n: &str| -> String {
-            if let Some((g, _)) = ports.get(n) {
+            if let Some((g, _, _)) = ports.get(n) {
                 g.clone()
             } else if self.lib.is_global(n) {
                 n.to_string()
@@ -1266,9 +1762,9 @@ impl<'a> Hier<'a> {
                 .map(|(n, c)| format!("{{\"net\":{},\"root\":{},\"inverted\":{}}}", js(n), jroot(&c.root), opt(c.inverted)))
                 .collect::<Vec<_>>()
                 .join(",");
-            let mut out: Vec<String> = l.out.iter().map(|x| map(x)).collect();
+            let mut out: Vec<String> = l.out.iter().filter(|x| !ports.get(&***x).is_some_and(|p| p.2)).map(|x| map(x)).collect();
             for s in &l.storage {
-                if let Some((_, extra)) = ports.get(s) {
+                if let Some((_, extra, _)) = ports.get(&**s) {
                     out.extend(extra.iter().cloned());
                 }
             }
@@ -1315,7 +1811,7 @@ impl<'a> Hier<'a> {
                 continue;
             }
             let cprefix = format!("{prefix}{}/", b.path);
-            let mut cports: FxHashMap<String, (String, Vec<String>)> = FxHashMap::default();
+            let mut cports: FxHashMap<String, (String, Vec<String>, bool)> = FxHashMap::default();
             for (k, net) in &b.ports {
                 let Some(local) = child.port_names.get(*k as usize) else {
                     continue;
@@ -1324,10 +1820,12 @@ impl<'a> Hier<'a> {
                 if let Some((_, v)) = b.port_out.iter().find(|(pk, _)| pk == k) {
                     extra.extend(v.iter().map(|x| map(x)));
                 }
-                if let Some((_, up)) = ports.get(net) {
+                let mut unread = b.unread.contains(k);
+                if let Some((_, up, u)) = ports.get(&**net) {
                     extra.extend(up.iter().cloned());
+                    unread |= *u;
                 }
-                cports.insert(local.clone(), (map(net), extra));
+                cports.insert(local.to_string(), (map(net), extra, unread));
             }
             let croots: Vec<String> = b.roots.iter().map(root).collect();
             self.emit(b.result, &cprefix, &cports, &croots, sink)?;

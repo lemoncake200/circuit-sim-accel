@@ -27,6 +27,12 @@ pub struct PulseHook {
     /// Expand every small child, not only the clock-reached ones (pulses made from
     /// data nets, e.g. address-transition detectors, in a cell a clock reaches).
     pub open_all: bool,
+    /// Data-stem work over all levels: (reconvergence points examined, levels
+    /// where `Options::data_budget` ran out: (master, data stems skipped)).
+    pub data_work: std::cell::RefCell<(usize, Vec<(String, usize)>)>,
+    /// Findings of recent searches, by a fingerprint of the circuit and report
+    /// (the same level in another context or round often searches the same).
+    pub last: std::cell::RefCell<FxHashMap<u64, std::rc::Rc<Vec<Finding>>>>,
 }
 
 fn kind_str(f: &Finding) -> &'static str {
@@ -42,18 +48,72 @@ impl LevelHook for PulseHook {
         }
     }
 
-    fn derive(&self, _master: Option<&str>, ckt: &Circuit, rep: &Report) -> LevelDerived {
-        // stage 0 = the clocked ports of this level (the TOP clocks at the top)
-        let srcs: Vec<String> = ckt
-            .flat
-            .top_ports
-            .iter()
-            .filter(|n| rep.clocks.contains_key(n))
-            .map(|&n| ckt.flat.name(n).to_string())
-            .collect();
+    fn ctrl_only(&self) -> bool {
+        self.opt.latch_only
+    }
+
+    fn derive(&self, master: Option<&str>, ckt: &Circuit, search: &Report, rep: &Report, from_data: &[bool], ctrl: &[bool]) -> LevelDerived {
         let g = Graph::new(ckt);
-        let findings = Detector::new(ckt, &g, rep, &srcs, self.opt).run();
-        let sel = select_roots(&findings, rep);
+        // the search depends only on the circuit and `search`: a later round
+        // whose seeds did not change, or another context that clocks the same
+        // nets, gets the findings found before
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            master.hash(&mut h);
+            let f = &ckt.flat;
+            (f.net_names.len(), f.devices.len(), f.closed.len()).hash(&mut h);
+            for &i in &f.closed {
+                f.instances[i].path.hash(&mut h);
+            }
+            let mut c: Vec<(u32, usize, Option<bool>)> = search.clocks.iter().map(|(&n, k)| (n, k.root, k.phase)).collect();
+            c.sort_unstable();
+            c.hash(&mut h);
+            let mut d: Vec<u32> = search.dynamic.iter().copied().collect();
+            d.sort_unstable();
+            d.hash(&mut h);
+            search.roots.hash(&mut h);
+            from_data.hash(&mut h);
+            ctrl.hash(&mut h);
+            search.reach_top.hash(&mut h);
+            h.finish()
+        };
+        let cached = self.last.borrow().get(&key).cloned();
+        let findings: std::rc::Rc<Vec<Finding>> = match cached {
+            Some(f) => f,
+            None => {
+                // stage 0 = the clocked ports of this level (the TOP clocks at the
+                // top), except those clocked by a pulse root made from data
+                let srcs: Vec<String> = ckt
+                    .flat
+                    .top_ports
+                    .iter()
+                    .filter(|n| {
+                        search.clocks.get(n).is_some_and(|c| c.root == latchfind::analysis::MULTI || !from_data.get(c.root).copied().unwrap_or(false))
+                    })
+                    .map(|&n| ckt.flat.name(n).to_string())
+                    .collect();
+                let det = Detector::new_from_data(ckt, &g, search, &srcs, self.opt, from_data.to_vec()).with_ctrl(ctrl.to_vec());
+                let f = std::rc::Rc::new(det.run());
+                let (used, skipped) = det.data_work();
+                let mut dw = self.data_work.borrow_mut();
+                dw.0 += used;
+                if skipped > 0 {
+                    let m = master.unwrap_or("(top)");
+                    if !dw.1.iter().any(|x| x.0 == m) {
+                        dw.1.push((m.to_string(), skipped));
+                    }
+                }
+                let mut last = self.last.borrow_mut();
+                if last.len() >= 256 {
+                    last.clear();
+                }
+                last.insert(key, f.clone());
+                f
+            }
+        };
+        let findings = &findings[..];
+        let sel = select_roots(findings, search);
         let nm = |n: u32| ckt.flat.name(n).to_string();
         let mut roots = vec![];
         for (i, name, clear_osc) in &sel {
@@ -102,11 +162,14 @@ impl LevelHook for PulseHook {
                 derived: Derived { net: f.net, name: name.clone(), clear_osc: *clear_osc },
                 fields,
                 review: root_tags(f, None, &nm),
+                // a pulse made from a data net (or a free-running oscillator):
+                // what it clocks is data in a flat run too
+                from_data: !f.from_clock,
             });
         }
         // ambiguous findings that reach a clock net of this level (a latch ctrl candidate)
         let rooted: HashSet<usize> = sel.iter().map(|x| x.0).collect();
-        let ctrl_review = ambiguous_reach(ckt, &g, rep, &findings, &rooted, self.opt.depth, &|x| rep.clocks.contains_key(&x), false);
+        let ctrl_review = ambiguous_reach(ckt, &g, rep, findings, &rooted, self.opt.depth, &|x| rep.clocks.contains_key(&x), false);
         LevelDerived { roots, ctrl_review }
     }
 }
@@ -118,6 +181,10 @@ pub struct RunStats {
     pub roots_shown: usize,
     pub root_instances: usize,
     pub hier: HierStats,
+    /// Reconvergence points examined from data stems (all levels).
+    pub data_used: usize,
+    /// Levels where the data-stem budget ran out: (master, data stems skipped).
+    pub data_limited: Vec<(String, usize)>,
 }
 
 /// Run the hierarchical analysis and write JSONL: one `root` record per TOP clock,
@@ -136,7 +203,12 @@ pub fn run(
 ) -> Result<RunStats, String> {
     let mut cache = CccCache::default();
     let mut state = ConeState::default();
-    let hook = PulseHook { opt, open_all };
+    let mut opt = opt;
+    if all {
+        // every pulse is listed, not only those that control a latch
+        opt.latch_only = false;
+    }
+    let hook = PulseHook { opt, open_all, data_work: Default::default(), last: Default::default() };
     let h = Hier::run_hooked(lib, top, cfg, clocks, &mut cache, &mut state, false, false, Some(&hook))?;
     let roots = h.derived_roots();
     let review: FxHashMap<String, Vec<String>> = roots.iter().map(|(n, _, r)| (n.clone(), r.clone())).collect();
@@ -158,7 +230,8 @@ pub fn run(
             shown += 1;
         }
     }
-    let st = RunStats { latches, roots_shown: shown, root_instances: roots.len(), hier: h.stats.clone() };
+    let (data_used, data_limited) = hook.data_work.borrow().clone();
+    let st = RunStats { latches, roots_shown: shown, root_instances: roots.len(), hier: h.stats.clone(), data_used, data_limited };
     // skip freeing per-cell results of a big run
     std::mem::forget(h);
     Ok(st)

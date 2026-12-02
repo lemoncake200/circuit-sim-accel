@@ -5,7 +5,8 @@
 //! states and to order events by stage count.
 
 use latchfind::circuit::{Circuit, Val};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use latchfind::fx::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// net -> CCCs that use it as a gate input.
 pub struct Graph {
@@ -90,7 +91,7 @@ pub struct Sim<'a> {
 
 impl<'a> Sim<'a> {
     pub fn new(ckt: &'a Circuit, g: &'a Graph, region: &[usize]) -> Sim<'a> {
-        Sim { ckt, g, region: region.iter().copied().collect(), vals: HashMap::new(), delay: HashMap::new() }
+        Sim { ckt, g, region: region.iter().copied().collect(), vals: HashMap::default(), delay: HashMap::default() }
     }
 
     pub fn get(&self, n: u32) -> Val {
@@ -102,7 +103,7 @@ impl<'a> Sim<'a> {
     pub fn run(&mut self, changes: &[(u32, Val)], tmax: u32) -> Trace {
         let mut events = vec![];
         let mut pending: BTreeMap<u32, Vec<(u32, Val, u64)>> = BTreeMap::new();
-        let mut token: HashMap<u32, u64> = HashMap::new();
+        let mut token: HashMap<u32, u64> = HashMap::default();
         let mut next_tok: u64 = 1;
         pending.insert(0, changes.iter().map(|&(n, v)| (n, v, 0)).collect());
         let mut seed: Vec<usize> = self.region.iter().copied().collect();

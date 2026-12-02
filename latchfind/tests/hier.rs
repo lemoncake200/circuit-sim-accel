@@ -50,7 +50,7 @@ fn hier_matches_full_flatten() {
     let mut bad = vec![];
     for case in [
         "t_tglat", "t_c2lat", "t_divider", "t_domino", "t_sa", "t_ls", "t_broadcast", "t_dialect", "t_gated",
-        "t_diffrx", "t_wide", "t_cone_loops", "t_cone_osc", "t_xorsrc", "t_xor9", "t_chop",
+        "t_diffrx", "t_wide", "t_cone_loops", "t_cone_osc", "t_xorsrc", "t_xor9", "t_chop", "t_ckchain",
     ] {
         let (full, h) = both(case, &Config::default());
         if full != h {
@@ -87,4 +87,35 @@ fn hier_reaches_pll_clock_with_open_rule() {
     let (full, h) = both("t_pll_sub", &cfg);
     assert_eq!(full, h);
     assert!(h.iter().any(|l| l.contains("OSC")), "{h:?}");
+}
+
+/// A full-chip-shaped netlist from `benches/gen_chip.py` (std-cell levels with
+/// buffer-cell clock trees 30 cells deep, ICG, TG clock mux, divider, enabled
+/// ring oscillator, VREF receiver, thousands of X lines, lower-case master
+/// names, `M=` / parameters on X lines): the same latches as a full flatten.
+/// Generated with `gen_chip.py --mats 0 --peri 120 --flat-cells 1200
+/// --variants 40 --bus 128 --chain 30`.
+#[test]
+fn hier_matches_full_flatten_on_chip_shape() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
+    let texts = vec![std::fs::read_to_string(format!("{dir}t_chip_small.cdl")).unwrap()];
+    let cfg = Config::parse("supply = V.*\nnmos = nch.*\npmos = pch.*\n").unwrap();
+    let clocks = vec!["CK".to_string(), "WCK".to_string()];
+    let lib = cdl::parse_all(&texts).unwrap();
+    let flat = lib.flatten(Some("CHIP"), &cfg).unwrap();
+    let ckt = Circuit::build(flat, &cfg);
+    let rep = analyze(&ckt, &clocks).unwrap();
+    let recs = latches::latches(&ckt, &rep, false);
+    let full = sorted(&latches::to_jsonl(&ckt, &rep, &recs));
+    let mut cache = CccCache::default();
+    let h = Hier::run(&lib, Some("CHIP"), &cfg, &clocks, &mut cache, &mut ConeState::default(), false, false).unwrap();
+    let mut buf = vec![];
+    h.write_latches(&mut buf).unwrap();
+    let hier = sorted(&String::from_utf8(buf).unwrap());
+    assert!(full.len() > 1000, "{} latches", full.len());
+    let missing: Vec<&String> = full.iter().filter(|l| !hier.contains(l)).take(5).collect();
+    let extra: Vec<&String> = hier.iter().filter(|l| !full.contains(l)).take(5).collect();
+    assert!(missing.is_empty() && extra.is_empty(), "missing {missing:#?}\nextra {extra:#?}");
+    // no level is a flattened copy of the std-cell levels: flops stay closed
+    assert!(h.stats.max_devices < 5_000, "largest level {} devices", h.stats.max_devices);
 }

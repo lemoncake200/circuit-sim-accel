@@ -43,6 +43,20 @@ pub struct CellSummary {
     /// Supply ports whose rail value is known from the devices inside (port,
     /// high): lets a level built alone orient its polarity classes.
     pub rails: Vec<(u16, bool)>,
+    /// Small masters only: ports that are the output of a complete static gate
+    /// inside (INV, NAND, AOI ...). A pass device outside on such a net is cut
+    /// there (as in a flat build), so the cell need not be expanded for it.
+    pub static_out: Vec<u16>,
+    /// Small masters only: channel ports whose every device inside is a pass
+    /// device to a real signal net (a TG / pass-gate input): cut at the port in
+    /// a flat build when a static gate outside drives the net.
+    pub pass_in: Vec<u16>,
+    /// Every master: ports from which a latch control inside can be reached
+    /// (see [`ctrl_reach`]): what a pulse search needs to look at.
+    pub ctrl_in: Vec<u16>,
+    /// Every master: `reach` pairs whose path passes no loop (storage): what a
+    /// pulse search, which stops at storage, can follow (see [`comb_graph`]).
+    pub comb_reach: Vec<(u16, u16)>,
 }
 
 /// Parity of an edge for loop classification. `Bin` (inverting or not depending
@@ -262,6 +276,10 @@ fn summarize_one(
         osc |= sums.get(&f.instances[i].master).is_some_and(|s| s.osc);
     }
     let reach = port_reach_pairs(&ckt, sums);
+    let comb_reach = port_pairs(&ckt, &comb_graph(&ckt, sums));
+    let cr = ctrl_reach(&ckt, sums, &[]);
+    let ctrl_in: Vec<u16> =
+        f.top_ports.iter().enumerate().filter(|&(_, &n)| !f.is_supply[n as usize] && cr[n as usize]).map(|(k, _)| k as u16).collect();
     let mut rails: Vec<(u16, bool)> = vec![];
     for (k, &n) in ckt.flat.top_ports.iter().enumerate() {
         if let Some(h) = ckt.rail[n as usize].or_else(|| hints.rails.get(&n).copied()) {
@@ -270,7 +288,7 @@ fn summarize_one(
     }
     let mut paths = vec![];
     if small {
-        let (Some(gp), Some(cp)) = (gate_ports.get(name), chan_ports.get(name)) else { return CellSummary { osc, paths, reach, rails } };
+        let (Some(gp), Some(cp)) = (gate_ports.get(name), chan_ports.get(name)) else { return CellSummary { osc, paths, reach, rails, ctrl_in, comb_reach, ..Default::default() } };
         let port = |k: usize| f.top_ports.get(k).copied().filter(|&n| !f.is_supply[n as usize]);
         let mut seen = vec![false; g.adj.len()];
         for (a, _) in gp.iter().enumerate().filter(|(_, &y)| y) {
@@ -298,7 +316,128 @@ fn summarize_one(
             }
         }
     }
-    CellSummary { osc, paths, reach, rails }
+    let mut static_out = vec![];
+    let mut pass_in = vec![];
+    if small {
+        let nn = f.net_names.len();
+        let mut chan: Vec<Vec<u32>> = vec![vec![]; nn];
+        for d in &f.devices {
+            let (a, b) = match d.kind {
+                crate::cdl::DevKind::Mos => (d.pins[0], d.pins[2]),
+                crate::cdl::DevKind::Res => (d.pins[0], d.pins[1]),
+                crate::cdl::DevKind::Cap => continue,
+            };
+            chan[a as usize].push(b);
+            chan[b as usize].push(a);
+        }
+        let is_top = |n: u32| f.top_ports.contains(&n);
+        let stack = |n: u32| !f.is_supply[n as usize] && !ckt.gate_used[n as usize] && !is_top(n) && chan[n as usize].len() <= 2;
+        let drv = |n: u32| ckt.static_driver.get(n as usize).copied().unwrap_or(false);
+        for (k, &n) in f.top_ports.iter().enumerate() {
+            if f.is_supply[n as usize] {
+                continue;
+            }
+            if drv(n) {
+                static_out.push(k as u16);
+            } else if !chan[n as usize].is_empty()
+                && chan[n as usize].iter().all(|&y| y != n && !f.is_supply[y as usize] && !stack(y) && !drv(y) && !is_top(y))
+            {
+                pass_in.push(k as u16);
+            }
+        }
+    }
+    CellSummary { osc, paths, reach, rails, static_out, pass_in, ctrl_in, comb_reach }
+}
+
+/// Nets of a level from which a latch control can be reached (forward along
+/// signal edges and children's `reach` pairs). Controls are:
+/// - gates of the devices of a CCC that holds a net of a loop, when the gate
+///   is not on that loop (CK / CKB of a TG latch; not its D, a channel input);
+/// - ports of a closed child on a loop that reach the loop inside the child,
+///   are not on the loop and are not plain pass inputs (SR latch of NAND cells);
+/// - ports of closed children in their `ctrl_in`;
+/// - the ports `out` of the level (they reach a control outside).
+///
+/// Any loop counts (a level shifter or keeper too): a superset of the latches
+/// that end up clocked. Only a pulse made on such a net can control a latch.
+pub fn ctrl_reach(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>, out: &[u16]) -> Vec<bool> {
+    let f = &ckt.flat;
+    let nn = f.net_names.len();
+    let sup = &f.is_supply;
+    let adj = reach_graph(ckt, sums);
+    let mut comp = vec![u32::MAX; nn];
+    for (k, c) in crate::analysis::tarjan(&adj).iter().enumerate() {
+        if c.len() > 1 {
+            for &x in c {
+                comp[x as usize] = k as u32;
+            }
+        }
+    }
+    let mut target = vec![false; nn];
+    let mut seen_ccc = vec![false; ckt.cccs.len()];
+    for n in 0..nn {
+        let c = comp[n];
+        if c == u32::MAX {
+            continue;
+        }
+        let Some(k) = ckt.ccc_of[n] else { continue };
+        if seen_ccc[k] {
+            continue;
+        }
+        seen_ccc[k] = true;
+        for &d in &ckt.cccs[k].devs {
+            let dv = &f.devices[d];
+            if dv.kind == crate::cdl::DevKind::Mos {
+                let g = dv.pins[1] as usize;
+                if !sup[g] && comp[g] != c {
+                    target[g] = true;
+                }
+            }
+        }
+    }
+    for &i in &f.closed {
+        let inst = &f.instances[i];
+        let Some(s) = sums.get(&inst.master) else { continue };
+        for &k in &s.ctrl_in {
+            if let Some(&(_, p)) = inst.ports.get(k as usize) {
+                if !sup[p as usize] {
+                    target[p as usize] = true;
+                }
+            }
+        }
+        for &(a, b) in &s.reach {
+            let (Some(&(_, pa)), Some(&(_, pb))) = (inst.ports.get(a as usize), inst.ports.get(b as usize)) else { continue };
+            let cb = comp[pb as usize];
+            if cb != u32::MAX && comp[pa as usize] != cb && !sup[pa as usize] && !s.pass_in.contains(&a) {
+                target[pa as usize] = true;
+            }
+        }
+    }
+    for &k in out {
+        if let Some(&p) = f.top_ports.get(k as usize) {
+            if !sup[p as usize] {
+                target[p as usize] = true;
+            }
+        }
+    }
+    // backward from the controls
+    let mut radj: Vec<Vec<u32>> = vec![vec![]; nn];
+    for (a, v) in adj.iter().enumerate() {
+        for &b in v {
+            radj[b as usize].push(a as u32);
+        }
+    }
+    let mut st: Vec<u32> = (0..nn as u32).filter(|&n| target[n as usize]).collect();
+    let mut seen = target;
+    while let Some(v) = st.pop() {
+        for &w in &radj[v as usize] {
+            if !seen[w as usize] {
+                seen[w as usize] = true;
+                st.push(w);
+            }
+        }
+    }
+    seen
 }
 
 /// Everything a level built alone knows from its closed children (and from its
@@ -379,6 +518,21 @@ pub fn reach_graph(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>) -> Vec<
     for e in &ckt.edges {
         adj[e.from as usize].push(e.to);
     }
+    // a CCC with a MOS of unknown polarity (a cell built alone whose classes
+    // nothing orients: NAND2 with meaningless model names) evaluates to X and
+    // gets no edges; which input reaches which output does not depend on the
+    // polarity, so take every input to every output
+    for cc in &ckt.cccs {
+        if cc.devs.iter().any(|&d| f.devices[d].kind == crate::cdl::DevKind::Mos && ckt.is_p[d].is_none()) {
+            for &i in &cc.inputs {
+                for &o in &cc.outputs {
+                    if i != o && !adj[i as usize].contains(&o) {
+                        adj[i as usize].push(o);
+                    }
+                }
+            }
+        }
+    }
     for &i in &f.closed {
         let inst = &f.instances[i];
         if let Some(cs) = sums.get(&inst.master) {
@@ -415,8 +569,63 @@ pub fn reachable(adj: &[Vec<u32>], seeds: impl IntoIterator<Item = u32>) -> Vec<
 }
 
 fn port_reach_pairs(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>) -> Vec<(u16, u16)> {
+    port_pairs(ckt, &reach_graph(ckt, sums))
+}
+
+/// The signal graph of a level for a search that stops at storage, as a flat
+/// pulse search does: level edges and children's `comb_reach` pairs, with
+/// every net on a loop (of the full [`reach_graph`]) left out.
+pub fn comb_graph(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>) -> Vec<Vec<u32>> {
     let f = &ckt.flat;
-    let adj = reach_graph(ckt, sums);
+    let nn = f.net_names.len();
+    let full = reach_graph(ckt, sums);
+    let mut on_loop = vec![false; nn];
+    for c in crate::analysis::tarjan(&full) {
+        if c.len() > 1 {
+            for x in c {
+                on_loop[x as usize] = true;
+            }
+        }
+    }
+    let mut adj: Vec<Vec<u32>> = vec![vec![]; nn];
+    let mut add = |a: u32, b: u32| {
+        if a != b && !on_loop[a as usize] && !on_loop[b as usize] {
+            adj[a as usize].push(b);
+        }
+    };
+    for e in &ckt.edges {
+        add(e.from, e.to);
+    }
+    for cc in &ckt.cccs {
+        if cc.devs.iter().any(|&d| f.devices[d].kind == crate::cdl::DevKind::Mos && ckt.is_p[d].is_none()) {
+            for &i in &cc.inputs {
+                for &o in &cc.outputs {
+                    add(i, o);
+                }
+            }
+        }
+    }
+    for &i in &f.closed {
+        let inst = &f.instances[i];
+        if let Some(cs) = sums.get(&inst.master) {
+            for &(a, b) in &cs.comb_reach {
+                let (Some(pa), Some(pb)) = (inst.ports.get(a as usize), inst.ports.get(b as usize)) else { continue };
+                if !f.is_supply[pa.1 as usize] && !f.is_supply[pb.1 as usize] {
+                    add(pa.1, pb.1);
+                }
+            }
+        }
+    }
+    for v in &mut adj {
+        v.sort_unstable();
+        v.dedup();
+    }
+    adj
+}
+
+/// (port a, port b) pairs with a path from a to b in `adj`.
+fn port_pairs(ckt: &Circuit, adj: &[Vec<u32>]) -> Vec<(u16, u16)> {
+    let f = &ckt.flat;
     let ports: Vec<(u16, u32)> =
         f.top_ports.iter().enumerate().filter(|(_, &n)| !f.is_supply[n as usize]).map(|(k, &n)| (k as u16, n)).collect();
     let mut port_at: FxHashMap<u32, Vec<u16>> = FxHashMap::default();
