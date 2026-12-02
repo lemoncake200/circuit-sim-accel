@@ -308,7 +308,7 @@ impl<'a> Hier<'a> {
     ) -> Result<Hier<'a>, String> {
         let hashes = summary::subtree_hashes(lib, summary::fnv(0, format!("{cfg:?}").as_bytes()));
         let ts = std::time::Instant::now();
-        let (sums, built) = summary::summarize(lib, cfg, cache, &hashes, &state.summaries);
+        let (mut sums, built) = summary::summarize(lib, cfg, cache, &hashes, &state.summaries);
         if crate::cone::progress() {
             eprintln!(
                 "[summary] {} masters, {built} built ({} reused), {:.1} s, RSS {} MB",
@@ -319,6 +319,15 @@ impl<'a> Hier<'a> {
             );
         }
         state.summaries = hashes.iter().filter_map(|(n, &h)| sums.get(n).map(|s| (h, s.clone()))).collect();
+        // rail values known in a parent orient gate cells that cannot do it alone
+        // (applied after caching: they depend on where the cell is used)
+        let mut rails: FxHashMap<String, Vec<(u16, bool)>> = sums.iter().map(|(n, s)| (n.clone(), s.rails.clone())).collect();
+        lib.spread_rails(&mut rails, &|n| cfg.is_supply(n));
+        for (n, r) in rails {
+            if let Some(s) = sums.get_mut(&n) {
+                s.rails = r;
+            }
+        }
         let mut h = Hier {
             lib,
             cfg,
