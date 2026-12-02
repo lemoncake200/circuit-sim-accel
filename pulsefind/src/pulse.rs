@@ -68,6 +68,8 @@ pub struct Finding {
     pub from_clock: bool,
     /// Side-input values under which pulses occur, when not all of them do.
     pub condition: Option<String>,
+    /// The same as (net, value) lists, one per mode (alternatives of `condition`).
+    pub cond: Vec<Vec<(u32, bool)>>,
     pub pulses: Vec<Pulse>,
     pub confidence: &'static str,
     pub detail: String,
@@ -76,6 +78,7 @@ pub struct Finding {
     pub limited: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
 pub struct Options {
     /// Search depth (stages) from clock-tree stems.
     pub depth: usize,
@@ -345,6 +348,7 @@ impl<'a> Detector<'a> {
         let mut dep_modes = 0usize;
         let mut pulses: Vec<Pulse> = vec![];
         let mut enables: BTreeSet<String> = BTreeSet::new();
+        let mut cond_sets: BTreeSet<Vec<(u32, bool)>> = BTreeSet::new();
         let mut arrivals: Vec<(u32, u32)> = vec![];
         for sa in 0..combos {
             let Some(s0) = settle(Val::Zero, sa) else { continue };
@@ -376,6 +380,7 @@ impl<'a> Detector<'a> {
                         let cond: Vec<String> =
                             side.iter().enumerate().map(|(j, &n)| format!("{}={}", self.name(n), (sa >> j) & 1)).collect();
                         enables.insert(cond.join(","));
+                        cond_sets.insert(side.iter().enumerate().map(|(j, &n)| (n, (sa >> j) & 1 == 1)).collect());
                     }
                 }
             }
@@ -387,8 +392,9 @@ impl<'a> Detector<'a> {
             return None;
         }
         let pulse_modes = enables.len();
-        let condition = (!enables.is_empty() && pulse_modes < combos)
-            .then(|| enables.into_iter().collect::<Vec<_>>().join(" | "));
+        let conditional = !enables.is_empty() && pulse_modes < combos;
+        let condition = conditional.then(|| enables.into_iter().collect::<Vec<_>>().join(" | "));
+        let cond: Vec<Vec<(u32, bool)>> = if conditional { cond_sets.into_iter().collect() } else { vec![] };
         let mut detail = format!("{} side input(s)", side.len());
         if !pulses.is_empty() && dep_modes > 0 {
             detail += ", passes the stem through in the other modes (mode-dependent)";
@@ -423,6 +429,7 @@ impl<'a> Detector<'a> {
             stem_stage: self.stage[s as usize],
             from_clock: self.rep.clocks.contains_key(&s),
             condition,
+            cond,
             pulses,
             confidence,
             detail,
@@ -487,6 +494,7 @@ impl<'a> Detector<'a> {
                 stem_stage: stem.map(|s| self.stage[s as usize]).unwrap_or(u32::MAX),
                 from_clock: stem.is_some_and(|s| self.rep.clocks.contains_key(&s)),
                 condition: None,
+                cond: vec![],
                 pulses,
                 confidence,
                 detail,

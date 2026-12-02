@@ -219,7 +219,7 @@ fn review(rep: &Report, r: &LatchRecord) -> Vec<String> {
     v.into_iter().map(String::from).collect()
 }
 
-pub(crate) fn js(s: &str) -> String {
+pub fn js(s: &str) -> String {
     let mut o = String::with_capacity(s.len() + 2);
     o.push('"');
     for c in s.chars() {

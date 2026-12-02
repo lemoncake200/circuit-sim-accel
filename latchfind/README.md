@@ -185,6 +185,11 @@ latch 목록 (`tests/hier.rs`, `redteam/tests/redteam.rs`의 `hier_matches_full`
 | MOS 1억 7,200만 | (돌리지 않음) | 3.0 s, peak RSS 67 MB |
 | 무작위 master 6,800개, MOS 210만 (반복 적음) | 20.0 s, 1,571 MB | 8.4 s, 428 MB |
 
+다른 분석을 얹는 hook (`hier::LevelHook`, `Hier::run_hooked`; pulsefind `--hier`가 사용):
+분석하는 층마다 파생 root(pulse 출력 등)를 받아 seed하고 다시 분석하며, `OpenSmall`로 작은 자식을
+더 펼칠 수 있습니다 (`Reconvergent`: clock이 두 갈래로 나뉘었다 다시 만나는 경로 위의 자식, `All`:
+모든 작은 자식). root 이름은 라운드 사이에 이름으로 맞춥니다 (`analysis::root_index`).
+
 메모리는 펼친 크기가 아니라 가장 큰 한 층 + master별 결과에 비례합니다. `--timing`은
 `[hier]` 줄(분석한 (master, 문맥) 수, 가장 큰 층의 소자 / net 수, 펼친 작은 자식 수)을 출력합니다.
 `--cache FILE`을 주면 cell 요약을 `FILE.cone`에 저장해 다음 실행에 재사용합니다.

@@ -1,6 +1,7 @@
 use latchfind::{cdl, circuit::Circuit, config::Config};
 use pulsefind::pulse::{Kind, Options, ValExt};
 use pulsefind::{run, Output};
+use std::io::Write;
 
 fn main() {
     let mut files = vec![];
@@ -9,6 +10,9 @@ fn main() {
     let mut cfg = Config::default();
     let mut jsonl = false;
     let mut all = false;
+    let mut use_hier = false;
+    let mut timing = false;
+    let mut open_all = false;
     let mut opt = Options::default();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -22,15 +26,24 @@ fn main() {
             }
             "--jsonl" => jsonl = true,
             "--all-findings" => all = true,
+            "--hier" => use_hier = true,
+            "--timing" => timing = true,
+            "--hier-open-all" => open_all = true,
             "--data-depth" => opt.data_depth = args.next().expect("--data-depth N").parse().expect("number"),
             _ => files.push(a),
         }
     }
     if files.is_empty() || clocks.is_empty() {
-        eprintln!("usage: pulsefind FILE.cdl... [--top SUBCKT] [--config rules.cfg] --clock CK [--clock WCK] [--jsonl] [--all-findings] [--data-depth N (0 = pulses from clock nets only)]");
+        eprintln!("usage: pulsefind FILE.cdl... [--top SUBCKT] [--config rules.cfg] --clock CK [--clock WCK] [--jsonl] [--all-findings] [--data-depth N (0 = pulses from clock nets only)] [--hier [--hier-open-all] [--timing]]");
+        eprintln!("  --hier: analyze each subckt once per clock context (full chip); JSONL output, --clock names a top-cell net");
+        eprintln!("  --hier-open-all: also expand small cells no clock reaches (pulses made from data nets)");
         std::process::exit(2);
     }
     let texts: Vec<String> = files.iter().map(|f| std::fs::read_to_string(f).expect("read")).collect();
+    if use_hier {
+        run_hier(&texts, top.as_deref(), &cfg, &clocks, opt, open_all, all, timing);
+        return;
+    }
     let flat = cdl::load(&texts, top.as_deref(), &cfg).unwrap_or_else(|e| panic!("{e}"));
     let ckt = Circuit::build(flat, &cfg);
     let out = run(&ckt, &clocks, opt).unwrap_or_else(|e| panic!("{e}"));
@@ -42,15 +55,7 @@ fn main() {
 }
 
 fn kind_str(k: Kind) -> &'static str {
-    match k {
-        Kind::PulseGen => "pulse_generator",
-        Kind::RedundantNoPulse => "redundant_reconvergence",
-        Kind::BinateLogic => "binate_reconvergence",
-        Kind::AsymmetricDelay => "asymmetric_delay",
-        Kind::Oscillator => "oscillator",
-        Kind::OneShot => "one_shot",
-        Kind::OddLoopStable => "odd_loop_unclassified",
-    }
+    pulsefind::kind_name(k)
 }
 
 fn esc(s: &str) -> String {
@@ -211,4 +216,25 @@ fn during_pulse(o: &Output, root: &str, tw: Option<bool>) -> Option<bool> {
         latchfind::circuit::Val::Zero => Some(!tw),
         _ => None,
     }
+}
+
+/// `--hier`: pulse detection per (subckt, clock context) on latchfind's `Hier`.
+#[allow(clippy::too_many_arguments)]
+fn run_hier(texts: &[String], top: Option<&str>, cfg: &Config, clocks: &[String], opt: Options, open_all: bool, all: bool, timing: bool) {
+    let t0 = std::time::Instant::now();
+    latchfind::cone::PROGRESS.store(timing, std::sync::atomic::Ordering::Relaxed);
+    let lib = cdl::parse_all(texts).unwrap_or_else(|e| panic!("{e}"));
+    let so = std::io::stdout();
+    let mut out = std::io::BufWriter::new(so.lock());
+    let st = pulsefind::hier::run(&lib, top, cfg, clocks, opt, open_all, all, &mut out).unwrap_or_else(|e| panic!("{e}"));
+    let _ = out.flush();
+    if timing {
+        eprintln!(
+            "[pulsefind --hier] {} latches, {} derived roots shown ({} derived root instances); {} cells analyzed, largest level {} devices / {} nets, {} children expanded, {} unconverged",
+            st.latches, st.roots_shown, st.root_instances, st.hier.cells, st.hier.max_devices, st.hier.max_nets, st.hier.opened, st.hier.unconverged
+        );
+        eprintln!("[time] total {:.3} s, peak RSS {} MB", t0.elapsed().as_secs_f64(), latchfind::cone::rss_mb().1);
+    }
+    // skip freeing a large heap at exit
+    std::mem::forget(lib);
 }

@@ -248,6 +248,19 @@ impl Seeds {
     }
 }
 
+/// Index of root `name`, added if new. A root this level creates (OSC, derived)
+/// can already be a seed root of the same name: `--hier` seeds a level with the
+/// roots it found in the previous round, so a child that passes one back keeps it.
+fn root_index(roots: &mut Vec<String>, name: String) -> usize {
+    match roots.iter().position(|r| *r == name) {
+        Some(i) => i,
+        None => {
+            roots.push(name);
+            roots.len() - 1
+        }
+    }
+}
+
 /// `analyze_with` from explicit seeds.
 pub fn analyze_seeded(ckt: &Circuit, seeds: &Seeds, derived: &[Derived]) -> Report {
     let nn = ckt.flat.net_names.len();
@@ -376,14 +389,14 @@ pub fn analyze_seeded(ckt: &Circuit, seeds: &Seeds, derived: &[Derived]) -> Repo
     for li in 0..loops.len() {
         if loops[li].oscillator && loops[li].nets.iter().any(|&n| reach[n as usize]) {
             loops[li].osc_from_top = true;
-            roots.push(format!("OSC{li}"));
-            seed_loop_root(ckt, &loops[li].nets, roots.len() - 1, &mut clocks);
+            let r = root_index(&mut roots, format!("OSC{li}"));
+            seed_loop_root(ckt, &loops[li].nets, r, &mut clocks);
         }
     }
     let mut pinned = HashSet::default();
     for d in derived {
-        roots.push(d.name.clone());
-        clocks.insert(d.net, Clk { root: roots.len() - 1, phase: Some(false) });
+        let r = root_index(&mut roots, d.name.clone());
+        clocks.insert(d.net, Clk { root: r, phase: Some(false) });
         pinned.insert(d.net);
     }
     let dynamic: HashSet<u32> = seeds.dynamic.iter().copied().collect();
@@ -398,8 +411,7 @@ pub fn analyze_seeded(ckt: &Circuit, seeds: &Seeds, derived: &[Derived]) -> Repo
                 l.counter = false;
                 l.oscillator = true;
                 l.osc_from_top = true;
-                rep.roots.push(format!("OSC{li}"));
-                let r = rep.roots.len() - 1;
+                let r = root_index(&mut rep.roots, format!("OSC{li}"));
                 let nets = rep.loops[li].nets.clone();
                 seed_loop_root(ckt, &nets, r, &mut rep.clocks);
                 reverted = true;
@@ -433,8 +445,7 @@ pub fn analyze_seeded(ckt: &Circuit, seeds: &Seeds, derived: &[Derived]) -> Repo
             });
             if !external || toggles_autonomously(ckt, &rep, li) {
                 rep.loops[li].divider = true;
-                rep.roots.push(format!("DIV{li}"));
-                let r = rep.roots.len() - 1;
+                let r = root_index(&mut rep.roots, format!("DIV{li}"));
                 let nets = rep.loops[li].nets.clone();
                 seed_loop_root(ckt, &nets, r, &mut rep.clocks);
                 new_root = true;
