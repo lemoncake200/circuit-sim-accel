@@ -38,7 +38,7 @@ impl LevelHook for PulseHook {
         if self.open_all {
             OpenSmall::All
         } else {
-            OpenSmall::Reached
+            OpenSmall::Reconvergent
         }
     }
 

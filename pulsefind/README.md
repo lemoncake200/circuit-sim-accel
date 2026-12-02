@@ -51,6 +51,50 @@ cargo test
      검출 결과가 storage를 거치지 않고 이 latch의 ctrl net에 도달함 (예: gated clock의 enable에
      생기는 hazard).
 
+## `--hier`: full chip (subckt별 분석, instance마다 재사용)
+
+기본(flat) 실행은 netlist 전체를 펼치므로 메모리가 MOS 수에 비례합니다 (아래 측정에서 MOS 1개당
+약 1 KB, 사내 칩 MOS 2.25억 개면 약 230 GB로 추정). 또 같은 pulse generator가 instance마다 따로
+검출됩니다. Full chip은 `--hier`로 돌립니다:
+
+```
+pulsefind chip.cdl --top TOP --clock CK --clock WCK --hier --timing > out.jsonl
+```
+
+- latchfind의 `--hier`(`latchfind/src/hier.rs`) 위에서 돕니다: 각 subckt를 자기 층만 만들고
+  (자식은 닫힌 상자), (master, clock 문맥)마다 한 번만 분석해 모든 instance가 결과를 같이 씁니다.
+- 분석하는 층마다 pulse 검출을 돌리고(`src/hier.rs`의 `PulseHook`), 찾은 pulse / one-shot /
+  free oscillator 출력을 그 층의 파생 root로 넣어 다시 분석합니다. 자식 안에서 만든 root는 이름에
+  instance 경로가 붙습니다 (`XA/XB/PULSE0`).
+- **어떤 작은 자식을 펼치나**: clock net에서 두 갈래로 나뉘었다가 다시 만나는 경로(이 층의 logic과
+  자식 요약의 port 간 도달 관계로 판단, 48단 이내) 위에 있는 소자 256개 이하의 자식만 펼칩니다.
+  gate cell로 만든 chop(지연 cell + NAND)은 이렇게 한 층에서 보입니다. 그 밖의 자식은 상자로 두고
+  자식 문맥마다 한 번 분석합니다 (pulse generator가 자기 cell 안에 있으면 그 cell에서 찾음).
+- `--hier-open-all`: clock이 닿지 않는 작은 자식까지 펼칩니다. clock이 닿는 cell 안에서 data
+  net으로 만든 pulse(address-transition detector)를 찾을 때 씁니다. clock이 전혀 닿지 않는 cell은
+  `--hier`에서 분석하지 않으므로, 그런 cell 안의 data pulse는 flat 실행으로만 찾습니다.
+- 출력은 JSONL이며 record 종류와 이름은 flat과 같습니다 (`root`, `latch`; net 이름은 flat 경로).
+  latch record의 `review` 중 pulse 관련 코드는 이름 없이 붙고(`mode_dependent`, `narrow_pulse: ...`),
+  자세한 내용(조건, 폭, stem)은 해당 `root` record에 있습니다. latch의 `out`은 latchfind 정의
+  (storage를 읽는 쪽의 출력 net)를 따릅니다.
+- `--timing`: 분석한 (master, 문맥) 수, 가장 큰 층의 크기, 펼친 자식 수, 전체 시간과 peak RSS.
+
+시험 netlist 10개(latch가 있는 모든 경우)에서 flat과 같은 latch / ctrl / input, 같은 종류의
+root를 찾습니다 (`tests/hier.rs`; ATD는 `--hier-open-all`에서).
+
+측정 (2026-12-02, 이 컨테이너 4 core, release; 생성기는 `benches/`):
+
+| netlist | flat | `--hier` |
+| --- | --- | --- |
+| DRAM형 계층 `gen_dram.py 1 2 2 4 4` (MOS 110만) | 9.4 s, 1,130 MB | 0.1 s, 13 MB |
+| DRAM형 계층 `gen_dram.py 2 8 8 8 8` (MOS 1억 4천만, latch 32만 7천) | (돌리지 않음, 추정 약 140 GB) | 2.6 s, 13 MB |
+| 넓은 한 층 `gen_wide.py 20000 200` (MOS 86만, 서로 다른 slice 200종) | 19.0 s, 619 MB | 1.5 s, 53 MB |
+
+`gen_dram.py`의 SUB에는 1T1C 배열 4개, sense amp 32개(SAE), chop pulse generator, pulse로 clock되는
+TG latch 8개가 있습니다. flat 실행은 bit line이 배열의 access transistor 64개와 한 CCC로 묶여
+(입력 14개 초과) sense amp를 latch로 보지 못하지만, `--hier`는 배열을 상자로 두므로 sense amp도
+latch(ClockedRegenerative)로 나옵니다.
+
 ## 출력
 
 기본은 텍스트이고, `--jsonl`은 한 줄에 객체 하나를 줍니다. 파생 root는 latch를 하나 이상

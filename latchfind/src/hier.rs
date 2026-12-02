@@ -52,6 +52,8 @@ pub const OPEN_LIMIT: u64 = crate::cone::SMALL_SUBTREE;
 /// A closed child on a loop that a clock drives (a burst ring or a one-shot
 /// through a long delay cell) is expanded up to this size.
 pub const LOOP_OPEN_LIMIT: u64 = 1 << 16;
+/// Steps searched from a clocked net for [`OpenSmall::Reconvergent`].
+pub const RECONV_DEPTH: usize = 48;
 /// Rounds of the per-level fixpoint (child outputs seeded back).
 const MAX_ROUNDS: usize = 16;
 
@@ -100,9 +102,12 @@ pub trait LevelHook {
 pub enum OpenSmall {
     /// Only what the analysis itself needs (boundary-crossing structures).
     No,
-    /// Small children with a port a clock reaches (through this level's logic or
-    /// children's reach pairs).
-    Reached,
+    /// Small children on a path between a clocked net and a net it reaches by two
+    /// different branches (within [`RECONV_DEPTH`] steps of this level's logic and
+    /// children's reach pairs): the cells a pulse generator or any other clock
+    /// reconvergence is made of. Cells off such paths stay closed and are analyzed
+    /// once per context like any child.
+    Reconvergent,
     /// Every small child (also logic no clock reaches: pulses made from data).
     All,
 }
@@ -254,6 +259,79 @@ pub struct Hier<'a> {
     last_progress: std::time::Instant,
     depth: usize,
     hook: Option<&'a dyn LevelHook>,
+}
+
+/// Nets on a path from a stem (`is_stem`, with two or more successors) to a net
+/// the stem reaches through two different first steps, within `depth` steps.
+fn reconvergent_paths(adj: &[Vec<u32>], nn: usize, is_stem: impl Fn(u32) -> bool, depth: usize) -> Vec<bool> {
+    const MANY: u32 = u32::MAX;
+    let mut rev: Vec<Vec<u32>> = vec![vec![]; nn];
+    for (a, outs) in adj.iter().enumerate() {
+        for &b in outs {
+            rev[b as usize].push(a as u32);
+        }
+    }
+    let mut on = vec![false; nn];
+    // branch label per net for the current stem (MANY = reached by two branches)
+    let mut label: FxHashMap<u32, u32> = FxHashMap::default();
+    for s in 0..nn as u32 {
+        let mut succ: Vec<u32> = adj[s as usize].iter().copied().filter(|&t| t != s).collect();
+        succ.sort_unstable();
+        succ.dedup();
+        if succ.len() < 2 || !is_stem(s) {
+            continue;
+        }
+        label.clear();
+        label.insert(s, MANY - 1);
+        let mut meet: Vec<u32> = vec![];
+        let mut frontier: Vec<u32> = vec![];
+        for (k, &t) in succ.iter().enumerate() {
+            label.insert(t, k as u32);
+            frontier.push(t);
+        }
+        for _ in 1..depth {
+            let mut next = vec![];
+            for x in frontier.drain(..) {
+                let lx = label[&x];
+                for &y in &adj[x as usize] {
+                    match label.get(&y).copied() {
+                        None => {
+                            label.insert(y, lx);
+                            next.push(y);
+                        }
+                        Some(ly) if ly != lx && ly != MANY && ly != MANY - 1 => {
+                            label.insert(y, MANY);
+                            meet.push(y);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+        // nets on a path stem -> meeting net: backward from the meeting nets inside
+        // what the stem reached
+        let mut seen: FxHashSet<u32> = FxHashSet::default();
+        let mut st = meet;
+        while let Some(x) = st.pop() {
+            if !seen.insert(x) {
+                continue;
+            }
+            on[x as usize] = true;
+            if x == s {
+                continue;
+            }
+            for &p in &rev[x as usize] {
+                if label.contains_key(&p) {
+                    st.push(p);
+                }
+            }
+        }
+    }
+    on
 }
 
 /// Where `Hier::emit` writes.
@@ -647,11 +725,10 @@ impl<'a> Hier<'a> {
         }
         match self.hook.map(|h| h.open_small()).unwrap_or(OpenSmall::No) {
             OpenSmall::No => {}
-            OpenSmall::Reached => {
-                let seeds = (0..nn as u32).filter(|&n| !sup[n as usize] && (clocked(n) || rep.reach_top[n as usize]));
-                let r = summary::reachable(&adj, seeds);
+            OpenSmall::Reconvergent => {
+                let on = reconvergent_paths(&adj, nn, |n| !sup[n as usize] && clocked(n), RECONV_DEPTH);
                 for (bi, &i) in f.closed.iter().enumerate() {
-                    if !want[bi] && small(i) && f.instances[i].ports.iter().any(|&(_, p)| !sup[p as usize] && r[p as usize]) {
+                    if !want[bi] && small(i) && f.instances[i].ports.iter().any(|&(_, p)| !sup[p as usize] && on[p as usize]) {
                         want[bi] = true;
                     }
                 }
