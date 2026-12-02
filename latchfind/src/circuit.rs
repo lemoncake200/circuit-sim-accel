@@ -1037,7 +1037,9 @@ impl Circuit {
     /// CCC `c` has one input and output `o` is its full-swing inverse.
     pub fn is_static_inverter(&self, c: usize, o: u32) -> bool {
         let cc = &self.cccs[c];
-        let (Some(t), Some(oi)) = (&self.tables[c], cc.outputs.iter().position(|&x| x == o)) else { return false };
+        let (Some(t), Some(oi)) = (&self.tables[c], cc.outputs.iter().position(|&x| x == o)) else {
+            return false;
+        };
         let no = cc.outputs.len();
         cc.inputs.len() == 1 && t.vals[oi] == Val::One && t.vals[no + oi] == Val::Zero
     }
@@ -1045,21 +1047,47 @@ impl Circuit {
     /// Does output `o` of CCC `c` change when input `i` flips, with some inputs fixed?
     pub fn sens(&self, c: usize, o: u32, i: u32, fixed: &[(u32, bool)]) -> bool {
         let cc = &self.cccs[c];
-        let Some(t) = &self.tables[c] else { return true };
-        let Some(oi) = cc.outputs.iter().position(|&x| x == o) else { return false };
-        let Some(ii) = cc.inputs.iter().position(|&x| x == i) else { return false };
-        let fx: Vec<(usize, bool)> =
-            fixed.iter().filter_map(|(n, v)| cc.inputs.iter().position(|x| x == n).map(|p| (p, *v))).collect();
-        let no = cc.outputs.len();
-        for r in 0..(1usize << cc.inputs.len()) {
-            if r >> ii & 1 == 1 || fx.iter().any(|&(p, v)| (r >> p & 1 == 1) != v) {
-                continue;
+        let Some(t) = &self.tables[c] else {
+            return true;
+        };
+        let Some(oi) = cc.outputs.iter().position(|&x| x == o) else {
+            return false;
+        };
+        let Some(ii) = cc.inputs.iter().position(|&x| x == i) else {
+            return false;
+        };
+        let (mut fm, mut fv) = (0usize, 0usize);
+        for (n, v) in fixed {
+            if let Some(p) = cc.inputs.iter().position(|x| x == n) {
+                if fm >> p & 1 == 1 && (fv >> p & 1 == 1) != *v {
+                    return false; // contradictory: no row qualifies
+                }
+                fm |= 1 << p;
+                if *v {
+                    fv |= 1 << p;
+                }
             }
+        }
+        // input ii fixed at 1: no row has it at 0; fixed at 0: same as free
+        if fv >> ii & 1 == 1 {
+            return false;
+        }
+        fm &= !(1 << ii);
+        let no = cc.outputs.len();
+        // rows with input ii at 0 and the fixed inputs at their values only
+        let free = ((1usize << cc.inputs.len()) - 1) & !fm & !(1 << ii);
+        let mut sub = 0usize;
+        loop {
+            let r = sub | fv;
             let a = t.vals[r * no + oi];
             let b = t.vals[(r | 1 << ii) * no + oi];
             if a != b && a != Val::X && b != Val::X {
                 return true;
             }
+            if sub == free {
+                break;
+            }
+            sub = sub.wrapping_sub(free) & free;
         }
         false
     }

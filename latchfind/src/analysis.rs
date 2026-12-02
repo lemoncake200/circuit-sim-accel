@@ -499,7 +499,9 @@ fn dynamic_latches(ckt: &Circuit, rep: &Report) -> Vec<DynLatch> {
         if clk.is_empty() {
             continue;
         }
-        let Some((root, list)) = clock_condition(rep, &clk) else { continue };
+        let Some((root, list)) = clock_condition(rep, &clk) else {
+            continue;
+        };
         let ni = cc.inputs.len();
         let no = cc.outputs.len();
         // per phase: (mask, value) of the inputs fixed by the clock
@@ -584,7 +586,9 @@ fn clocked_even(ckt: &Circuit, rep: &Report, li: usize) -> bool {
         .collect();
     clk_in.sort();
     clk_in.dedup();
-    let Some((_, list)) = clock_condition(rep, &clk_in) else { return false };
+    let Some((_, list)) = clock_condition(rep, &clk_in) else {
+        return false;
+    };
     let set: HashSet<u32> = l.nets.iter().copied().collect();
     let idx: HashMap<u32, usize> = l.nets.iter().enumerate().map(|(i, &n)| (n, i)).collect();
     for r in [false, true] {
@@ -658,7 +662,9 @@ fn toggles_autonomously(ckt: &Circuit, rep: &Report, li: usize) -> bool {
     let inputs = window_inputs(ckt, &w);
     let clk: Vec<u32> =
         inputs.iter().copied().filter(|i| rep.clocks.contains_key(i) && rep.loop_of[*i as usize] != Some(li)).collect();
-    let Some((_, list)) = clock_condition(rep, &clk) else { return false };
+    let Some((_, list)) = clock_condition(rep, &clk) else {
+        return false;
+    };
     let ext: Vec<u32> = inputs.iter().copied().filter(|i| !list.iter().any(|(n, _)| n == i)).collect();
     if ext.len() > 6 {
         return false;
@@ -1217,6 +1223,7 @@ fn propagate(ckt: &Circuit, rep: &mut Report) {
             }
         }
     }
+    let mut memo = RespMemo::default();
     let mut work: VecDeque<u32> = rep.clocks.keys().copied().collect();
     while let Some(i) = work.pop_front() {
         let ci = rep.clocks[&i];
@@ -1244,7 +1251,7 @@ fn propagate(ckt: &Circuit, rep: &mut Report) {
         }
         if ci.root != MULTI && ci.phase.is_some() {
             for &c in &in_cccs[i as usize] {
-                let cr = clocked_response(ckt, rep, c, ci.root);
+                let cr = clocked_response(ckt, rep, c, ci.root, &mut memo);
                 for (o, pol, dynamic) in cr {
                     if dynamic {
                         rep.dynamic.insert(o);
@@ -1293,6 +1300,61 @@ fn propagate(ckt: &Circuit, rep: &mut Report) {
     }
 }
 
+/// What `clocked_response` depends on, in the CCC's own index space: its table
+/// (shared by every CCC of the same shape), the root's clock inputs and their
+/// phases, inverter-tied input pairs, and inputs that are also outputs. Equal
+/// keys give equal answers, so repeated cells on a level are computed once.
+#[derive(PartialEq, Eq, Hash)]
+struct RespKey {
+    table: usize,
+    mask: usize,
+    on0: usize,
+    ties: Vec<(u8, u8)>,
+    selfs: Vec<(u8, u8)>,
+}
+
+type RespMemo = HashMap<RespKey, std::rc::Rc<Vec<(usize, Pol, bool)>>>;
+
+fn resp_key(ckt: &Circuit, rep: &Report, c: usize, root: usize) -> Option<RespKey> {
+    let cc = &ckt.cccs[c];
+    let t = ckt.tables[c].as_ref()?;
+    let (mut mask, mut on0) = (0usize, 0usize);
+    for (ii, i) in cc.inputs.iter().enumerate() {
+        if let Some(Clk { root: r, phase: Some(inv) }) = rep.clocks.get(i).copied() {
+            if r == root {
+                mask |= 1 << ii;
+                if inv {
+                    on0 |= 1 << ii;
+                }
+            }
+        }
+    }
+    if mask == 0 {
+        return None;
+    }
+    // input jj is the static inverse of input kk (EN / ENB from one inverter)
+    let mut ties = vec![];
+    for (jj, &j) in cc.inputs.iter().enumerate() {
+        let Some(cj) = ckt.ccc_of[j as usize] else {
+            continue;
+        };
+        let dc = &ckt.cccs[cj];
+        if dc.inputs.len() != 1 || !ckt.is_static_inverter(cj, j) {
+            continue;
+        }
+        if let Some(kk) = cc.inputs.iter().position(|&k| k == dc.inputs[0]) {
+            ties.push((jj as u8, kk as u8));
+        }
+    }
+    let selfs = cc
+        .inputs
+        .iter()
+        .enumerate()
+        .filter_map(|(jj, i)| cc.outputs.iter().position(|o| o == i).map(|om| (jj as u8, om as u8)))
+        .collect();
+    Some(RespKey { table: std::sync::Arc::as_ptr(t) as usize, mask, on0, ties, selfs })
+}
+
 /// How each output of CCC `c` responds to clock root `root`, with every input that
 /// is a known-phase clock of that root moved together (so CK and its complement
 /// switch as a pair: a TG mux selected by CK/CKB is seen) and every other input
@@ -1302,21 +1364,25 @@ fn propagate(ckt: &Circuit, rep: &mut Report) {
 /// That covers gated clocks, clock-select muxes, tri-state clock drivers and
 /// precharged (domino) nodes. The third value is true when the output can float
 /// while this clock moves (dynamic / tri-state); such nets go to `Report::dynamic`.
-fn clocked_response(ckt: &Circuit, rep: &Report, c: usize, root: usize) -> Vec<(u32, Pol, bool)> {
-    let cc = &ckt.cccs[c];
-    let (mut mask, mut on0, mut on1) = (0usize, 0usize, 0usize);
-    for (ii, i) in cc.inputs.iter().enumerate() {
-        if let Some(Clk { root: r, phase: Some(inv) }) = rep.clocks.get(i).copied() {
-            if r == root {
-                mask |= 1 << ii;
-                if inv {
-                    on0 |= 1 << ii;
-                } else {
-                    on1 |= 1 << ii;
-                }
-            }
-        }
+fn clocked_response(ckt: &Circuit, rep: &Report, c: usize, root: usize, memo: &mut RespMemo) -> Vec<(u32, Pol, bool)> {
+    let Some(key) = resp_key(ckt, rep, c, root) else {
+        return vec![];
+    };
+    let outs = &ckt.cccs[c].outputs;
+    if let Some(r) = memo.get(&key) {
+        return r.iter().map(|&(oi, p, d)| (outs[oi], p, d)).collect();
     }
+    let t = ckt.tables[c].as_ref().unwrap();
+    let ni = ckt.cccs[c].inputs.len();
+    let r = response_idx(t, ni, outs.len(), &key);
+    let res = r.iter().map(|&(oi, p, d)| (outs[oi], p, d)).collect();
+    memo.insert(key, std::rc::Rc::new(r));
+    res
+}
+
+/// `clocked_response` on the table alone (output indices).
+fn response_idx(t: &crate::circuit::Table, ni: usize, no: usize, key: &RespKey) -> Vec<(usize, Pol, bool)> {
+    let mask = key.mask;
     // all clock inputs of the root together, and each one alone with the others
     // held: an input that arrives later (a delayed copy of the clock: delay-chop
     // pulse generator) still sees the first one move. The result does not depend
@@ -1325,9 +1391,9 @@ fn clocked_response(ckt: &Circuit, rep: &Report, c: usize, root: usize) -> Vec<(
     if mask.count_ones() > 1 {
         moves.extend((0..usize::BITS).map(|b| 1usize << b).filter(|b| mask & b != 0));
     }
-    let mut acc: Vec<(u32, Pol, bool)> = vec![];
+    let mut acc: Vec<(usize, Pol, bool)> = vec![];
     for m in moves {
-        for (o, pol, dynamic) in clocked_response_moving(ckt, rep, c, root, m) {
+        for (o, pol, dynamic) in response_moving(t, ni, no, key, m) {
             match acc.iter_mut().find(|x| x.0 == o) {
                 Some(x) => {
                     if x.1 != pol {
@@ -1339,60 +1405,33 @@ fn clocked_response(ckt: &Circuit, rep: &Report, c: usize, root: usize) -> Vec<(
             }
         }
     }
-    let _ = (on0, on1);
     acc
 }
 
-/// `clocked_response` with only the clock inputs in `moving` (a subset of the
-/// root's known-phase inputs) switching; the root's other clock inputs are held.
-fn clocked_response_moving(ckt: &Circuit, rep: &Report, c: usize, root: usize, moving: usize) -> Vec<(u32, Pol, bool)> {
-    let cc = &ckt.cccs[c];
-    let Some(t) = &ckt.tables[c] else { return vec![] };
-    let no = cc.outputs.len();
-    let (mut mask, mut on0, mut on1) = (0usize, 0usize, 0usize);
-    for (ii, i) in cc.inputs.iter().enumerate() {
-        if let Some(Clk { root: r, phase: Some(inv) }) = rep.clocks.get(i).copied() {
-            if r == root && moving >> ii & 1 == 1 {
-                mask |= 1 << ii;
-                // value at root=0 is `inv`, at root=1 is `!inv`
-                if inv {
-                    on0 |= 1 << ii;
-                } else {
-                    on1 |= 1 << ii;
-                }
-            }
-        }
-    }
-    if mask == 0 {
-        return vec![];
-    }
-    // free inputs that are the inverse of another input of this CCC (EN / ENB from
-    // a static inverter) are tied, so impossible combinations are not enumerated
-    let mut ties: Vec<(usize, usize)> = vec![];
-    for (jj, &j) in cc.inputs.iter().enumerate() {
-        if mask >> jj & 1 == 1 {
-            continue;
-        }
-        let Some(cj) = ckt.ccc_of[j as usize] else { continue };
-        let dc = &ckt.cccs[cj];
-        if dc.inputs.len() != 1 || !ckt.is_static_inverter(cj, j) {
-            continue;
-        }
-        if let Some(kk) = cc.inputs.iter().position(|&k| k == dc.inputs[0]) {
-            if mask >> kk & 1 == 0 {
-                ties.push((jj, kk));
-            }
-        }
-    }
+/// One move: only the clock inputs in `moving` switch (value at root=0 is the
+/// `on0` bit, at root=1 its inverse); the root's other clock inputs are held.
+fn response_moving(
+    t: &crate::circuit::Table,
+    ni: usize,
+    no: usize,
+    key: &RespKey,
+    moving: usize,
+) -> Vec<(usize, Pol, bool)> {
+    let mask = moving;
+    let on0 = key.on0 & mask;
+    let on1 = !key.on0 & mask;
+    // free inputs that are the inverse of another free input are tied, so
+    // impossible combinations are not enumerated
+    let ties: Vec<(usize, usize)> = key
+        .ties
+        .iter()
+        .map(|&(j, k)| (j as usize, k as usize))
+        .filter(|&(j, k)| mask >> j & 1 == 0 && mask >> k & 1 == 0)
+        .collect();
     // inputs that are also outputs of this CCC (current-mirror gate, diode node)
     // are not free: they are relaxed to self-consistent values per row
-    let selfs: Vec<(usize, usize)> = cc
-        .inputs
-        .iter()
-        .enumerate()
-        .filter(|(jj, _)| mask >> jj & 1 == 0)
-        .filter_map(|(jj, i)| cc.outputs.iter().position(|o| o == i).map(|om| (jj, om)))
-        .collect();
+    let selfs: Vec<(usize, usize)> =
+        key.selfs.iter().map(|&(j, o)| (j as usize, o as usize)).filter(|&(j, _)| mask >> j & 1 == 0).collect();
     let smask = selfs.iter().fold(0usize, |a, &(jj, _)| a | 1 << jj);
     let subsets: Vec<usize> = (0..1usize << selfs.len())
         .map(|b| selfs.iter().enumerate().fold(0, |a, (x, &(jj, _))| if b >> x & 1 == 1 { a | 1 << jj } else { a }))
@@ -1404,37 +1443,52 @@ fn clocked_response_moving(ckt: &Circuit, rep: &Report, c: usize, root: usize, m
             _ => true,
         })
     };
-    let mut res = vec![];
-    for oi in 0..no {
-        let (mut p, mut n, mut dynamic) = (false, false, false);
-        for row in 0..1usize << cc.inputs.len() {
-            if row & (mask | smask) != 0 || ties.iter().any(|&(j, k)| (row >> j & 1) == (row >> k & 1)) {
-                continue;
+    // one pass over the rows for all outputs, no allocation per row
+    let (mut p, mut n, mut dynamic) = (vec![false; no], vec![false; no], vec![false; no]);
+    let (mut r0s, mut r1s): (Vec<usize>, Vec<usize>) = (vec![], vec![]);
+    // only the rows with every moving / self input at 0 (subsets of `free`)
+    let free = ((1usize << ni) - 1) & !(mask | smask);
+    let mut next = Some(0usize);
+    while let Some(row) = next {
+        next = if row == free { None } else { Some(row.wrapping_sub(free) & free) };
+        if ties.iter().any(|&(j, k)| (row >> j & 1) == (row >> k & 1)) {
+            continue;
+        }
+        r0s.clear();
+        r1s.clear();
+        for &s in &subsets {
+            let a = row | on0 | s;
+            if consistent(a) {
+                r0s.push(a);
             }
-            let side = |on: usize| -> Vec<Val> {
-                subsets.iter().map(|&t| row | on | t).filter(|&r| consistent(r)).map(|r| t.vals[r * no + oi]).collect()
-            };
-            let (s0, s1) = (side(on0), side(on1));
-            for &v0 in &s0 {
-                for &v1 in &s1 {
-                    match (v0, v1) {
-                        (Val::Zero, Val::One) => p = true,
-                        (Val::One, Val::Zero) => n = true,
-                        (Val::Z, _) | (_, Val::Z) => dynamic = true,
+            let b = row | on1 | s;
+            if consistent(b) {
+                r1s.push(b);
+            }
+        }
+        for oi in 0..no {
+            for &a in &r0s {
+                let v0 = t.vals[a * no + oi];
+                for &b in &r1s {
+                    match (v0, t.vals[b * no + oi]) {
+                        (Val::Zero, Val::One) => p[oi] = true,
+                        (Val::One, Val::Zero) => n[oi] = true,
+                        (Val::Z, _) | (_, Val::Z) => dynamic[oi] = true,
                         _ => {}
                     }
                 }
             }
         }
-        if !(p || n) {
-            continue;
-        }
-        let pol = match (p, n) {
+    }
+    let mut res = vec![];
+    for oi in 0..no {
+        let pol = match (p[oi], n[oi]) {
+            (false, false) => continue,
             (true, true) => Pol::Bin,
             (true, false) => Pol::Pos,
             _ => Pol::Neg,
         };
-        res.push((cc.outputs[oi], pol, dynamic));
+        res.push((oi, pol, dynamic[oi]));
     }
     res
 }

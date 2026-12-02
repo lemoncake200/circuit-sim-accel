@@ -245,7 +245,9 @@ impl<'a> Hier<'a> {
         let r = self.cell(Some(master), &move |ckt: &Circuit| {
             let mut s = Seeds { roots: (0..nslots).map(|i| format!("@{i}")).collect(), ..Default::default() };
             for &(k, c) in &ctx2 {
-                let Some(&n) = ckt.flat.top_ports.get(k as usize) else { continue };
+                let Some(&n) = ckt.flat.top_ports.get(k as usize) else {
+                    continue;
+                };
                 match c {
                     PortCtx::Clock { slot, phase, dynamic } => {
                         s.clocks.push((n, Clk { root: slot as usize, phase }));
@@ -297,6 +299,17 @@ impl<'a> Hier<'a> {
             self.stats.max_nets = self.stats.max_nets.max(flat.net_names.len());
             let hints = summary::level_hints(&flat, &self.sums, master.and_then(|m| self.sums.get(m)), &self.chan_ports, &self.gate_ports);
             let ckt = Circuit::build_hinted(flat, self.cfg, self.cache, &hints);
+            // a big level can take a while inside one analysis: say which one
+            if crate::cone::progress() && ckt.flat.devices.len() >= 200_000 {
+                eprintln!(
+                    "[hier] analyzing {name} (depth {}): {} devices, {} nets, {} closed children, RSS {} MB",
+                    self.depth - 1,
+                    ckt.flat.devices.len(),
+                    ckt.flat.net_names.len(),
+                    ckt.flat.closed.len(),
+                    crate::cone::rss_mb().0
+                );
+            }
             let b = base(&ckt)?;
             let nslots = b.roots.len();
             let mut lv = LevelSeeds { seeds: b.clone(), nslots };
@@ -624,7 +637,9 @@ impl<'a> Hier<'a> {
                 if ctx.iter().any(|&(c, _)| c == k) {
                     continue;
                 }
-                let Some(&(_, p)) = inst.ports.get(k as usize) else { continue };
+                let Some(&(_, p)) = inst.ports.get(k as usize) else {
+                    continue;
+                };
                 if sup[p as usize] {
                     continue;
                 }
@@ -847,7 +862,9 @@ impl<'a> Hier<'a> {
             if self.sizes.get(&inst.master).is_some_and(|&n| n <= LOOP_OPEN_LIMIT) {
                 continue;
             }
-            let Some(s) = self.sums.get(&inst.master) else { continue };
+            let Some(s) = self.sums.get(&inst.master) else {
+                continue;
+            };
             let on = s.reach.iter().any(|&(a, b)| {
                 let (Some(pa), Some(pb)) = (inst.ports.get(a as usize), inst.ports.get(b as usize)) else { return false };
                 let c = comp[pa.1 as usize];
@@ -941,7 +958,9 @@ impl<'a> Hier<'a> {
             let cprefix = format!("{prefix}{}/", b.path);
             let mut cports: FxHashMap<String, (String, Vec<String>)> = FxHashMap::default();
             for (k, net) in &b.ports {
-                let Some(local) = child.port_names.get(*k as usize) else { continue };
+                let Some(local) = child.port_names.get(*k as usize) else {
+                    continue;
+                };
                 let mut extra: Vec<String> = vec![];
                 if let Some((_, v)) = b.port_out.iter().find(|(pk, _)| pk == k) {
                     extra.extend(v.iter().map(|x| map(x)));
