@@ -89,7 +89,14 @@ latchfind $N --clock CK --latches latches.jsonl --hier --cache chip.cache --timi
 | `--cone` | clock이 닿는 instance만 펼침. 반복 블록 안까지 clock이 들어가면 거의 전부 펼쳐 메모리가 큼 (사내 칩 약 100 GB); `--hier` 사용 |
 | `--cache FILE` | CCC 진리표 cache. 다음 실행에 같은 FILE을 주면 바뀐 cell만 다시 계산 (증분 갱신). `--hier` / `--cone`과 함께면 `FILE.cone`에 cell 요약도 저장 |
 | (경고) | `[warn] N oscillating loop(s) not reached from --clock`: 주어진 clock에서 닿지 않는 발진 loop(링 발진기, 다른 핀 기준의 PLL VCO 등) 목록. clock root로 쓰지 않으므로, clock 원천이면 그 net 하나를 `--clock`에 추가. `--hier`에서는 clock이 닿지 않는 cell 안은 분석하지 않아 그 안의 발진기는 목록에 없음 |
-| `--timing` | 단계별 시간, RSS(현재/peak, MB), `[summary]` / `[hier]` 진행 줄(10초마다 현재 cell, 2초 넘는 cell 요약과 5초 넘는 cell 분석은 따로 한 줄, 소자 20만 개 이상인 계층은 분석 시작 전에 이름·크기 한 줄) 또는 `[cone]` 라운드별 진행(메모리 부족으로 죽어도 직전 라운드까지 남음), `[cache]` 줄을 stderr에 출력 (이슈에 첨부) |
+| `--timing` | 단계별 시간, RSS(현재/peak, MB), `[summary]` / `[hier]` 진행 줄(10초마다 현재 cell, 2초 넘는 cell 요약과 5초 넘는 cell 분석은 따로 한 줄, 소자 20만 개 이상이거나 닫힌 child가 2만 개 이상인 계층은 패스마다 분석 시작 전에 이름·크기 한 줄) 또는 `[cone]` 라운드별 진행(메모리 부족으로 죽어도 직전 라운드까지 남음), `[cache]` 줄을 stderr에 출력. `--hier`는 끝에 `[hier] steps:`(flatten / build / analyze / opens / children / finish 단계별 합계 시간)와 자기 시간이 가장 긴 계층 12개(`[hier] own time`: 소자, net, 닫힌 child, flatten 횟수, 라운드)를 출력 (이슈에 첨부) |
+
+netlist는 여러 파일로 줄 수 있고 `.INCLUDE` / `.INC`는 읽는 파일 기준 상대 경로로 한 번씩 읽습니다. UTF-8이 아닌 바이트,
+`PARAM:` 뒤 parameter, MOS `M=`(W에 곱함)을 처리합니다. 다음은 멈추지 않고 `[netlist] warning:` 한 줄(개수와 예 하나)을 남깁니다:
+정의되지 않은 subckt, port 수가 다른 instance(위치 순서로 연결), 같은 이름의 subckt 중복(뒤의 정의 사용), 대소문자만 다른
+subckt 이름(이름이 하나뿐이면 그것으로 연결), 자기 자신을 포함하는 재귀 instance(제거), `.ENDS` 누락. 정의가 없는 instance는
+`blackbox` 규칙에 맞으면 black box, 아니면 비어 있는 것으로 봅니다. `--hier`가 라운드 한도(64)에 닿은 계층이 있으면 이름과 함께
+항상 경고합니다.
 
 출력 예 (`--latches`, 한 줄):
 
@@ -104,13 +111,23 @@ latchfind $N --clock CK --latches latches.jsonl --hier --cache chip.cache --timi
 ```
 pulsefind $N --clock CK --clock WCK                  # 텍스트
 pulsefind $N --clock CK --clock WCK --jsonl > pulses.jsonl
-pulsefind $N --clock CK --all-findings               # latch에 닿지 않는 pulse, 기타 검출 결과도
+pulsefind $N --clock CK --all-findings               # latch를 제어하지 않는 pulse, 기타 검출 결과도 (탐색 범위도 넓힘)
 pulsefind $N --clock CK --data-depth 0               # clock net에서 만든 pulse만 (data net 출발 pulse 제외)
+pulsefind $N --clock CK --clock WCK --hier --timing > pulses.jsonl   # full chip (JSONL)
 ```
 
-latch마다 `ctrl`(net, root, phase), `input`, `storage`, `out`, `review` 태그를 줍니다. pulsefind는 항상
-전체를 flatten합니다; clock이 닿지 않는 free oscillator(`FREEOSCk`)는 latchfind `--hier` / `--cone`으로는 보이지 않으니
-pulsefind 결과에서 확인합니다. 자세히: [pulsefind/README.md](pulsefind/README.md).
+| 옵션 | 뜻 |
+| --- | --- |
+| `--hier` | latchfind `--hier` 위에서 계층마다 pulse를 찾음 (full chip용, flatten 하지 않음). `--clock`은 top cell의 net |
+| (기본) latch 제어 pulse만 | latch 제어 입력(loop CCC 소자의 gate, loop 위 자식 cell의 입력)으로 이어지는 net에서만 pulse를 찾음. 계층을 넘어 위/아래로 이어 봄. latch D 입력에만 닿는 pulse(glitch)는 찾지 않음. `--all-findings`면 전부 찾음 |
+| `--hier-open-all` | clock이 닿지 않는 작은 cell도 펼침 (data에서 만든 pulse, 예: ATD) |
+| `--data-depth N` | data net 출발 pulse를 찾는 깊이 (기본 16, 0 = clock net 출발만) |
+| `--data-budget N` | 계층(또는 flat 전체)마다 data net 출발 재수렴 검사 횟수 상한 (기본 20000, 0 = 무제한). 다 쓰면 남은 data stem은 건너뛰고 `[pulsefind] warning:`에 계층 이름과 건너뛴 수를 출력 (그 계층의 data pulse가 빠질 수 있음). clock net 출발 탐색은 제한하지 않음. 합성 full chip에서는 latch 제어 pulse만 찾을 때 이 상한에 닿지 않음 |
+| `--timing` | 끝에 latchfind `--hier`와 같은 `[hier] steps:` 줄(+ `level hook` = 계층별 pulse 탐색 시간)과 계층별 자기 시간 |
+
+latch마다 `ctrl`(net, root, phase), `input`, `storage`, `out`, `review` 태그를 줍니다. `--hier` 없이 실행하면 전체를
+flatten합니다 (작은 블록용). clock이 닿지 않는 free oscillator(`FREEOSCk`)는 latchfind `--hier` / `--cone`으로는 보이지
+않으니 pulsefind 결과에서 확인합니다. 자세히: [pulsefind/README.md](pulsefind/README.md).
 
 ### 5. skillview + SKILL: Virtuoso에서 하이라이트
 

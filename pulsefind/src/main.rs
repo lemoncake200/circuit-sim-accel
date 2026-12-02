@@ -25,28 +25,44 @@ fn main() {
                 cfg = Config::parse(&t).unwrap_or_else(|e| panic!("{p}: {e}"));
             }
             "--jsonl" => jsonl = true,
-            "--all-findings" => all = true,
+            "--all-findings" => {
+                all = true;
+                opt.latch_only = false;
+            }
             "--hier" => use_hier = true,
             "--timing" => timing = true,
             "--hier-open-all" => open_all = true,
             "--data-depth" => opt.data_depth = args.next().expect("--data-depth N").parse().expect("number"),
+            "--data-budget" => opt.data_budget = args.next().expect("--data-budget N").parse().expect("number"),
             _ => files.push(a),
         }
     }
     if files.is_empty() || clocks.is_empty() {
-        eprintln!("usage: pulsefind FILE.cdl... [--top SUBCKT] [--config rules.cfg] --clock CK [--clock WCK] [--jsonl] [--all-findings] [--data-depth N (0 = pulses from clock nets only)] [--hier [--hier-open-all] [--timing]]");
+        eprintln!("usage: pulsefind FILE.cdl... [--top SUBCKT] [--config rules.cfg] --clock CK [--clock WCK] [--jsonl] [--all-findings] [--data-depth N (0 = pulses from clock nets only)] [--data-budget N (default 20000, 0 = no limit)] [--hier [--hier-open-all] [--timing]]");
         eprintln!("  --hier: analyze each subckt once per clock context (full chip); JSONL output, --clock names a top-cell net");
         eprintln!("  --hier-open-all: also expand small cells no clock reaches (pulses made from data nets)");
         std::process::exit(2);
     }
-    let texts: Vec<String> = files.iter().map(|f| std::fs::read_to_string(f).expect("read")).collect();
+    let (texts, read_warn) = cdl::read_netlists(&files).unwrap_or_else(|e| {
+        eprintln!("pulsefind: {e}");
+        std::process::exit(1)
+    });
+    cdl::print_warnings(&read_warn, 40);
     if use_hier {
         run_hier(&texts, top.as_deref(), &cfg, &clocks, opt, open_all, all, timing);
         return;
     }
-    let flat = cdl::load(&texts, top.as_deref(), &cfg).unwrap_or_else(|e| panic!("{e}"));
+    let lib = cdl::parse_all(&texts).unwrap_or_else(|e| panic!("{e}"));
+    cdl::print_warnings(&lib.warnings, 40);
+    let flat = lib.flatten(top.as_deref(), &cfg).unwrap_or_else(|e| panic!("{e}"));
     let ckt = Circuit::build(flat, &cfg);
     let out = run(&ckt, &clocks, opt).unwrap_or_else(|e| panic!("{e}"));
+    if out.data_skipped > 0 {
+        eprintln!(
+            "[pulsefind] warning: data-stem pulse search stopped at --data-budget {} ({} data stems skipped); pulses made from data (ATD) may be missing. Raise --data-budget (0 = no limit) to search all",
+            opt.data_budget, out.data_skipped
+        );
+    }
     if jsonl {
         print!("{}", render_jsonl(&ckt, &out, all));
     } else {
@@ -224,6 +240,7 @@ fn run_hier(texts: &[String], top: Option<&str>, cfg: &Config, clocks: &[String]
     let t0 = std::time::Instant::now();
     latchfind::cone::PROGRESS.store(timing, std::sync::atomic::Ordering::Relaxed);
     let lib = cdl::parse_all(texts).unwrap_or_else(|e| panic!("{e}"));
+    cdl::print_warnings(&lib.warnings, 40);
     let so = std::io::stdout();
     let mut out = std::io::BufWriter::new(so.lock());
     let st = pulsefind::hier::run(&lib, top, cfg, clocks, opt, open_all, all, &mut out).unwrap_or_else(|e| panic!("{e}"));
@@ -233,7 +250,16 @@ fn run_hier(texts: &[String], top: Option<&str>, cfg: &Config, clocks: &[String]
             "[pulsefind --hier] {} latches, {} derived roots shown ({} derived root instances); {} cells analyzed, largest level {} devices / {} nets, {} children expanded, {} unconverged",
             st.latches, st.roots_shown, st.root_instances, st.hier.cells, st.hier.max_devices, st.hier.max_nets, st.hier.opened, st.hier.unconverged
         );
+        st.hier.print_timing();
         eprintln!("[time] total {:.3} s, peak RSS {} MB", t0.elapsed().as_secs_f64(), latchfind::cone::rss_mb().1);
+    }
+    if !st.data_limited.is_empty() {
+        eprintln!(
+            "[pulsefind] warning: data-stem pulse search stopped at --data-budget {} in {} level(s); pulses made from data (ATD) there may be missing. Raise --data-budget (0 = no limit) to search all: {}",
+            opt.data_budget,
+            st.data_limited.len(),
+            st.data_limited.iter().take(10).map(|(m, n)| format!("{m} ({n} stems skipped)")).collect::<Vec<_>>().join(", ")
+        );
     }
     // skip freeing a large heap at exit
     std::mem::forget(lib);

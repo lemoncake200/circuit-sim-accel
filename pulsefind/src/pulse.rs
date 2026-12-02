@@ -13,6 +13,7 @@
 use crate::sim::{pulse_of, Graph, Sim};
 use latchfind::analysis::{Report, MULTI};
 use latchfind::circuit::{Circuit, Pol, Val};
+use latchfind::fx::FxHashSet;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,11 +88,22 @@ pub struct Options {
     pub data_depth: usize,
     pub max_side: usize,
     pub min_width_intentional: u32,
+    /// Most reconvergence points examined from non-clock stems per analyzed
+    /// circuit (a level with `--hier`); 0 = no limit. Random logic that a data
+    /// stem fans into has a reconvergence at almost every gate, and each one is
+    /// simulated for every side-input setting: without a limit one large logic
+    /// level can take hours. Clock stems are never limited. When the limit is
+    /// hit, the remaining data stems are skipped and the run says so.
+    pub data_budget: usize,
+    /// Look only for pulses that can control a latch: stems and reconvergence
+    /// points that reach a latch control (`latchfind::summary::ctrl_reach`).
+    /// Off with `--all-findings`.
+    pub latch_only: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { depth: 48, data_depth: 16, max_side: 6, min_width_intentional: 3 }
+        Options { depth: 48, data_depth: 16, max_side: 6, min_width_intentional: 3, data_budget: 20_000, latch_only: true }
     }
 }
 
@@ -127,10 +139,28 @@ pub struct Detector<'a> {
     succ: Vec<Vec<(u32, Pol)>>,
     /// net -> (predecessor, polarity).
     pred: Vec<Vec<(u32, Pol)>>,
+    /// Reconvergence points examined from data stems, and data stems skipped
+    /// once `Options::data_budget` was used up.
+    data_used: std::cell::Cell<usize>,
+    data_skipped: std::cell::Cell<usize>,
+    /// Per root of `rep`: its nets are data here (see [`Detector::new_from_data`]).
+    from_data: Vec<bool>,
+    /// Per net: can reach a latch control (empty = every net); see [`Detector::with_ctrl`].
+    ctrl: Vec<bool>,
 }
 
 impl<'a> Detector<'a> {
     pub fn new(ckt: &'a Circuit, g: &'a Graph, rep: &'a Report, top: &[String], opt: Options) -> Detector<'a> {
+        Self::new_from_data(ckt, g, rep, top, opt, vec![])
+    }
+
+    /// [`Detector::new`] where nets clocked by roots with `from_data[root]`
+    /// (pulse roots made from data nets, found earlier in `--hier`) count as
+    /// data nets, as in a flat run, which searches once with the TOP clocks:
+    /// such a root clocking a block of logic does not make every net of it a
+    /// clock stem.
+    pub fn new_from_data(ckt: &'a Circuit, g: &'a Graph, rep: &'a Report, top: &[String], opt: Options, from_data: Vec<bool>) -> Detector<'a> {
+        let is_clock = |n: u32| rep.clocks.get(&n).is_some_and(|c| c.root == MULTI || !from_data.get(c.root).copied().unwrap_or(false));
         // stage depth of clock-like nets from the TOP clocks
         let nn = ckt.flat.net_names.len();
         let mut stage = vec![u32::MAX; nn];
@@ -144,7 +174,7 @@ impl<'a> Detector<'a> {
         while let Some(x) = q.pop_front() {
             for &e in &ckt.out_adj[x as usize] {
                 let to = ckt.edges[e].to;
-                if stage[to as usize] == u32::MAX && rep.clocks.contains_key(&to) {
+                if stage[to as usize] == u32::MAX && is_clock(to) {
                     stage[to as usize] = stage[x as usize] + 1;
                     q.push_back(to);
                 }
@@ -176,7 +206,29 @@ impl<'a> Detector<'a> {
                 }
             }
         }
-        Detector { ckt, g, rep, opt, stage, succ, pred }
+        Detector { ckt, g, rep, opt, stage, succ, pred, data_used: Default::default(), data_skipped: Default::default(), from_data, ctrl: vec![] }
+    }
+
+    /// (reconvergence points examined from data stems, data stems skipped
+    /// because `Options::data_budget` ran out) of the last `run`.
+    pub fn data_work(&self) -> (usize, usize) {
+        (self.data_used.get(), self.data_skipped.get())
+    }
+
+    /// Search only from and to nets with `ctrl[n]` (nets that can reach a
+    /// latch control): a pulse elsewhere controls no latch.
+    pub fn with_ctrl(mut self, ctrl: Vec<bool>) -> Self {
+        self.ctrl = ctrl;
+        self
+    }
+
+    fn to_ctrl(&self, n: u32) -> bool {
+        self.ctrl.get(n as usize).copied().unwrap_or(true)
+    }
+
+    /// A clock net for the search (see [`Detector::new_from_data`]).
+    fn is_clock(&self, n: u32) -> bool {
+        self.rep.clocks.get(&n).is_some_and(|c| c.root == MULTI || !self.from_data.get(c.root).copied().unwrap_or(false))
     }
 
     fn in_loop(&self, n: u32) -> bool {
@@ -184,7 +236,7 @@ impl<'a> Detector<'a> {
     }
 
     fn root_name(&self, n: u32) -> String {
-        match self.rep.clocks.get(&n) {
+        match self.rep.clocks.get(&n).filter(|_| self.is_clock(n)) {
             Some(c) if c.root != MULTI => self.rep.roots[c.root].clone(),
             Some(_) => "multi".into(),
             None => "data".into(),
@@ -206,10 +258,10 @@ impl<'a> Detector<'a> {
         let ckt = self.ckt;
         let mut best: BTreeMap<u32, ((u8, u8, u32), Finding)> = BTreeMap::new();
         let nn = ckt.flat.net_names.len() as u32;
-        let stems: Vec<(u32, usize)> = (0..nn)
+        let mut stems: Vec<(u32, usize)> = (0..nn)
             .filter(|&n| !self.in_loop(n) && !ckt.flat.is_supply[n as usize] && self.g.fanout[n as usize].len() >= 2)
             .filter_map(|n| {
-                if self.rep.clocks.contains_key(&n) {
+                if self.is_clock(n) {
                     Some((n, self.opt.depth))
                 } else if self.opt.data_depth > 0 {
                     Some((n, self.opt.data_depth))
@@ -218,40 +270,66 @@ impl<'a> Detector<'a> {
                 }
             })
             .collect();
+        // clock stems first: the data budget never cuts them (the kept finding per
+        // net does not depend on this order: clock and data findings never tie)
+        stems.sort_by_key(|&(n, _)| (!self.is_clock(n), n));
+        // parity bits (0 = not reached) and depth of each net from the current
+        // stem; `seen` lists the nets set, to clear them for the next stem
+        let mut bitsm: Vec<u8> = vec![0; nn as usize];
+        let mut depth: Vec<u32> = vec![u32::MAX; nn as usize];
+        let mut seen: Vec<u32> = vec![];
         for &(s, max_depth) in &stems {
-            let mut bitsm: BTreeMap<u32, u8> = BTreeMap::new();
-            let mut depth: BTreeMap<u32, u32> = BTreeMap::new();
-            bitsm.insert(s, 1);
-            depth.insert(s, 0);
+            if !self.to_ctrl(s) {
+                continue;
+            }
+            let data = !self.is_clock(s);
+            if data && self.opt.data_budget > 0 && self.data_used.get() >= self.opt.data_budget {
+                self.data_skipped.set(self.data_skipped.get() + 1);
+                continue;
+            }
+            for &x in &seen {
+                bitsm[x as usize] = 0;
+                depth[x as usize] = u32::MAX;
+            }
+            seen.clear();
+            bitsm[s as usize] = 1;
+            depth[s as usize] = 0;
+            seen.push(s);
             let mut q = VecDeque::from([s]);
             while let Some(x) = q.pop_front() {
-                let dx = depth[&x];
+                let dx = depth[x as usize];
                 if dx as usize >= max_depth || (x != s && self.in_loop(x)) {
                     continue;
                 }
-                let bx = bitsm[&x];
+                let bx = bitsm[x as usize];
                 for &(o, pol) in &self.succ[x as usize] {
-                    let ob = bitsm.get(&o).copied().unwrap_or(0);
-                    let od = depth.get(&o).copied().unwrap_or(u32::MAX);
+                    let ob = bitsm[o as usize];
+                    let od = depth[o as usize];
                     let nb = ob | compose(bx, pol);
                     let nd = od.min(dx + 1);
                     if nb != ob || nd != od {
-                        bitsm.insert(o, nb);
-                        depth.insert(o, nd);
+                        if ob == 0 {
+                            seen.push(o);
+                        }
+                        bitsm[o as usize] = nb;
+                        depth[o as usize] = nd;
                         q.push_back(o);
                     }
                 }
             }
-            for (&r, _) in bitsm.iter() {
-                if r == s || self.in_loop(r) {
+            // in net order, as the kept finding per net does not depend on it
+            // but the data budget does
+            seen.sort_unstable();
+            for &r in &seen {
+                if r == s || self.in_loop(r) || !self.to_ctrl(r) {
                     continue;
                 }
                 let Some(c) = ckt.ccc_of[r as usize] else { continue };
                 // (parity bits of the input, bits after the gate)
                 let contrib: Vec<(u8, u8)> = self.pred[r as usize]
                     .iter()
-                    .filter(|(f, _)| bitsm.contains_key(f) && (!self.in_loop(*f) || *f == s))
-                    .map(|&(f, pol)| (bitsm[&f], compose(bitsm[&f], pol)))
+                    .filter(|&&(f, _)| bitsm[f as usize] != 0 && (!self.in_loop(f) || f == s))
+                    .map(|&(f, pol)| (bitsm[f as usize], compose(bitsm[f as usize], pol)))
                     .filter(|&(_, b)| b != 0)
                     .collect();
                 let _ = c;
@@ -266,6 +344,9 @@ impl<'a> Detector<'a> {
                 let same = all != 3;
                 if !(opposite || same) {
                     continue;
+                }
+                if data {
+                    self.data_used.set(self.data_used.get() + 1);
                 }
                 if let Some(f) = self.reconv(s, r, &bitsm, opposite) {
                     let key = (rank(&f), f.from_clock as u8, self.stage[s as usize].min(10_000));
@@ -282,39 +363,42 @@ impl<'a> Detector<'a> {
         best.into_values().map(|(_, f)| f).collect()
     }
 
-    fn reconv(&self, s: u32, r: u32, fwd: &BTreeMap<u32, u8>, opposite: bool) -> Option<Finding> {
+    /// `fwd[n]`: parity bits of net `n` from stem `s` (0 = not reached).
+    fn reconv(&self, s: u32, r: u32, fwd: &[u8], opposite: bool) -> Option<Finding> {
         let ckt = self.ckt;
-        let mut cone: BTreeSet<u32> = BTreeSet::new();
+        let mut cone: FxHashSet<u32> = FxHashSet::default();
         let mut st = vec![r];
         while let Some(x) = st.pop() {
             if x == s || !cone.insert(x) {
                 continue;
             }
             for &(i, _) in &self.pred[x as usize] {
-                if i == s || (fwd.contains_key(&i) && !self.in_loop(i)) {
+                if i == s || (fwd[i as usize] != 0 && !self.in_loop(i)) {
                     st.push(i);
                 }
             }
         }
         let mut region: BTreeSet<usize> = cone.iter().filter_map(|&x| ckt.ccc_of[x as usize]).collect();
         let side_of = |region: &BTreeSet<usize>| -> Vec<u32> {
-            let driven: HashSet<u32> = region.iter().flat_map(|&c| ckt.cccs[c].outputs.iter().copied()).collect();
-            let mut v: BTreeSet<u32> = BTreeSet::new();
+            let driven: FxHashSet<u32> = region.iter().flat_map(|&c| ckt.cccs[c].outputs.iter().copied()).collect();
+            let mut v: Vec<u32> = vec![];
             for &c in region {
                 for &i in &ckt.cccs[c].inputs {
                     if i != s && !driven.contains(&i) {
-                        v.insert(i);
+                        v.push(i);
                     }
                 }
             }
-            v.into_iter().collect()
+            v.sort_unstable();
+            v.dedup();
+            v
         };
         // Pull small non-clock side logic into the region (a few stages), so that e.g. EN
         // and its inverted copy are one side input, and tie-offs become constants.
         for _ in 0..4 {
             let mut grew = false;
             for x in side_of(&region) {
-                if self.rep.clocks.contains_key(&x) || self.in_loop(x) {
+                if self.is_clock(x) || self.in_loop(x) {
                     continue;
                 }
                 let Some(c) = ckt.ccc_of[x as usize] else { continue };
@@ -427,7 +511,7 @@ impl<'a> Detector<'a> {
             stem: Some(s),
             root: self.root_name(s),
             stem_stage: self.stage[s as usize],
-            from_clock: self.rep.clocks.contains_key(&s),
+            from_clock: self.is_clock(s),
             condition,
             cond,
             pulses,
@@ -442,7 +526,7 @@ impl<'a> Detector<'a> {
         let ckt = self.ckt;
         let mut out = vec![];
         for (li, l) in self.rep.loops.iter().enumerate() {
-            let touches_clock = l.nets.iter().any(|n| self.rep.clocks.contains_key(n) || self.rep.reach_top[*n as usize]);
+            let touches_clock = l.nets.iter().any(|n| self.is_clock(*n) || self.rep.reach_top[*n as usize]);
             let (even, odd, complete) = cycle_parities(ckt, self.rep, li);
             if !odd || l.counter || l.divider {
                 continue; // storage (incl. clocked counters / dividers): latchfind's business
@@ -492,7 +576,7 @@ impl<'a> Detector<'a> {
                 stem,
                 root: stem.map(|s| self.root_name(s)).unwrap_or_default(),
                 stem_stage: stem.map(|s| self.stage[s as usize]).unwrap_or(u32::MAX),
-                from_clock: stem.is_some_and(|s| self.rep.clocks.contains_key(&s)),
+                from_clock: stem.is_some_and(|s| self.is_clock(s)),
                 condition: None,
                 cond: vec![],
                 pulses,
@@ -561,7 +645,7 @@ impl<'a> Detector<'a> {
                 }
                 let Some(sm) = stable else { continue };
                 for (j, &b) in bnd.iter().enumerate() {
-                    if !self.rep.clocks.contains_key(&b) {
+                    if !self.is_clock(b) {
                         continue;
                     }
                     let mut sim = sm.clone();

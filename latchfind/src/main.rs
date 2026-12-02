@@ -17,6 +17,12 @@ const USAGE: &str = "usage: latchfind FILE.cdl... [--top SUBCKT] [--config rules
               instance (see src/hier.rs); memory follows the largest level, not
               the flattened size. --clock names a net of the top cell";
 
+/// Exit with a message (no panic backtrace for input errors).
+fn fail(e: &str) -> ! {
+    eprintln!("latchfind: {e}");
+    std::process::exit(1)
+}
+
 fn main() {
     let mut files = vec![];
     let mut clocks = vec![];
@@ -64,8 +70,11 @@ fn main() {
         *t = Instant::now();
     };
     let mut t = t0;
-    let texts: Vec<String> = files.iter().map(|f| std::fs::read_to_string(f).expect("read")).collect();
-    let lib = cdl::parse_all(&texts).unwrap_or_else(|e| panic!("{e}"));
+    let (texts, read_warn) = cdl::read_netlists(&files).unwrap_or_else(|e| fail(&e));
+    let mut lib = cdl::parse_all(&texts).unwrap_or_else(|e| fail(&e));
+    drop(texts);
+    lib.warnings.splice(0..0, read_warn);
+    cdl::print_warnings(&lib.warnings, 40);
     lap("parse", &mut t);
     let mut cache = match &cache_path {
         Some(p) => CccCache::load(p).unwrap_or_else(|e| panic!("{p}: {e}")),
@@ -90,6 +99,16 @@ fn main() {
             );
         }
         warn_free_osc(h.free_oscillators_all().into_iter().map(|(_, l)| l).collect());
+        if timing {
+            st.print_timing();
+        }
+        if !st.unconverged_cells.is_empty() {
+            eprintln!(
+                "[hier] warning: clock propagation did not settle in {} level(s) (round limit); results there may miss clocks: {}",
+                st.unconverged,
+                st.unconverged_cells.join(" ")
+            );
+        }
         let notes = h.boundary_notes_all();
         if !notes.is_empty() {
             eprintln!("[hier] {} boundary notes (large cells a clocked structure crosses into; kept closed):", notes.len());
