@@ -68,7 +68,7 @@ open     = PLL_.*|DLL_.*           # --hier / --cone에서 항상 펼침 (아래
 ```
 
 - `blackbox`: 내용을 보지 않고 port끼리 도달 관계만 남깁니다. amsplan의 영역 탐색도 여기서 멈춥니다.
-- `open`: storage 뒤에서 clock을 만드는 PLL/DLL 같은 블록, 또는 소자 256개가 넘으면서 loop가 지나가는 cell.
+- `open`: 선택 사항. 항상 펼칠 subckt. `--hier`는 clock이 닿는 PLL(링 VCO)을 이름 규칙 없이 찾지만(합성 테스트 t_pll_sub로 확인), 소자 256개가 넘으면서 clock loop가 지나가는 cell이 경계 메모(`boundary_loop`)로 남으면 여기에 넣어 펼칩니다.
 
 ### 3. latchfind: clock tree와 latch 찾기
 
@@ -88,6 +88,7 @@ latchfind $N --clock CK --latches latches.jsonl --hier --cache chip.cache --timi
 | `--hier` | subckt마다 자기 층만 만들어 clock 문맥별로 한 번 분석하고 instance마다 재사용 (펼치지 않음, port를 통해 clock / latch graph는 이어짐). **full chip은 이 모드를 권장**. `--clock`은 top cell의 net. 시험 netlist와 red-team 사례 전부에서 full flatten과 같은 결과 |
 | `--cone` | clock이 닿는 instance만 펼침. 반복 블록 안까지 clock이 들어가면 거의 전부 펼쳐 메모리가 큼 (사내 칩 약 100 GB); `--hier` 사용 |
 | `--cache FILE` | CCC 진리표 cache. 다음 실행에 같은 FILE을 주면 바뀐 cell만 다시 계산 (증분 갱신). `--hier` / `--cone`과 함께면 `FILE.cone`에 cell 요약도 저장 |
+| (경고) | `[warn] N oscillating loop(s) not reached from --clock`: 주어진 clock에서 닿지 않는 발진 loop(링 발진기, 다른 핀 기준의 PLL VCO 등) 목록. clock root로 쓰지 않으므로, clock 원천이면 그 net 하나를 `--clock`에 추가. `--hier`에서는 clock이 닿지 않는 cell 안은 분석하지 않아 그 안의 발진기는 목록에 없음 |
 | `--timing` | 단계별 시간, RSS(현재/peak, MB), `[summary]` / `[hier]` 진행 줄(10초마다 현재 cell, 2초 넘는 cell 요약과 5초 넘는 cell 분석은 따로 한 줄, 소자 20만 개 이상인 계층은 분석 시작 전에 이름·크기 한 줄) 또는 `[cone]` 라운드별 진행(메모리 부족으로 죽어도 직전 라운드까지 남음), `[cache]` 줄을 stderr에 출력 (이슈에 첨부) |
 
 출력 예 (`--latches`, 한 줄):
