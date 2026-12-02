@@ -40,6 +40,25 @@ use crate::config::Config;
 use crate::fx::{FxHashMap, FxHashSet};
 use crate::summary::{self, CellSummary, Signed};
 
+/// Print one line per cone round on stderr (`--timing`), so a run that runs out
+/// of memory still shows how far the cone grew.
+pub static PROGRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `(current, peak)` resident set size in MB from /proc/self/status (Linux);
+/// zeros elsewhere.
+pub fn rss_mb() -> (u64, u64) {
+    let s = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let kb = |key: &str| {
+        s.lines()
+            .find(|l| l.starts_with(key))
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0)
+            / 1024
+    };
+    (kb("VmRSS:"), kb("VmHWM:"))
+}
+
 /// An opened instance whose whole subtree has at most this many devices is
 /// expanded completely at once (a latch cell and its inverters), saving rounds.
 pub const SMALL_SUBTREE: u64 = 256;
@@ -164,6 +183,17 @@ pub fn run_with(
                 Open::Yes
             }
         })?;
+        if PROGRESS.load(std::sync::atomic::Ordering::Relaxed) {
+            eprintln!(
+                "[cone] round {}: {} instances expanded, {} left closed, {} devices, {} nets, RSS {} MB",
+                stats.iterations,
+                flat.instances.len() - flat.closed.len(),
+                flat.closed.len(),
+                flat.devices.len(),
+                flat.net_names.len(),
+                rss_mb().0
+            );
+        }
         let ckt = Circuit::build_cached(flat, cfg, cache);
         let rep = analyze(&ckt, clocks)?;
         // hot: clock-like nets and storage nets of clocked latches (open any reader);

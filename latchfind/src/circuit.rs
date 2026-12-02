@@ -306,7 +306,7 @@ impl Circuit {
         // one known device fixes its whole polarity class.
         let mut model_memo: FxHashMap<&str, Option<bool>> = FxHashMap::default();
         let known: Vec<Option<bool>> =
-            devs.iter().map(|d| *model_memo.entry(d.model.as_str()).or_insert_with(|| cfg.model_is_p(&d.model))).collect();
+            devs.iter().map(|d| *model_memo.entry(&*d.model).or_insert_with(|| cfg.model_is_p(&d.model))).collect();
         let mut mvote: FxHashMap<usize, f64> = FxHashMap::default();
         for &d in &mos {
             if let Some(p) = known[d] {

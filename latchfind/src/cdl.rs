@@ -42,7 +42,7 @@ pub struct Device {
     pub w: f64,
     pub l: f64,
     /// MOS model name (only interpreted through `Config::model_is_p`).
-    pub model: String,
+    pub model: Name,
 }
 
 #[derive(Default, Debug)]
@@ -83,7 +83,7 @@ pub struct Instance {
     pub path: String,
     pub master: String,
     /// (master port name, flat net id), in port order.
-    pub ports: Vec<(String, u32)>,
+    pub ports: Vec<(Name, u32)>,
 }
 
 impl Flat {
@@ -102,10 +102,10 @@ impl Flat {
 
 #[derive(Debug, Clone)]
 enum Elem {
-    Dev { name: String, kind: DevKind, nodes: Vec<String>, w: f64, l: f64, model: String },
-    Inst { name: String, nodes: Vec<String>, master: String },
+    Dev { name: Name, kind: DevKind, nodes: Vec<Name>, w: f64, l: f64, model: Name },
+    Inst { name: Name, nodes: Vec<Name>, master: Name },
     /// `X` with `Rt=`: a strap, closed (short) when rt < RT_OPEN.
-    Strap { a: String, b: String, rt: f64 },
+    Strap { a: Name, b: Name, rt: f64 },
 }
 
 /// `A<3:0>` -> A<3>, A<2>, A<1>, A<0>; anything else unchanged.
@@ -135,7 +135,7 @@ pub fn expand_bus(tok: &str) -> Vec<String> {
 
 #[derive(Debug, Clone, Default)]
 struct Subckt {
-    ports: Vec<String>,
+    ports: Vec<Name>,
     elems: Vec<Elem>,
 }
 
@@ -186,7 +186,10 @@ impl Library {
 
     fn parse_chunked(&mut self, text: &str, target: usize) -> Result<(), String> {
         let chunks = split_chunks(text, target);
-        let parsed = par_map(&chunks, |c| logical_lines(c).iter().map(|l| parse_line(l)).collect::<Result<Vec<Line>, String>>());
+        let parsed = par_map(&chunks, |c| {
+            let mut it = Interner::default();
+            logical_lines(c).iter().map(|l| parse_line(l, &mut it)).collect::<Result<Vec<Line>, String>>()
+        });
         let mut cur: Option<(String, Subckt)> = None;
         for part in parsed {
             for line in part? {
@@ -262,7 +265,7 @@ impl Library {
                     _ => {}
                 }
             }
-            let v: Vec<bool> = sub.ports.iter().map(|p| hit.contains(p.as_str())).collect();
+            let v: Vec<bool> = sub.ports.iter().map(|p| hit.contains(&**p)).collect();
             memo.insert(name.to_string(), v.clone());
             v
         }
@@ -291,7 +294,7 @@ impl Library {
     /// Masters of the instances directly inside `name`.
     pub fn children(&self, name: &str) -> Vec<&str> {
         let Some(sub) = self.subckts.get(name) else { return vec![] };
-        sub.elems.iter().filter_map(|e| if let Elem::Inst { master, .. } = e { Some(master.as_str()) } else { None }).collect()
+        sub.elems.iter().filter_map(|e| if let Elem::Inst { master, .. } = e { Some(&**master) } else { None }).collect()
     }
 
     /// Device count of every subckt's full subtree (MOS + R + C).
@@ -343,7 +346,7 @@ impl Library {
                     .subckts
                     .values()
                     .flat_map(|s| s.elems.iter())
-                    .filter_map(|e| if let Elem::Inst { master, .. } = e { Some(master.as_str()) } else { None })
+                    .filter_map(|e| if let Elem::Inst { master, .. } = e { Some(&**master) } else { None })
                     .collect();
                 Some(
                     self.order
@@ -382,7 +385,7 @@ impl Library {
         names: &mut FxHashMap<String, u32>,
         sub: &'s Subckt,
         prefix: &str,
-        map: &FxHashMap<String, u32>,
+        map: &FxHashMap<Name, u32>,
         sup: &std::cell::RefCell<Memo>,
         depth: usize,
         cfg: &Config,
@@ -458,7 +461,7 @@ impl Library {
                     });
                 }
                 Elem::Inst { name, nodes, master } => {
-                    let m = self.subckts.get(master).ok_or(format!("unknown subckt {master}"))?;
+                    let m = self.subckts.get(&**master).ok_or(format!("unknown subckt {master}"))?;
                     if m.ports.len() != nodes.len() {
                         return Err(format!("{prefix}{name}: {} pins vs {} ports", nodes.len(), m.ports.len()));
                     }
@@ -473,17 +476,17 @@ impl Library {
                     let path = format!("{prefix}{name}");
                     f.instances.push(Instance {
                         path: path.clone(),
-                        master: master.clone(),
+                        master: master.to_string(),
                         ports: m.ports.iter().map(|p| (p.clone(), sub_map[p])).collect(),
                     });
-                    let known = sup.borrow().master.get(master.as_str()).cloned();
+                    let known = sup.borrow().master.get(&**master).cloned();
                     let (std_type, blackbox, open_rule) = known.unwrap_or_else(|| {
                         let v = (cfg.std_cell_type(master).map(str::to_string), cfg.is_blackbox(master), cfg.is_open(master));
-                        sup.borrow_mut().master.insert(master.clone(), v.clone());
+                        sup.borrow_mut().master.insert(master.to_string(), v.clone());
                         v
                     });
                     if let Some(t) = std_type {
-                        f.std_cells.push((path.clone(), master.clone(), t));
+                        f.std_cells.push((path.clone(), master.to_string(), t));
                     }
                     if blackbox {
                         let hub = new_net(f, names, &format!("{path}/__blackbox__"));
@@ -625,10 +628,29 @@ fn split_chunks(text: &str, target: usize) -> Vec<&str> {
     out
 }
 
+/// Shared, immutable name (netlist token). Every token is stored once per parse
+/// chunk: a bus bit like `IN<5>` used by thousands of instance lines costs one
+/// allocation, and each use 16 bytes.
+pub type Name = std::sync::Arc<str>;
+
+#[derive(Default)]
+struct Interner(crate::fx::FxHashSet<Name>);
+
+impl Interner {
+    fn get(&mut self, s: &str) -> Name {
+        if let Some(n) = self.0.get(s) {
+            return n.clone();
+        }
+        let n: Name = s.into();
+        self.0.insert(n.clone());
+        n
+    }
+}
+
 /// One logical netlist line, classified.
 enum Line {
     Skip,
-    Subckt(String, Vec<String>),
+    Subckt(String, Vec<Name>),
     Ends,
     Global(Vec<String>),
     Elem(Elem),
@@ -654,7 +676,7 @@ fn logical_lines(text: &str) -> Vec<String> {
     lines
 }
 
-fn parse_line(line: &str) -> Result<Line, String> {
+fn parse_line(line: &str, it: &mut Interner) -> Result<Line, String> {
         let toks: Vec<&str> = line
             .split_whitespace()
             .filter(|t| !t.starts_with('$'))
@@ -665,7 +687,7 @@ fn parse_line(line: &str) -> Result<Line, String> {
         let head = toks[0].to_ascii_lowercase();
         if head == ".subckt" {
             let name = toks.get(1).ok_or("SUBCKT without name")?.to_string();
-            let ports = toks[2..].iter().filter(|t| !t.contains('=')).flat_map(|s| expand_bus(s)).collect();
+            let ports = toks[2..].iter().filter(|t| !t.contains('=')).flat_map(|s| expand_bus(s)).map(|p| it.get(&p)).collect();
             return Ok(Line::Subckt(name, ports));
         }
         if head == ".ends" {
@@ -695,12 +717,12 @@ fn parse_line(line: &str) -> Result<Line, String> {
             'm' if toks.len() >= 5 && toks[1] == toks[3] => {
                 // MOS capacitor (d == s): gate-to-channel capacitance only
                 Some(Elem::Dev {
-                    name: toks[0].into(),
+                    name: it.get(toks[0]),
                     kind: DevKind::Cap,
-                    nodes: vec![toks[2].to_string(), toks[1].to_string()],
+                    nodes: vec![it.get(toks[2]), it.get(toks[1])],
                     w: 1.0,
                     l: 1.0,
-                    model: String::new(),
+                    model: it.get(""),
                 })
             }
             'm' => {
@@ -709,21 +731,21 @@ fn parse_line(line: &str) -> Result<Line, String> {
                 }
                 let (w, l) = params(5);
                 Some(Elem::Dev {
-                    name: toks[0].into(),
+                    name: it.get(toks[0]),
                     kind: DevKind::Mos,
-                    nodes: toks[1..5].iter().map(|s| s.to_string()).collect(),
+                    nodes: toks[1..5].iter().map(|s| it.get(s)).collect(),
                     w,
                     l,
-                    model: toks.get(5).filter(|t| !t.contains('=')).map(|t| t.to_string()).unwrap_or_default(),
+                    model: it.get(toks.get(5).filter(|t| !t.contains('=')).copied().unwrap_or("")),
                 })
             }
             'r' | 'c' if toks.len() >= 3 => Some(Elem::Dev {
-                name: toks[0].into(),
+                name: it.get(toks[0]),
                 kind: if first == 'r' { DevKind::Res } else { DevKind::Cap },
-                nodes: toks[1..3].iter().map(|s| s.to_string()).collect(),
+                nodes: toks[1..3].iter().map(|s| it.get(s)).collect(),
                 w: 1.0,
                 l: 1.0,
-                model: String::new(),
+                model: it.get(""),
             }),
             'x' if toks[1..].iter().any(|t| t.split_once('=').is_some_and(|(k, _)| k.eq_ignore_ascii_case("rt"))) => {
                 let nodes: Vec<&str> = toks[1..].iter().copied().filter(|t| !t.contains('=')).collect();
@@ -735,14 +757,14 @@ fn parse_line(line: &str) -> Result<Line, String> {
                     .find_map(|t| t.split_once('=').filter(|(k, _)| k.eq_ignore_ascii_case("rt")).map(|(_, v)| v))
                     .and_then(parse_eng);
                 Some(match rt {
-                    Some(rt) => Elem::Strap { a: nodes[0].into(), b: nodes[1].into(), rt },
+                    Some(rt) => Elem::Strap { a: it.get(nodes[0]), b: it.get(nodes[1]), rt },
                     None => Elem::Dev {
-                        name: toks[0].into(),
+                        name: it.get(toks[0]),
                         kind: DevKind::Res,
-                        nodes: vec![nodes[0].into(), nodes[1].into()],
+                        nodes: vec![it.get(nodes[0]), it.get(nodes[1])],
                         w: 1.0,
                         l: 1.0,
-                        model: String::new(),
+                        model: it.get(""),
                     },
                 })
             }
@@ -755,9 +777,9 @@ fn parse_line(line: &str) -> Result<Line, String> {
                     (n.to_vec(), m.to_string())
                 };
                 Some(Elem::Inst {
-                    name: toks[0].into(),
-                    nodes: nodes.iter().flat_map(|s| expand_bus(s)).collect(),
-                    master,
+                    name: it.get(toks[0]),
+                    nodes: nodes.iter().flat_map(|s| expand_bus(s)).map(|n| it.get(&n)).collect(),
+                    master: it.get(&master),
                 })
             }
             _ => None,

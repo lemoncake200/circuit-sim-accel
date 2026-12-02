@@ -234,10 +234,10 @@ pub fn setup_data(
                 Some(_) => "bidir",
                 None => "",
             };
-            lists.entry(dir).or_default().push(port.clone());
+            lists.entry(dir).or_default().push(port.to_string());
             let item = json!({
                 "inst": path, "vinst": vn.inst(path), "master": ri.master,
-                "port": port, "net": net, "vnet": vn.net(net), "dir": dir, "crossing": crossing,
+                "port": &**port, "net": net, "vnet": vn.net(net), "dir": dir, "crossing": crossing,
             });
             ports.push(item.clone());
             ports_all.push(item);

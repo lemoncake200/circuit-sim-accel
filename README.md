@@ -87,7 +87,7 @@ latchfind $N --clock CK --latches latches.jsonl --cone --cache chip.cache --timi
 | `--report` | loop / clock 리포트 출력 (`--latches`가 없으면 기본). `(mode: ...)` 표시는 정적 입력(POL/mode pin)에 따라 one-shot과 latch가 바뀌는 loop |
 | `--cone` | clock이 닿는 instance만 펼침. **full chip은 이 모드를 권장** (시험 netlist 전부에서 full flatten과 같은 결과) |
 | `--cache FILE` | CCC 진리표 cache. 다음 실행에 같은 FILE을 주면 바뀐 cell만 다시 계산 (증분 갱신). `--cone`과 함께면 `FILE.cone`에 cell loop 요약도 저장 |
-| `--timing` | 단계별 시간과 `[cone]`, `[cache]` 줄을 stderr에 출력 (이슈에 첨부) |
+| `--timing` | 단계별 시간, RSS(현재/peak, MB), `[cone]` 라운드별 진행(메모리 부족으로 죽어도 직전 라운드까지 남음), `[cache]` 줄을 stderr에 출력 (이슈에 첨부) |
 
 출력 예 (`--latches`, 한 줄):
 

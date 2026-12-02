@@ -49,10 +49,12 @@ fn main() {
         eprintln!("{USAGE}");
         std::process::exit(2);
     }
+    cone::PROGRESS.store(timing, std::sync::atomic::Ordering::Relaxed);
     let t0 = Instant::now();
     let lap = |what: &str, t: &mut Instant| {
         if timing {
-            eprintln!("[time] {what:<10} {:>8.3} s", t.elapsed().as_secs_f64());
+            let (now, peak) = cone::rss_mb();
+            eprintln!("[time] {what:<10} {:>8.3} s   RSS {now} MB (peak {peak} MB)", t.elapsed().as_secs_f64());
         }
         *t = Instant::now();
     };
@@ -124,7 +126,7 @@ fn main() {
         lap("latches", &mut t);
     }
     if timing {
-        eprintln!("[time] total      {:>8.3} s", t0.elapsed().as_secs_f64());
+        eprintln!("[time] total      {:>8.3} s   peak RSS {} MB", t0.elapsed().as_secs_f64(), cone::rss_mb().1);
     }
     // the process exits now: freeing millions of small allocations one by one
     // would only add seconds

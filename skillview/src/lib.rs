@@ -202,7 +202,7 @@ impl<'a> Exporter<'a> {
         inst.ports
             .iter()
             .find(|(_, n)| *n == id)
-            .map(|(p, _)| (Obj::Net, p.clone()))
+            .map(|(p, _)| (Obj::Net, p.to_string()))
     }
 
     /// Entry for a net in `cell` if it can be seen there, else at its own cell.
