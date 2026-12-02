@@ -11,29 +11,45 @@ latchfind와 pulsefind가 CDL에서 찾은 latch, clock tree, pulse를 Virtuoso 
 
 ## 검증 상태 (중요)
 
-- **Rust 쪽**은 합성 계층 netlist로 테스트했습니다 (`cargo test`: latch cell 결정, 상위 계층 net을 pin
-  이름으로 바꾸기, clock tree 항목, pulsefind 레코드, 모르는 이름 처리).
-- **SKILL 쪽은 Virtuoso 없이 작성했고 한 번도 실행해 보지 않았습니다.** 괄호 균형만 기계적으로 확인했습니다.
-  리스트, table, 문자열, 파일 I/O 같은 기본 SKILL은 표준 함수입니다. 아래 Virtuoso API는 기억에 의존한
-  것이라 이름과 인자 형식을 사내 문서(cdsFinder / Help)로 확인해야 합니다. 코드에 `[unverified]`로 표시했고,
-  모두 `errset()`으로 감싸서 틀려도 중단 대신 메시지만 나옵니다.
+**기준 버전: Virtuoso IC23.1.** 다만 IC23.1 SKILL reference는 Cadence Support 로그인 뒤에만 있어서
+직접 보지 못했습니다. 아래 근거는 세 가지입니다.
 
-  | 함수 | 쓰는 곳 | 확인할 점 |
-  | --- | --- | --- |
-  | `set->enable = t`, `geDeleteHilightSet(set)` | 하이라이트 | 이름. net 객체를 `geAddHilightFig`에 바로 넣을 수 있는지 (지금은 net의 wire/pin 도형을 넣고, 도형이 없을 때만 net을 넣음) |
-  | `geOpen(?window ?lib ?cell ?view ?mode)` | 회로도 열기 | `?window`로 창을 재사용할 수 있는지 |
-  | `geGetTopLevelCellView(window)` | top cellview 얻기 | 없으면 `geGetWindowCellView`로 대체함 |
-  | `hiZoomIn(window bBox)` | 확대 | 인자 형식 |
-  | `hiCreateListBoxField ?changeCB ?doubleClickCB`, `hiCreateCyclicField`, `hiCreateBooleanButton`, `hiCreateAppForm ?buttonLayout` | form (`csaForm.il`) | keyword 이름. form이 안 떠도 CIW 명령은 모두 동작해야 함 |
+- **사내 실측 (IC23.1, 이슈 #29)**: 이것으로 확정한 부분만 "확인됨"으로 적었습니다.
+- **공개 Cadence 포럼 예제**: 대부분 IC6.1.x 시절입니다. 이름과 인자 형식의 근거로 썼고, IC23.1에서도
+  같다는 보장은 없습니다.
+- **Rust 쪽**은 합성 계층 netlist로 테스트했습니다 (`cargo test`).
 
-  `dbOpenCellViewByType`, `dbFindAnyInstByName`, `dbFindNetByName`, `inst~>libName/cellName`,
-  `net~>figs`, `net~>pins` 는 흔히 쓰는 DB 함수입니다.
+SKILL은 Virtuoso가 없는 곳에서 작성해서 실행해 보지 못했고, 괄호 균형만 기계적으로 확인했습니다. 리스트,
+table, 문자열, 파일 I/O 같은 기본 SKILL은 표준 함수입니다. Virtuoso 호출은 모두 `errset()`으로 감싸서,
+틀려도 중단 대신 메시지만 나옵니다.
 
-  사내 IC23.1에서 확인되어 고친 것 (이슈 #29):
-  - `geAddHilightObject`는 IC23.1에 없습니다. `geAddHilightFig(set fig)`를 씁니다.
-  - `geCreateHilightSet`의 첫 인자는 window가 아니라 cellview입니다 (window를 주면 nil). 하이라이트할
-    net / instance를 찾은 cellview를 그대로 넘깁니다.
-  - 하이라이트를 넣거나 지운 뒤 `hiRedraw()`를 부릅니다 (이슈에서 권장. 없으면 다시 그릴 때까지 안 보일 수 있음).
+### Virtuoso 함수별 상태
+
+| 함수 | 쓰는 곳 | 상태 | 사내에서 확인할 점 |
+| --- | --- | --- | --- |
+| `geCreateHilightSet(cv lpp)` | 하이라이트 | 확인됨 (IC23.1, #29) | 첫 인자는 cellview (window를 주면 nil) |
+| `geAddHilightFig(set fig)` | 하이라이트 | 확인됨 (IC23.1, #29) | `geAddHilightObject`는 IC23.1에 없음. instance, 도형이 없는 net도 받는지 |
+| `hiRedraw()` | 하이라이트 후 | 확인됨 (IC23.1, #29 권장) | |
+| `set->enable = t` | 하이라이트 | 포럼 예제 | enable 전에는 안 보인다는 설명이 IC23.1에도 맞는지 |
+| `geDeleteHilightSet(set)`, `geIsValidHilightSet(set)` | `csaClear` | 포럼 예제 | 두 함수 존재 여부 |
+| `geOpen(?lib ?cell ?view ?mode "r")` | 회로도 열기 | 포럼 예제 | |
+| `geOpen(?window w ...)` | 창 재사용 | 근거 없음 | `?window`가 있는지. 실패하면 새 창을 엶 |
+| `geGetTopLevelCellView(w)` | top cellview | 근거 없음 | 없으면 `geGetWindowCellView(w)`를 씀 |
+| `geGetWindowCellView(w)`, `hiGetCurrentWindow()`, `hiGetWindowList()` | top, 창 확인 | 흔히 쓰임, 근거 없음 | 존재 여부 |
+| `hiZoomIn(w bBox)` | 확대 | 포럼 예제 (IC6.1.8) | geOpen 직후 확대가 무시되는지 (그래서 `hiEnqueueCmd`로 뒤로 미룸) |
+| `hiEnqueueCmd("...")` | 확대 지연 | 포럼 언급 | 존재 여부. 없으면 바로 확대 |
+| `hiCreateListBoxField(?callback ...)`, `hiGetListBoxValue(field)` | form | 포럼 예제 | 예전 코드의 `?changeCB` / `?doubleClickCB`는 틀린 이름이라 뺐음 |
+| `hiCreateCyclicField(?callback)`, `hiCreateBooleanButton(?callback)`, `hiCreateButton`, `hiCreateAppForm(?buttonLayout 'Close)`, `hiDisplayForm` | form | 근거 없음 | keyword 이름. form이 안 떠도 CIW 명령은 모두 동작함 |
+| `dbOpenCellViewByType`, `dbFindAnyInstByName`, `dbFindNetByName`, `~>figs`, `~>pins`, `~>bBox`, `~>objType` | DB 조회 | 흔히 쓰는 DB 함수 | |
+
+확인 방법 (사내 IC23.1):
+
+- CIW에서 `isCallable('geGetTopLevelCellView)`처럼 함수마다 `isCallable`로 존재 여부를 봅니다.
+- 인자 형식은 `cdnshelp`(Cadence Help)에서 함수 이름으로 찾습니다. 하이라이트 함수는
+  "Virtuoso Design Environment SKILL Reference", form 함수는 "Cadence User Interface SKILL Reference"에
+  있습니다.
+- 실제 동작: `csaLoad(...)` 후 `csaShow(0)`, `csaNextCell()`, `csaClear()`, `csaForm()`을 차례로 실행하고
+  CIW 메시지를 봅니다.
 
 ## 사용 흐름
 
