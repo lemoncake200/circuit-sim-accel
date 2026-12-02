@@ -20,7 +20,7 @@ latchfind와 pulsefind가 CDL에서 찾은 latch, clock tree, pulse를 Virtuoso 
 
   | 함수 | 쓰는 곳 | 확인할 점 |
   | --- | --- | --- |
-  | `geCreateHilightSet(window lpp)`, `set->enable = t`, `geAddHilightObject(set obj)`, `geDeleteHilightSet(set)` | 하이라이트 | 이름, net 객체를 바로 넣을 수 있는지 (지금은 net의 wire/pin 도형을 넣음) |
+  | `set->enable = t`, `geDeleteHilightSet(set)` | 하이라이트 | 이름. net 객체를 `geAddHilightFig`에 바로 넣을 수 있는지 (지금은 net의 wire/pin 도형을 넣고, 도형이 없을 때만 net을 넣음) |
   | `geOpen(?window ?lib ?cell ?view ?mode)` | 회로도 열기 | `?window`로 창을 재사용할 수 있는지 |
   | `geGetTopLevelCellView(window)` | top cellview 얻기 | 없으면 `geGetWindowCellView`로 대체함 |
   | `hiZoomIn(window bBox)` | 확대 | 인자 형식 |
@@ -28,6 +28,12 @@ latchfind와 pulsefind가 CDL에서 찾은 latch, clock tree, pulse를 Virtuoso 
 
   `dbOpenCellViewByType`, `dbFindAnyInstByName`, `dbFindNetByName`, `inst~>libName/cellName`,
   `net~>figs`, `net~>pins` 는 흔히 쓰는 DB 함수입니다.
+
+  사내 IC23.1에서 확인되어 고친 것 (이슈 #29):
+  - `geAddHilightObject`는 IC23.1에 없습니다. `geAddHilightFig(set fig)`를 씁니다.
+  - `geCreateHilightSet`의 첫 인자는 window가 아니라 cellview입니다 (window를 주면 nil). 하이라이트할
+    net / instance를 찾은 cellview를 그대로 넘깁니다.
+  - 하이라이트를 넣거나 지운 뒤 `hiRedraw()`를 부릅니다 (이슈에서 권장. 없으면 다시 그릴 때까지 안 보일 수 있음).
 
 ## 사용 흐름
 

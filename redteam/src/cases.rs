@@ -684,6 +684,16 @@ pub fn all() -> Vec<Case> {
             check: |c| vec![c.latch("n1", Some("CK"), Some(true))] },
         Case { name: "unclocked_neighbours", area: Latch, source: "one DFF beside 20 SR latches and 5 free rings (cone size)", top: "K_UNCLOCKED", clocks: &["CK"], rules: None, status: Pass,
             check: |c| vec![c.latch("XF/XM/N1", Some("CK"), None)] },
+        Case { name: "oneshot_xor_reset", area: Pulse, source: "self-reset one-shot with an XOR (polarity select) in the reset path", top: "K_XORSRC", clocks: &["CK"], rules: None, status: Pass,
+            check: |c| vec![c.latch("XL/N1", None, None)] },
+        Case { name: "burst_ring_big_cell", area: Clock, source: "CK-gated burst ring through a >256-device delay cell", top: "K_CKBIGRING", clocks: &["CK"], rules: None, status: Pass,
+            check: |c| vec![c.latch("XL/N1", None, None)] },
+        Case { name: "ring_through_opaque_ccc", area: Clock, source: "CK-gated ring closed through a 16-input NOR (opaque CCC)", top: "K_OPQRING", clocks: &["CK"], rules: None, status: Pass,
+            check: |c| vec![c.latch("XL/N1", None, None)] },
+        Case { name: "oneshot_xor_9_static", area: Pulse, source: "XOR one-shot with 9 static mode inputs in the loop", top: "K_XOR9", clocks: &["CK"], rules: None, status: Pass,
+            check: |c| vec![c.latch("XL/N1", None, None)] },
+        Case { name: "oneshot_xor_13_static", area: Pulse, source: "XOR one-shot with 13 static mode inputs (sampled window)", top: "K_XOR13", clocks: &["CK"], rules: None, status: Pass,
+            check: |c| vec![c.latch("XL/N1", None, None)] },
     ]
 }
 
