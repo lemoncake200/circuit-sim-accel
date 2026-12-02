@@ -36,7 +36,7 @@
 //! not by the flattened size. Output (`--latches`) has the same fields and
 //! flat net names as a flat run; it is written by walking the instance tree.
 
-use crate::analysis::{analyze_seeded, Clk, Report, Seeds, MULTI};
+use crate::analysis::{analyze_seeded, Clk, Derived, Report, Seeds, MULTI};
 use crate::cache::CccCache;
 use crate::cdl::{DevKind, Library, Open};
 use crate::circuit::Circuit;
@@ -78,6 +78,82 @@ pub enum RootRef {
     /// Root derived inside the cell (oscillator, divider, or one of a child's),
     /// named relative to the cell: the full name is instance path + `/` + this.
     Local(String),
+}
+
+/// Extension point for analyses built on `--hier` (pulsefind): each level can
+/// expand its small clock-reached children and add clock roots of its own.
+pub trait LevelHook {
+    /// Which closed children of at most [`OPEN_LIMIT`] devices to expand into an
+    /// analyzed level, so structures built from gate cells (a chop: delay cells +
+    /// NAND) are whole.
+    fn open_small(&self) -> OpenSmall {
+        OpenSmall::No
+    }
+    /// Roots derived from a level's analysis (`master` None = top cell). Called
+    /// every round; the roots are seeded (pinned) and the level analyzed again
+    /// until they stop changing.
+    fn derive(&self, master: Option<&str>, ckt: &Circuit, rep: &Report) -> LevelDerived;
+}
+
+/// See [`LevelHook::open_small`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenSmall {
+    /// Only what the analysis itself needs (boundary-crossing structures).
+    No,
+    /// Small children with a port a clock reaches (through this level's logic or
+    /// children's reach pairs).
+    Reached,
+    /// Every small child (also logic no clock reaches: pulses made from data).
+    All,
+}
+
+/// What a [`LevelHook`] adds to one level.
+#[derive(Clone, Debug, Default)]
+pub struct LevelDerived {
+    pub roots: Vec<DerivedRoot>,
+    /// Review tags for latches of this level whose ctrl net is the given net.
+    pub ctrl_review: Vec<(u32, String)>,
+}
+
+/// A derived root plus what to print about it.
+#[derive(Clone, Debug)]
+pub struct DerivedRoot {
+    pub derived: Derived,
+    /// Extra fields of its JSON record (`Field::Net` is written as a flat name).
+    pub fields: Vec<(String, Field)>,
+    /// Review tags added to every latch this root controls.
+    pub review: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Field {
+    Net(u32),
+    /// A JSON string made of literal text and net names.
+    Text(Vec<TextPart>),
+    /// JSON value text, written as is.
+    Raw(String),
+}
+
+#[derive(Clone, Debug)]
+pub enum TextPart {
+    Lit(String),
+    Net(u32),
+}
+
+/// A field as kept in a cell result (nets by local name, mapped when written).
+#[derive(Clone, Debug)]
+enum HField {
+    Net(String),
+    Text(Vec<Result<String, String>>), // Ok = local net name, Err = literal
+    Raw(String),
+}
+
+/// A derived root as kept in a cell result.
+#[derive(Clone, Debug)]
+struct HRoot {
+    name: String,
+    fields: Vec<(String, HField)>,
+    review: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -138,6 +214,10 @@ struct CellResult {
     report: Option<String>,
     /// Latches in this cell or below (instances without any are not walked).
     any_latch: bool,
+    /// Roots a [`LevelHook`] derived here.
+    derived: Vec<HRoot>,
+    /// Derived roots in this cell or below.
+    any_derived: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -173,6 +253,20 @@ pub struct Hier<'a> {
     pub stats: HierStats,
     last_progress: std::time::Instant,
     depth: usize,
+    hook: Option<&'a dyn LevelHook>,
+}
+
+/// Where `Hier::emit` writes.
+enum Sink<'x> {
+    Latches {
+        w: &'x mut dyn Write,
+        count: &'x mut usize,
+        root_review: &'x FxHashMap<String, Vec<String>>,
+        used: &'x mut FxHashSet<String>,
+    },
+    Roots {
+        out: &'x mut Vec<(String, String, Vec<String>)>,
+    },
 }
 
 /// Seeds of a level: context ports plus what children drive back.
@@ -195,6 +289,22 @@ impl<'a> Hier<'a> {
         state: &mut crate::cone::ConeState,
         include_unclocked: bool,
         want_report: bool,
+    ) -> Result<Hier<'a>, String> {
+        Self::run_hooked(lib, top, cfg, clocks, cache, state, include_unclocked, want_report, None)
+    }
+
+    /// [`Hier::run`] with a [`LevelHook`] (derived roots per level).
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_hooked(
+        lib: &'a Library,
+        top: Option<&str>,
+        cfg: &'a Config,
+        clocks: &[String],
+        cache: &'a mut CccCache,
+        state: &mut crate::cone::ConeState,
+        include_unclocked: bool,
+        want_report: bool,
+        hook: Option<&'a dyn LevelHook>,
     ) -> Result<Hier<'a>, String> {
         let hashes = summary::subtree_hashes(lib, summary::fnv(0, format!("{cfg:?}").as_bytes()));
         let ts = std::time::Instant::now();
@@ -227,6 +337,7 @@ impl<'a> Hier<'a> {
             stats: HierStats { summaries_built: built, ..Default::default() },
             last_progress: std::time::Instant::now(),
             depth: 0,
+            hook,
         };
         h.top_roots = clocks.iter().map(|s| s.split(':').next().unwrap_or("").to_string()).collect();
         let specs = clocks.to_vec();
@@ -316,9 +427,12 @@ impl<'a> Hier<'a> {
             let mut rounds = 0;
             // which closed instances seeded each net last round
             let mut origin: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
+            // roots the hook derived (seeded from the next analysis on)
+            let mut lvd = LevelDerived::default();
+            let mut derived: Vec<Derived> = vec![];
             // per closed instance (index into flat.closed): analyzed child result and its slot map
             let (rep, boxes) = loop {
-                let rep = analyze_seeded(&ckt, &lv.seeds, &[]);
+                let rep = analyze_seeded(&ckt, &lv.seeds, &derived);
                 let opens = self.wanted_opens(&ckt, &rep);
                 if !opens.is_empty() {
                     let before = open.len();
@@ -328,6 +442,17 @@ impl<'a> Hier<'a> {
                     if open.len() > before {
                         self.stats.opened += open.len() - before;
                         break (rep, None);
+                    }
+                }
+                if let Some(h) = self.hook {
+                    let d = h.derive(master, &ckt, &rep);
+                    let same = d.roots.len() == derived.len()
+                        && d.roots.iter().zip(&derived).all(|(a, b)| a.derived.net == b.net && a.derived.name == b.name);
+                    lvd = d;
+                    if !same && rounds < MAX_ROUNDS {
+                        derived = lvd.roots.iter().map(|r| r.derived.clone()).collect();
+                        rounds += 1;
+                        continue;
                     }
                 }
                 let (next, boxes, org) = self.children(&ckt, &rep, &b, &origin)?;
@@ -342,7 +467,7 @@ impl<'a> Hier<'a> {
                 rounds += 1;
             };
             let Some(boxes) = boxes else { continue };
-            let r = self.finish(master, &ckt, &rep, lv.nslots, boxes);
+            let r = self.finish(master, &ckt, &rep, lv.nslots, boxes, &lvd);
             self.results.push(r);
             self.depth -= 1;
             // own time only would need bookkeeping; this includes children analyzed first
@@ -511,6 +636,25 @@ impl<'a> Hier<'a> {
                 want[bi] = true;
             }
         }
+        match self.hook.map(|h| h.open_small()).unwrap_or(OpenSmall::No) {
+            OpenSmall::No => {}
+            OpenSmall::Reached => {
+                let seeds = (0..nn as u32).filter(|&n| !sup[n as usize] && (clocked(n) || rep.reach_top[n as usize]));
+                let r = summary::reachable(&adj, seeds);
+                for (bi, &i) in f.closed.iter().enumerate() {
+                    if !want[bi] && small(i) && f.instances[i].ports.iter().any(|&(_, p)| !sup[p as usize] && r[p as usize]) {
+                        want[bi] = true;
+                    }
+                }
+            }
+            OpenSmall::All => {
+                for (bi, &i) in f.closed.iter().enumerate() {
+                    if small(i) {
+                        want[bi] = true;
+                    }
+                }
+            }
+        }
         for (bi, &i) in f.closed.iter().enumerate() {
             if want[bi] {
                 out.push(i);
@@ -650,6 +794,19 @@ impl<'a> Hier<'a> {
                             next.dynamic.push(p);
                         }
                         let ri = match root {
+                            // any root beyond the context slots (a child's root seeded last
+                            // round, an oscillator or derived root of this level): by name,
+                            // since `next` starts again from the context slots
+                            RootRef::Ctx(s) if slot_of[s as usize] >= base.roots.len() => {
+                                let name = &rep.roots[slot_of[s as usize]];
+                                match next.roots.iter().position(|x| x == name) {
+                                    Some(x) => x,
+                                    None => {
+                                        next.roots.push(name.clone());
+                                        next.roots.len() - 1
+                                    }
+                                }
+                            }
                             RootRef::Ctx(s) => slot_of[s as usize],
                             RootRef::Local(name) => {
                                 let full = format!("{}/{}", inst.path, name);
@@ -681,7 +838,15 @@ impl<'a> Hier<'a> {
         Ok((next, boxes, org))
     }
 
-    fn finish(&mut self, master: Option<&str>, ckt: &Circuit, rep: &Report, nslots: usize, boxes: Vec<(usize, usize, Vec<usize>)>) -> CellResult {
+    fn finish(
+        &mut self,
+        master: Option<&str>,
+        ckt: &Circuit,
+        rep: &Report,
+        nslots: usize,
+        boxes: Vec<(usize, usize, Vec<usize>)>,
+        lvd: &LevelDerived,
+    ) -> CellResult {
         let f = &ckt.flat;
         let nm = |n: u32| f.name(n).to_string();
         let rref = |r: usize| -> RootRef { if r < nslots { RootRef::Ctx(r as u16) } else { RootRef::Local(rep.roots[r].clone()) } };
@@ -714,6 +879,10 @@ impl<'a> Hier<'a> {
             }
         }
         let recs = latches::latches(ckt, rep, self.include_unclocked);
+        let mut ctrl_review: FxHashMap<u32, Vec<&String>> = FxHashMap::default();
+        for (n, t) in &lvd.ctrl_review {
+            ctrl_review.entry(*n).or_default().push(t);
+        }
         let mut storage_ports: Vec<u16> = vec![];
         let latches: Vec<HLatch> = recs
             .iter()
@@ -738,7 +907,17 @@ impl<'a> Hier<'a> {
                     },
                     samples_clock: r.samples_clock,
                     divider: r.divider,
-                    review: r.review.clone(),
+                    review: {
+                        let mut v = r.review.clone();
+                        for c in &r.ctrl {
+                            for t in ctrl_review.get(&c.net).into_iter().flatten() {
+                                if !v.contains(t) {
+                                    v.push((*t).clone());
+                                }
+                            }
+                        }
+                        v
+                    },
                 }
             })
             .collect();
@@ -793,6 +972,37 @@ impl<'a> Hier<'a> {
             boundary.push((f.instances[i].path.clone(), code));
         }
         let any_latch = !latches.is_empty() || out_boxes.iter().any(|b| self.results[b.result].any_latch);
+        let derived: Vec<HRoot> = lvd
+            .roots
+            .iter()
+            .map(|d| HRoot {
+                name: d.derived.name.clone(),
+                fields: d
+                    .fields
+                    .iter()
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            match v {
+                                Field::Net(n) => HField::Net(nm(*n)),
+                                Field::Text(parts) => HField::Text(
+                                    parts
+                                        .iter()
+                                        .map(|p| match p {
+                                            TextPart::Lit(t) => Err(t.clone()),
+                                            TextPart::Net(n) => Ok(nm(*n)),
+                                        })
+                                        .collect(),
+                                ),
+                                Field::Raw(r) => HField::Raw(r.clone()),
+                            },
+                        )
+                    })
+                    .collect(),
+                review: d.review.clone(),
+            })
+            .collect();
+        let any_derived = !derived.is_empty() || out_boxes.iter().any(|b| self.results[b.result].any_derived);
         let report = self.want_report.then(|| {
             let closed: Vec<String> = f.closed.iter().map(|&i| format!("{}({})", f.instances[i].path, f.instances[i].master)).collect();
             format!("closed children: {}\n{}", closed.join(" "), rep.render(ckt))
@@ -807,6 +1017,8 @@ impl<'a> Hier<'a> {
             boundary,
             report,
             any_latch,
+            derived,
+            any_derived,
         }
     }
 
@@ -879,10 +1091,34 @@ impl<'a> Hier<'a> {
 
     /// Write `--latches` JSON lines for the whole instance tree. Returns the count.
     pub fn write_latches(&self, w: &mut dyn Write) -> std::io::Result<usize> {
+        let mut used = FxHashSet::default();
+        self.write_latches_ext(w, &FxHashMap::default(), &mut used)
+    }
+
+    /// [`Hier::write_latches`], adding `root_review[root]` to the review of every
+    /// latch whose root or a ctrl root is `root` (full names), and collecting in
+    /// `used` the full names of the roots the written latches refer to.
+    pub fn write_latches_ext(
+        &self,
+        w: &mut dyn Write,
+        root_review: &FxHashMap<String, Vec<String>>,
+        used: &mut FxHashSet<String>,
+    ) -> std::io::Result<usize> {
         let ports: FxHashMap<String, (String, Vec<String>)> = FxHashMap::default();
         let mut n = 0;
-        self.emit(self.top, "", &ports, &self.top_roots, w, &mut n)?;
+        let mut sink = Sink::Latches { w, count: &mut n, root_review, used };
+        self.emit(self.top, "", &ports, &self.top_roots, &mut sink)?;
         Ok(n)
+    }
+
+    /// Every root a [`LevelHook`] derived, per instance: (full root name, JSON
+    /// record line, review tags). Net names are flat, as in the latch records.
+    pub fn derived_roots(&self) -> Vec<(String, String, Vec<String>)> {
+        let ports: FxHashMap<String, (String, Vec<String>)> = FxHashMap::default();
+        let mut out = vec![];
+        let mut sink = Sink::Roots { out: &mut out };
+        let _ = self.emit(self.top, "", &ports, &self.top_roots, &mut sink);
+        out
     }
 
     fn emit(
@@ -891,8 +1127,7 @@ impl<'a> Hier<'a> {
         prefix: &str,
         ports: &FxHashMap<String, (String, Vec<String>)>,
         roots: &[String],
-        w: &mut dyn Write,
-        count: &mut usize,
+        sink: &mut Sink,
     ) -> std::io::Result<()> {
         let r = &self.results[rid];
         let map = |n: &str| -> String {
@@ -913,7 +1148,31 @@ impl<'a> Hier<'a> {
         let jroot = |x: &Option<RootRef>| x.as_ref().map(|x| js(&root(x))).unwrap_or_else(|| "null".into());
         let opt = |b: Option<bool>| b.map(|b| (b as u8).to_string()).unwrap_or_else(|| "null".into());
         let list = |v: &[String]| format!("[{}]", v.iter().map(|x| js(x)).collect::<Vec<_>>().join(","));
-        for l in &r.latches {
+        if let Sink::Roots { out } = sink {
+            for d in &r.derived {
+                let full = format!("{prefix}{}", d.name);
+                let mut line = format!("{{\"type\":\"root\",\"name\":{}", js(&full));
+                for (k, v) in &d.fields {
+                    let v = match v {
+                        HField::Net(net) => js(&map(net)),
+                        HField::Text(parts) => js(&parts
+                            .iter()
+                            .map(|p| match p {
+                                Ok(net) => map(net),
+                                Err(t) => t.clone(),
+                            })
+                            .collect::<String>()),
+                        HField::Raw(raw) => raw.clone(),
+                    };
+                    line.push_str(&format!(",{}:{v}", js(k)));
+                }
+                line.push_str(&format!(",\"review\":{}}}", list(&d.review)));
+                out.push((full, line, d.review.clone()));
+            }
+        }
+        let latches: &[HLatch] = if matches!(sink, Sink::Latches { .. }) { &r.latches } else { &[] };
+        for l in latches {
+            let Sink::Latches { w, count, root_review, used } = sink else { unreachable!() };
             let mut ctrl: Vec<(String, &HCtrl)> = l.ctrl.iter().map(|c| (map(&c.net), c)).collect();
             ctrl.sort_by(|a, b| a.0.cmp(&b.0));
             let ctrl = ctrl
@@ -934,6 +1193,16 @@ impl<'a> Hier<'a> {
             out.retain(|x| !storage.contains(x));
             out.sort();
             out.dedup();
+            let mut review = l.review.clone();
+            for x in l.root.iter().chain(l.ctrl.iter().filter_map(|c| c.root.as_ref())) {
+                let name = root(x);
+                for t in root_review.get(&name).into_iter().flatten() {
+                    if !review.contains(t) {
+                        review.push(t.clone());
+                    }
+                }
+                used.insert(name);
+            }
             writeln!(
                 w,
                 "{{\"class\":{},\"root\":{},\"transparent_when\":{},\"ctrl\":[{}],\"data\":{},\"storage\":{},\"out\":{},\"samples_clock\":{},\"divider\":{},\"review\":[{}]}}",
@@ -946,13 +1215,17 @@ impl<'a> Hier<'a> {
                 list(&out),
                 l.samples_clock,
                 l.divider,
-                l.review.iter().map(|x| js(x)).collect::<Vec<_>>().join(",")
+                review.iter().map(|x| js(x)).collect::<Vec<_>>().join(",")
             )?;
-            *count += 1;
+            **count += 1;
         }
         for b in &r.boxes {
             let child = &self.results[b.result];
-            if !child.any_latch {
+            let walk = match sink {
+                Sink::Latches { .. } => child.any_latch,
+                Sink::Roots { .. } => child.any_derived,
+            };
+            if !walk {
                 continue;
             }
             let cprefix = format!("{prefix}{}/", b.path);
@@ -971,7 +1244,7 @@ impl<'a> Hier<'a> {
                 cports.insert(local.clone(), (map(net), extra));
             }
             let croots: Vec<String> = b.roots.iter().map(root).collect();
-            self.emit(b.result, &cprefix, &cports, &croots, w, count)?;
+            self.emit(b.result, &cprefix, &cports, &croots, sink)?;
         }
         Ok(())
     }
