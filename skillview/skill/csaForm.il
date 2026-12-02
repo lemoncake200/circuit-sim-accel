@@ -5,10 +5,14 @@
 ;; The CIW commands in csaReview.il do everything the form does; use them if
 ;; this form does not come up on your Virtuoso version.
 ;;
-;; VERIFICATION STATUS: [unverified] all hi* form calls here (hiCreateListBoxField
-;; keyword names ?changeCB / ?doubleClickCB, hiCreateButton, hiCreateCyclicField,
-;; hiCreateAppForm ?buttonLayout, hiDisplayForm). Check them against the local
-;; "Cadence User Interface SKILL Reference" and fix the keyword names if needed.
+;; VERIFICATION STATUS (target: Virtuoso IC23.1, not run there yet):
+;; - hiCreateListBoxField ?callback and hiGetListBoxValue: as in Cadence forum
+;;   examples (IC6.1.x). The earlier ?changeCB / ?doubleClickCB keywords were
+;;   wrong and are no longer used.
+;; - hiCreateCyclicField ?callback, hiCreateBooleanButton ?callback,
+;;   hiCreateButton, hiCreateAppForm ?buttonLayout 'Close, hiDisplayForm:
+;;   [unverified in IC23.1]. Check them in the "Cadence User Interface SKILL
+;;   Reference" of your installation (cdnshelp).
 
 procedure(csaFormKindCB(field form)
   let((v)
@@ -27,7 +31,9 @@ procedure(csaFormRefresh()
 procedure(csaFormPick(@rest args)
   ;; the selected label starts with the item index
   let((sel)
-    sel = car(csaReviewForm->items->value)
+    sel = car(if(isCallable('hiGetListBoxValue)
+                 hiGetListBoxValue(csaReviewForm->items)
+                 csaReviewForm->items->value))
     when(sel csaShow(atoi(car(parseString(sel " ")))))))
 
 procedure(csaForm()
@@ -40,7 +46,7 @@ procedure(csaForm()
         ?value nil
         ?callback "csaFormTaggedCB(hiGetCurrentForm()->tagged hiGetCurrentForm())")
       hiCreateListBoxField(?name 'items ?prompt "Items" ?choices csaItemLabels()
-        ?numRows 20 ?changeCB "csaFormPick()" ?doubleClickCB "csaFormPick()")
+        ?numRows 20 ?callback "csaFormPick()")
       hiCreateButton(?name 'prev ?buttonText "< Prev item" ?callback "csaPrev()")
       hiCreateButton(?name 'next ?buttonText "Next item >" ?callback "csaNext()")
       hiCreateButton(?name 'pcell ?buttonText "< Prev cell" ?callback "csaPrevCell()")
