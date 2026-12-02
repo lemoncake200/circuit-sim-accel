@@ -64,7 +64,7 @@ nmos     = nch_.*                  # MOS model 이름 -> N / P (없으면 구조
 pmos     = pch_.*
 std_cell.INV = SG_INV.*|C_INV.*    # 종류별 standard gate (subckt 이름)
 blackbox = ARRAY_.*|ANA_.*         # flatten하지 않음: cell array, analog macro
-open     = PLL_.*|DLL_.*           # --cone에서 항상 펼침 (아래 참고)
+open     = PLL_.*|DLL_.*           # --hier / --cone에서 항상 펼침 (아래 참고)
 ```
 
 - `blackbox`: 내용을 보지 않고 port끼리 도달 관계만 남깁니다. amsplan의 영역 탐색도 여기서 멈춥니다.
@@ -76,7 +76,7 @@ open     = PLL_.*|DLL_.*           # --cone에서 항상 펼침 (아래 참고)
 latchfind $N --clock CK                                   # loop / clock 리포트 (텍스트)
 latchfind $N --clock CK --latches latches.jsonl           # latch 레코드 (JSON Lines)
 latchfind $N --clock CK_t:CK_c --clock WCK --latches -    # 차동 clock 쌍, 여러 TOP clock, stdout
-latchfind $N --clock CK --latches latches.jsonl --cone --cache chip.cache --timing   # full chip 권장
+latchfind $N --clock CK --latches latches.jsonl --hier --cache chip.cache --timing   # full chip 권장
 ```
 
 | 옵션 | 뜻 |
@@ -85,9 +85,10 @@ latchfind $N --clock CK --latches latches.jsonl --cone --cache chip.cache --timi
 | `--latches FILE` | clock되는 latch마다 한 줄: `ctrl`(net, root, inverted), `data`, `storage`, `out`, `class`, `transparent_when`, `review` |
 | `--all` | `--latches`에 clock 없는 bistable(SR latch)도 포함 |
 | `--report` | loop / clock 리포트 출력 (`--latches`가 없으면 기본). `(mode: ...)` 표시는 정적 입력(POL/mode pin)에 따라 one-shot과 latch가 바뀌는 loop |
-| `--cone` | clock이 닿는 instance만 펼침. **full chip은 이 모드를 권장** (시험 netlist 전부에서 full flatten과 같은 결과) |
-| `--cache FILE` | CCC 진리표 cache. 다음 실행에 같은 FILE을 주면 바뀐 cell만 다시 계산 (증분 갱신). `--cone`과 함께면 `FILE.cone`에 cell loop 요약도 저장 |
-| `--timing` | 단계별 시간, RSS(현재/peak, MB), `[cone]` 라운드별 진행(메모리 부족으로 죽어도 직전 라운드까지 남음), `[cache]` 줄을 stderr에 출력 (이슈에 첨부) |
+| `--hier` | subckt마다 자기 층만 만들어 clock 문맥별로 한 번 분석하고 instance마다 재사용 (펼치지 않음, port를 통해 clock / latch graph는 이어짐). **full chip은 이 모드를 권장**. `--clock`은 top cell의 net. 시험 netlist와 red-team 사례 전부에서 full flatten과 같은 결과 |
+| `--cone` | clock이 닿는 instance만 펼침. 반복 블록 안까지 clock이 들어가면 거의 전부 펼쳐 메모리가 큼 (사내 칩 약 100 GB); `--hier` 사용 |
+| `--cache FILE` | CCC 진리표 cache. 다음 실행에 같은 FILE을 주면 바뀐 cell만 다시 계산 (증분 갱신). `--hier` / `--cone`과 함께면 `FILE.cone`에 cell 요약도 저장 |
+| `--timing` | 단계별 시간, RSS(현재/peak, MB), `[hier]` 요약 또는 `[cone]` 라운드별 진행(메모리 부족으로 죽어도 직전 라운드까지 남음), `[cache]` 줄을 stderr에 출력 (이슈에 첨부) |
 
 출력 예 (`--latches`, 한 줄):
 
@@ -107,7 +108,7 @@ pulsefind $N --clock CK --data-depth 0               # clock net에서 만든 pu
 ```
 
 latch마다 `ctrl`(net, root, phase), `input`, `storage`, `out`, `review` 태그를 줍니다. pulsefind는 항상
-전체를 flatten합니다; clock이 닿지 않는 free oscillator(`FREEOSCk`)는 latchfind `--cone`으로는 보이지 않으니
+전체를 flatten합니다; clock이 닿지 않는 free oscillator(`FREEOSCk`)는 latchfind `--hier` / `--cone`으로는 보이지 않으니
 pulsefind 결과에서 확인합니다. 자세히: [pulsefind/README.md](pulsefind/README.md).
 
 ### 5. skillview + SKILL: Virtuoso에서 하이라이트

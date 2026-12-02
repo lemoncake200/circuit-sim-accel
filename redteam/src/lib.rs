@@ -326,3 +326,46 @@ pub fn cone_stats(top: &str, clocks: &[&str]) -> Result<(usize, usize), String> 
     let (_, _, st) = latchfind::cone::run(&lib, Some(top), &cfg, &clocks, &mut cache)?;
     Ok((st.opened, st.closed))
 }
+
+/// Latch lines of a full flatten and of `--hier` that differ (missing from
+/// `--hier`, extra in `--hier`). Derived root names (OSC/DIV) are compared
+/// without their number and instance path: `--hier` numbers them per level.
+pub fn hier_diff(top: &str, clocks: &[&str], rules: Option<&str>) -> Result<(Vec<String>, Vec<String>), String> {
+    let rules_text = match rules {
+        Some(r) => r.to_string(),
+        None => std::fs::read_to_string(format!("{DIR}rules.cfg")).map_err(|e| e.to_string())?,
+    };
+    let cfg = Config::parse(&rules_text)?;
+    let texts: Vec<String> =
+        FILES.iter().map(|f| std::fs::read_to_string(format!("{DIR}{f}")).map_err(|e| format!("{f}: {e}"))).collect::<Result<_, _>>()?;
+    let clocks: Vec<String> = clocks.iter().map(|s| s.to_string()).collect();
+    let lib = cdl::parse_all(&texts)?;
+    let full_ckt = Circuit::build(lib.flatten(Some(top), &cfg)?, &cfg);
+    let full_rep = latchfind::analysis::analyze(&full_ckt, &clocks)?;
+    let recs = latches::latches(&full_ckt, &full_rep, false);
+    let full: Vec<String> = latches::to_jsonl(&full_ckt, &full_rep, &recs).lines().map(norm_roots).collect();
+    let mut cache = latchfind::cache::CccCache::default();
+    let h = latchfind::hier::Hier::run(&lib, Some(top), &cfg, &clocks, &mut cache, &mut Default::default(), false, false)?;
+    let mut buf = vec![];
+    h.write_latches(&mut buf).map_err(|e| e.to_string())?;
+    let hl: Vec<String> = String::from_utf8_lossy(&buf).lines().map(norm_roots).collect();
+    let missing = full.iter().filter(|l| !hl.contains(l)).cloned().collect();
+    let extra = hl.iter().filter(|l| !full.contains(l)).cloned().collect();
+    Ok((missing, extra))
+}
+
+fn norm_roots(l: &str) -> String {
+    let mut o = String::new();
+    for (k, part) in l.split('"').enumerate() {
+        if k > 0 {
+            o.push('"');
+        }
+        let last = part.rsplit('/').next().unwrap_or(part);
+        if last.len() > 3 && (last.starts_with("OSC") || last.starts_with("DIV")) && last[3..].chars().all(|c| c.is_ascii_digit()) {
+            o.push_str(&last[..3]);
+        } else {
+            o.push_str(part);
+        }
+    }
+    o
+}

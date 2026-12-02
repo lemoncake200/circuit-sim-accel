@@ -23,7 +23,7 @@ G: <실제 결과, 다른 부분만>
 W: <기대 결과 + 이유 한 줄>
 N:
 <합성 netlist, 12줄 이하>
-X: <추가 정보: --cone 여부, review 코드, 규모, 시간>
+X: <추가 정보: --hier / --cone 여부, review 코드, 규모, 시간, peak RSS>
 ```
 
 도구: `latchfind`, `pulsefind`, `amsplan`, `mlsgui`, `skillview`, `SKILL`.
@@ -63,7 +63,7 @@ X: --cone 없이도 같음. review=[]
 
 ## 도구별로 `X:`에 넣을 것 (짧게)
 
-- latchfind: `--cone` 결과가 다르면 `--cone 없이 OK` 또는 `둘 다 놓침`; `review` 코드;
+- latchfind: `--hier` / `--cone` 결과가 다르면 `--hier 없이 OK` 또는 `둘 다 놓침`; `[hier]` boundary 메모가 있으면 그 줄; `review` 코드;
   속도/메모리 문제면 `--timing`의 total(peak RSS 포함), 마지막 `[cone] round` 줄, `[cache]` 줄의 숫자만 (예: `cone r3 769k open 78k closed 2.1M dev RSS 1300MB; total 27.7s peak 1909MB`).
 - pulsefind: root 이름과 `review` 태그. amsplan / mlsgui: target, before/after, 오류 문구 한 줄.
 - SKILL: CIW 오류 한 줄과 함수 이름.

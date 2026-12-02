@@ -211,6 +211,45 @@ pub fn analyze(ckt: &Circuit, top_clocks: &[String]) -> Result<Report, String> {
 /// Each derived net starts a new root with phase +, and keeps it: clock propagation
 /// from upstream never merges into it.
 pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -> Result<Report, String> {
+    let seeds = Seeds::from_specs(ckt, top_clocks)?;
+    Ok(analyze_seeded(ckt, &seeds, derived))
+}
+
+/// Where clock propagation starts: root names, nets with their clock value, and
+/// nets only known to be reached from a clock (for oscillator detection).
+/// `--clock` specs give one root per spec; hierarchical analysis (`hier.rs`)
+/// seeds a cell's ports with the clocks its parent sees there.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Seeds {
+    pub roots: Vec<String>,
+    pub clocks: Vec<(u32, Clk)>,
+    pub reach: Vec<u32>,
+    /// Seeded clocks that can float (see `Report::dynamic`).
+    pub dynamic: Vec<u32>,
+}
+
+impl Seeds {
+    /// `CK_t:CK_c` = differential pair: one root, the second net inverted.
+    pub fn from_specs(ckt: &Circuit, top_clocks: &[String]) -> Result<Seeds, String> {
+        let mut s = Seeds::default();
+        for spec in top_clocks {
+            let mut parts = spec.split(':');
+            let name = parts.next().unwrap_or("").to_string();
+            s.roots.push(name.clone());
+            let r = s.roots.len() - 1;
+            let n = ckt.flat.net(&name).ok_or(format!("clock net {name} not found"))?;
+            s.clocks.push((n, Clk { root: r, phase: Some(false) }));
+            for comp in parts {
+                let m = ckt.flat.net(comp).ok_or(format!("clock net {comp} not found"))?;
+                s.clocks.push((m, Clk { root: r, phase: Some(true) }));
+            }
+        }
+        Ok(s)
+    }
+}
+
+/// `analyze_with` from explicit seeds.
+pub fn analyze_seeded(ckt: &Circuit, seeds: &Seeds, derived: &[Derived]) -> Report {
     let nn = ckt.flat.net_names.len();
     // ------------------------------------------------ 1. coarse SCCs
     // Loop structure is computed on *logic* edges only: edges leaving an analog
@@ -258,7 +297,7 @@ pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -
     // ------------------------------------------------ 2. window check
     // identical loops (same window shape) share one simulation
     let mut memo: crate::fx::FxHashMap<Vec<u8>, WindowResult> = Default::default();
-    let reach0 = clock_reach(ckt, top_clocks);
+    let reach0 = clock_reach(ckt, seeds);
     for li in 0..loops.len() {
         let (mut v, ins, synth, sampled, also_osc, by_vec) = window_check(ckt, &loops[li].nets, &loop_of, li, &analog, &mut memo);
         let l = &mut loops[li];
@@ -297,21 +336,20 @@ pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -
     let mut clocks: HashMap<u32, Clk> = HashMap::default();
     let mut reach = vec![false; nn];
     let mut q = VecDeque::new();
-    for spec in top_clocks {
-        // `CK_t:CK_c` = differential pair: one root, the second net inverted
-        let mut parts = spec.split(':');
-        let name = parts.next().unwrap_or("").to_string();
-        roots.push(name.clone());
-        let r = roots.len() - 1;
-        let n = ckt.flat.net(&name).ok_or(format!("clock net {name} not found"))?;
-        clocks.insert(n, Clk { root: r, phase: Some(false) });
-        reach[n as usize] = true;
-        q.push_back(n);
-        for comp in parts {
-            let m = ckt.flat.net(comp).ok_or(format!("clock net {comp} not found"))?;
-            clocks.insert(m, Clk { root: r, phase: Some(true) });
-            reach[m as usize] = true;
-            q.push_back(m);
+    roots.extend(seeds.roots.iter().cloned());
+    for &(n, c) in &seeds.clocks {
+        let merged = match clocks.get(&n) {
+            None => c,
+            Some(old) if old.root != c.root => Clk { root: MULTI, phase: None },
+            Some(old) if old.phase != c.phase => Clk { root: old.root, phase: None },
+            Some(old) => *old,
+        };
+        clocks.insert(n, merged);
+    }
+    for n in seeds.clocks.iter().map(|x| x.0).chain(seeds.reach.iter().copied()) {
+        if !reach[n as usize] {
+            reach[n as usize] = true;
+            q.push_back(n);
         }
     }
     while let Some(n) = q.pop_front() {
@@ -348,7 +386,8 @@ pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -
         clocks.insert(d.net, Clk { root: roots.len() - 1, phase: Some(false) });
         pinned.insert(d.net);
     }
-    let mut rep = Report { pinned, loops, loop_of, roots, clocks, reach_top: reach, dynamic: HashSet::default(), dyn_latches: vec![] };
+    let dynamic: HashSet<u32> = seeds.dynamic.iter().copied().collect();
+    let mut rep = Report { pinned, loops, loop_of, roots, clocks, reach_top: reach, dynamic, dyn_latches: vec![] };
     // ------------------------------------------------ 4-7. propagate / classify / dividers
     for _iter in 0..8 {
         propagate(ckt, &mut rep);
@@ -406,7 +445,7 @@ pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -
         }
     }
     rep.dyn_latches = dynamic_latches(ckt, &rep);
-    Ok(rep)
+    rep
 }
 
 /// Value of net `j` forced by its driving CCC alone when the clocks in `fixed`
@@ -780,9 +819,9 @@ fn window_inputs(ckt: &Circuit, w: &[usize]) -> Vec<u32> {
 
 /// Exact switch-level check of "does this loop hold state?" on a small window.
 /// Nets reached from the TOP clocks over all edges (before any loop analysis).
-fn clock_reach(ckt: &Circuit, top_clocks: &[String]) -> Vec<bool> {
+fn clock_reach(ckt: &Circuit, seeds: &Seeds) -> Vec<bool> {
     let mut reach = vec![false; ckt.flat.net_names.len()];
-    let mut q: Vec<u32> = top_clocks.iter().flat_map(|s| s.split(':')).filter_map(|n| ckt.flat.net(n)).collect();
+    let mut q: Vec<u32> = seeds.clocks.iter().map(|x| x.0).chain(seeds.reach.iter().copied()).collect();
     for &n in &q {
         reach[n as usize] = true;
     }
@@ -1265,12 +1304,55 @@ fn propagate(ckt: &Circuit, rep: &mut Report) {
 /// while this clock moves (dynamic / tri-state); such nets go to `Report::dynamic`.
 fn clocked_response(ckt: &Circuit, rep: &Report, c: usize, root: usize) -> Vec<(u32, Pol, bool)> {
     let cc = &ckt.cccs[c];
+    let (mut mask, mut on0, mut on1) = (0usize, 0usize, 0usize);
+    for (ii, i) in cc.inputs.iter().enumerate() {
+        if let Some(Clk { root: r, phase: Some(inv) }) = rep.clocks.get(i).copied() {
+            if r == root {
+                mask |= 1 << ii;
+                if inv {
+                    on0 |= 1 << ii;
+                } else {
+                    on1 |= 1 << ii;
+                }
+            }
+        }
+    }
+    // all clock inputs of the root together, and each one alone with the others
+    // held: an input that arrives later (a delayed copy of the clock: delay-chop
+    // pulse generator) still sees the first one move. The result does not depend
+    // on the order clocks are discovered in (flat and per-cell runs agree).
+    let mut moves = vec![mask];
+    if mask.count_ones() > 1 {
+        moves.extend((0..usize::BITS).map(|b| 1usize << b).filter(|b| mask & b != 0));
+    }
+    let mut acc: Vec<(u32, Pol, bool)> = vec![];
+    for m in moves {
+        for (o, pol, dynamic) in clocked_response_moving(ckt, rep, c, root, m) {
+            match acc.iter_mut().find(|x| x.0 == o) {
+                Some(x) => {
+                    if x.1 != pol {
+                        x.1 = Pol::Bin;
+                    }
+                    x.2 |= dynamic;
+                }
+                None => acc.push((o, pol, dynamic)),
+            }
+        }
+    }
+    let _ = (on0, on1);
+    acc
+}
+
+/// `clocked_response` with only the clock inputs in `moving` (a subset of the
+/// root's known-phase inputs) switching; the root's other clock inputs are held.
+fn clocked_response_moving(ckt: &Circuit, rep: &Report, c: usize, root: usize, moving: usize) -> Vec<(u32, Pol, bool)> {
+    let cc = &ckt.cccs[c];
     let Some(t) = &ckt.tables[c] else { return vec![] };
     let no = cc.outputs.len();
     let (mut mask, mut on0, mut on1) = (0usize, 0usize, 0usize);
     for (ii, i) in cc.inputs.iter().enumerate() {
         if let Some(Clk { root: r, phase: Some(inv) }) = rep.clocks.get(i).copied() {
-            if r == root {
+            if r == root && moving >> ii & 1 == 1 {
                 mask |= 1 << ii;
                 // value at root=0 is `inv`, at root=1 is `!inv`
                 if inv {
