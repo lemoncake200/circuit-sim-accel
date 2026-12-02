@@ -44,6 +44,11 @@ use crate::summary::{self, CellSummary, Signed};
 /// of memory still shows how far the cone grew.
 pub static PROGRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// `--timing` progress lines requested.
+pub fn progress() -> bool {
+    PROGRESS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// `(current, peak)` resident set size in MB from /proc/self/status (Linux);
 /// zeros elsewhere.
 pub fn rss_mb() -> (u64, u64) {

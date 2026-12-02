@@ -171,6 +171,8 @@ pub struct Hier<'a> {
     top: usize,
     top_roots: Vec<String>,
     pub stats: HierStats,
+    last_progress: std::time::Instant,
+    depth: usize,
 }
 
 /// Seeds of a level: context ports plus what children drive back.
@@ -195,7 +197,17 @@ impl<'a> Hier<'a> {
         want_report: bool,
     ) -> Result<Hier<'a>, String> {
         let hashes = summary::subtree_hashes(lib, summary::fnv(0, format!("{cfg:?}").as_bytes()));
+        let ts = std::time::Instant::now();
         let (sums, built) = summary::summarize(lib, cfg, cache, &hashes, &state.summaries);
+        if crate::cone::progress() {
+            eprintln!(
+                "[summary] {} masters, {built} built ({} reused), {:.1} s, RSS {} MB",
+                sums.len(),
+                sums.len().saturating_sub(built),
+                ts.elapsed().as_secs_f64(),
+                crate::cone::rss_mb().0
+            );
+        }
         state.summaries = hashes.iter().filter_map(|(n, &h)| sums.get(n).map(|s| (h, s.clone()))).collect();
         let mut h = Hier {
             lib,
@@ -213,6 +225,8 @@ impl<'a> Hier<'a> {
             top: 0,
             top_roots: vec![],
             stats: HierStats { summaries_built: built, ..Default::default() },
+            last_progress: std::time::Instant::now(),
+            depth: 0,
         };
         h.top_roots = clocks.iter().map(|s| s.split(':').next().unwrap_or("").to_string()).collect();
         let specs = clocks.to_vec();
@@ -253,6 +267,19 @@ impl<'a> Hier<'a> {
     /// the seeds `base` builds on its circuit; returns its result index.
     fn cell(&mut self, master: Option<&str>, base: &dyn Fn(&Circuit) -> Result<Seeds, String>) -> Result<usize, String> {
         self.stats.cells += 1;
+        let t_cell = std::time::Instant::now();
+        let name = master.unwrap_or("(top)");
+        if crate::cone::progress() && self.last_progress.elapsed().as_secs() >= 10 {
+            self.last_progress = std::time::Instant::now();
+            eprintln!(
+                "[hier] {} cells analyzed, now {name} (depth {}), RSS {} MB",
+                self.stats.cells,
+                self.depth,
+                crate::cone::rss_mb().0
+            );
+        }
+        self.depth += 1;
+        let mut flattens = 0usize;
         let mut open: FxHashSet<String> = FxHashSet::default();
         loop {
             let sizes = &self.sizes;
@@ -265,6 +292,7 @@ impl<'a> Hier<'a> {
                     Open::Yes
                 }
             })?;
+            flattens += 1;
             self.stats.max_devices = self.stats.max_devices.max(flat.devices.len());
             self.stats.max_nets = self.stats.max_nets.max(flat.net_names.len());
             let hints = summary::level_hints(&flat, &self.sums, master.and_then(|m| self.sums.get(m)), &self.chan_ports, &self.gate_ports);
@@ -303,6 +331,19 @@ impl<'a> Hier<'a> {
             let Some(boxes) = boxes else { continue };
             let r = self.finish(master, &ckt, &rep, lv.nslots, boxes);
             self.results.push(r);
+            self.depth -= 1;
+            // own time only would need bookkeeping; this includes children analyzed first
+            if crate::cone::progress() && t_cell.elapsed().as_secs_f64() >= 5.0 {
+                eprintln!(
+                    "[hier] slow cell {name}: {:.1} s incl. children, {} devices, {} nets, {} closed children, {} flattens, {} rounds",
+                    t_cell.elapsed().as_secs_f64(),
+                    ckt.flat.devices.len(),
+                    ckt.flat.net_names.len(),
+                    ckt.flat.closed.len(),
+                    flattens,
+                    rounds
+                );
+            }
             return Ok(self.results.len() - 1);
         }
     }
@@ -515,6 +556,8 @@ impl<'a> Hier<'a> {
         let mut next = base.clone();
         let mut boxes = vec![];
         let mut org: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
+        let mut reach_set: FxHashSet<u32> = next.reach.iter().copied().collect();
+        let mut dyn_set: FxHashSet<u32> = next.dynamic.iter().copied().collect();
         let in_base: FxHashSet<u32> = base.clocks.iter().map(|x| x.0).chain(base.reach.iter().copied()).collect();
         for &i in &f.closed {
             let inst = &f.instances[i];
@@ -560,7 +603,7 @@ impl<'a> Hier<'a> {
                         for &(a, b) in &s.reach {
                             let (Some(pa), Some(pb)) = (inst.ports.get(a as usize), inst.ports.get(b as usize)) else { continue };
                             if rep.reach_top[pa.1 as usize] && !sup[pb.1 as usize] {
-                                if !next.reach.contains(&pb.1) {
+                                if reach_set.insert(pb.1) {
                                     next.reach.push(pb.1);
                                 }
                                 org.entry(pb.1).or_default().push(i);
@@ -588,7 +631,7 @@ impl<'a> Hier<'a> {
                 org.entry(p).or_default().push(i);
                 match po {
                     PortOut::Clock { root, phase, dynamic } => {
-                        if dynamic && !next.dynamic.contains(&p) {
+                        if dynamic && dyn_set.insert(p) {
                             next.dynamic.push(p);
                         }
                         let ri = match root {
@@ -608,7 +651,7 @@ impl<'a> Hier<'a> {
                     }
                     PortOut::Multi => next.clocks.push((p, Clk { root: MULTI, phase: None })),
                     PortOut::Reached => {
-                        if !next.reach.contains(&p) {
+                        if reach_set.insert(p) {
                             next.reach.push(p);
                         }
                     }

@@ -276,6 +276,11 @@ impl Library {
         memo
     }
 
+    /// Number of ports of a subckt (0 if unknown).
+    pub fn ports_of(&self, name: &str) -> usize {
+        self.subckts.get(name).map_or(0, |s| s.ports.len())
+    }
+
     /// `.GLOBAL` net: same name at every level.
     pub fn is_global(&self, n: &str) -> bool {
         self.globals.iter().any(|g| g == n)
