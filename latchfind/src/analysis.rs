@@ -459,6 +459,16 @@ pub fn analyze_seeded(ckt: &Circuit, seeds: &Seeds, derived: &[Derived]) -> Repo
     rep
 }
 
+impl Report {
+    /// Oscillating loops (rings, self-reset one-shots) that no given clock
+    /// reaches: not used as clock roots. A clock source driven from another
+    /// pin (internal oscillator, PLL on another reference) shows up here and
+    /// can be passed as an extra `--clock`. Each as its sorted net list.
+    pub fn free_oscillators(&self) -> Vec<&[u32]> {
+        self.loops.iter().filter(|l| l.oscillator && !l.osc_from_top).map(|l| l.nets.as_slice()).collect()
+    }
+}
+
 /// Value of net `j` forced by its driving CCC alone when the clocks in `fixed`
 /// take their values (e.g. a precharged node during precharge), if constant.
 fn const_under(ckt: &Circuit, j: u32, skip: usize, fixed: &[(u32, bool)]) -> Option<bool> {

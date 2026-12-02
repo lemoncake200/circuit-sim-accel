@@ -89,6 +89,41 @@ fn hier_reaches_pll_clock_with_open_rule() {
     assert!(h.iter().any(|l| l.contains("OSC")), "{h:?}");
 }
 
+/// No `open` rule: the PLL's VCO (current-starved stages that cannot orient
+/// their devices alone) is found from the rails its parent knows.
+#[test]
+fn hier_reaches_pll_clock_without_name_rule() {
+    let (full, h) = both("t_pll_sub", &Config::default());
+    assert_eq!(full, h);
+    assert!(h.iter().any(|l| l.contains("OSC")), "{h:?}");
+}
+
+/// A ring no clock reaches is listed (flat and --hier), not used as a root.
+#[test]
+fn free_oscillator_is_listed() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
+    let texts = vec![
+        std::fs::read_to_string(format!("{dir}cells.cdl")).unwrap(),
+        std::fs::read_to_string(format!("{dir}t_pll.cdl")).unwrap(),
+    ];
+    let cfg = Config::default();
+    let clocks = vec!["CK".to_string()];
+    let lib = cdl::parse_all(&texts).unwrap();
+    let ckt = Circuit::build(lib.flatten(Some("TOP"), &cfg).unwrap(), &cfg);
+    let rep = analyze(&ckt, &clocks).unwrap();
+    let flat: Vec<Vec<String>> =
+        rep.free_oscillators().iter().map(|l| l.iter().map(|&n| ckt.flat.name(n).to_string()).collect()).collect();
+    assert_eq!(flat.len(), 1, "{flat:?}");
+    let mut cache = CccCache::default();
+    let h = Hier::run(&lib, Some("TOP"), &cfg, &clocks, &mut cache, &mut ConeState::default(), false, false).unwrap();
+    let hl = h.free_oscillators_all();
+    assert_eq!(hl.len(), 1, "{hl:?}");
+    let (mut a, mut b) = (flat[0].clone(), hl[0].1.clone());
+    a.sort();
+    b.sort();
+    assert_eq!(a, b);
+}
+
 /// A full-chip-shaped netlist from `benches/gen_chip.py` (std-cell levels with
 /// buffer-cell clock trees 30 cells deep, ICG, TG clock mux, divider, enabled
 /// ring oscillator, VREF receiver, thousands of X lines, lower-case master

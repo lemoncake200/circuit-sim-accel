@@ -98,6 +98,7 @@ fn main() {
                 st.cells, st.max_devices, st.max_nets, st.opened, st.unconverged, st.summaries_built
             );
         }
+        warn_free_osc(h.free_oscillators_all().into_iter().map(|(_, l)| l).collect());
         if timing {
             st.print_timing();
         }
@@ -175,6 +176,7 @@ fn main() {
         lap("analyze", &mut t);
         (ckt, rep)
     };
+    warn_free_osc(rep.free_oscillators().iter().map(|l| l.iter().map(|&n| ckt.flat.name(n).to_string()).collect()).collect());
     if timing {
         eprintln!(
             "[cache] {} CCCs: {} hits, {} evaluated, {} shapes ({} loaded from file)",
@@ -211,4 +213,22 @@ fn main() {
     // the process exits now: freeing millions of small allocations one by one
     // would only add seconds
     std::mem::forget((ckt, rep, lib, cache));
+}
+
+/// stderr: oscillators no given clock reaches (candidates for an extra --clock).
+fn warn_free_osc(list: Vec<Vec<String>>) {
+    if list.is_empty() {
+        return;
+    }
+    eprintln!(
+        "[warn] {} oscillating loop(s) not reached from --clock (not used as clock roots; if one is a clock source, add one of its nets as --clock):",
+        list.len()
+    );
+    for l in list.iter().take(20) {
+        let more = if l.len() > 6 { format!(" ... ({} nets)", l.len()) } else { String::new() };
+        eprintln!("  {}{more}", l.iter().take(6).cloned().collect::<Vec<_>>().join(" "));
+    }
+    if list.len() > 20 {
+        eprintln!("  ... {} more", list.len() - 20);
+    }
 }

@@ -246,6 +246,8 @@ struct CellResult {
     derived: Vec<HRoot>,
     /// Derived roots in this cell or below.
     any_derived: bool,
+    /// Oscillating loops here that no clock reaches (local net names).
+    free_osc: Vec<Vec<String>>,
     /// Local root names (as in [`RootRef::Local`]) that a hook derived here or below.
     data_roots: FxHashSet<String>,
 }
@@ -550,12 +552,9 @@ impl<'a> Hier<'a> {
         state.summaries = hashes.iter().filter_map(|(n, &h)| sums.get(n).map(|s| (h, s.clone()))).collect();
         // rail values known in a parent orient gate cells that cannot do it alone
         // (applied after caching: they depend on where the cell is used)
-        let mut rails: FxHashMap<String, Vec<(u16, bool)>> = sums.iter().map(|(n, s)| (n.clone(), s.rails.clone())).collect();
-        lib.spread_rails(&mut rails, &|n| cfg.is_supply(n));
-        for (n, r) in rails {
-            if let Some(s) = sums.get_mut(&n) {
-                s.rails = r;
-            }
+        let refined = summary::refine_with_rails(lib, cfg, cache, &mut sums);
+        if crate::cone::progress() && refined > 0 {
+            eprintln!("[summary] {refined} masters rebuilt with rail values from their parents");
         }
         let mut h = Hier {
             lib,
@@ -1578,6 +1577,29 @@ impl<'a> Hier<'a> {
                 review: d.review.clone(),
             })
             .collect();
+        // oscillating loops no clock reaches: the level's own, and odd loops
+        // through closed children (a ring of gate cells, kept closed because
+        // nothing hot touches it)
+        let mut free_osc: Vec<Vec<String>> = rep.free_oscillators().iter().map(|l| l.iter().map(|&n| nm(n).to_string()).collect()).collect();
+        if !f.closed.is_empty() {
+            let (comp, odd) = summary::Signed::of_circuit(ckt, &self.sums).odd_components();
+            let mut groups: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+            for n in 0..f.net_names.len() {
+                let c = comp[2 * n];
+                if c != u32::MAX && odd[c as usize] && !f.is_supply[n] {
+                    groups.entry(c).or_default().push(n as u32);
+                }
+            }
+            let mut gs: Vec<Vec<u32>> = groups.into_values().collect();
+            gs.sort();
+            for g in gs {
+                let hot = g.iter().any(|&n| rep.clocks.contains_key(&n) || rep.reach_top[n as usize]);
+                let local = g.iter().any(|&n| rep.loop_of[n as usize].is_some());
+                if !hot && !local {
+                    free_osc.push(g.iter().map(|&n| nm(n).to_string()).collect());
+                }
+            }
+        }
         let any_derived = !derived.is_empty() || out_boxes.iter().any(|b| self.results[b.result].any_derived);
         let report = self.want_report.then(|| {
             let closed: Vec<String> = f.closed.iter().map(|&i| format!("{}({})", f.instances[i].path, f.instances[i].master)).collect();
@@ -1595,6 +1617,7 @@ impl<'a> Hier<'a> {
             any_latch,
             derived,
             any_derived,
+            free_osc,
             data_roots: data_roots
                 .iter()
                 .filter(|r| !r.starts_with('@'))
@@ -1834,6 +1857,28 @@ impl<'a> Hier<'a> {
     }
 
     /// Boundary notes over the instance tree: (full instance path, master, code).
+    /// Oscillating loops that no clock reaches, in every analyzed cell (paths
+    /// relative to the first instance found). Cells no clock reaches at all are
+    /// not analyzed, so their oscillators are not listed.
+    pub fn free_oscillators_all(&self) -> Vec<(String, Vec<String>)> {
+        let mut out = vec![];
+        let mut seen: FxHashSet<usize> = FxHashSet::default();
+        let mut st = vec![(self.top, String::new())];
+        while let Some((rid, prefix)) = st.pop() {
+            if !seen.insert(rid) {
+                continue;
+            }
+            let r = &self.results[rid];
+            for l in &r.free_osc {
+                out.push((r.master.clone(), l.iter().map(|n| format!("{prefix}{n}")).collect()));
+            }
+            for b in &r.boxes {
+                st.push((b.result, format!("{prefix}{}/", b.path)));
+            }
+        }
+        out
+    }
+
     pub fn boundary_notes_all(&self) -> Vec<(String, String, &'static str)> {
         let mut out = vec![];
         let mut seen: FxHashSet<usize> = FxHashSet::default();

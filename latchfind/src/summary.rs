@@ -174,19 +174,8 @@ pub fn fnv(mut h: u64, bytes: &[u8]) -> u64 {
 /// Summaries of every master. `known` holds summaries from an earlier run keyed
 /// by subtree hash; reused entries are not rebuilt. Returns the summaries by
 /// master name and the number rebuilt.
-pub fn summarize(
-    lib: &Library,
-    cfg: &Config,
-    cache: &mut CccCache,
-    hashes: &FxHashMap<String, u64>,
-    known: &FxHashMap<u64, CellSummary>,
-) -> (FxHashMap<String, CellSummary>, usize) {
-    let sizes = lib.subtree_sizes();
-    let gate_ports = lib.gate_ports();
-    let chan_ports = lib.channel_ports();
-    let mut out: FxHashMap<String, CellSummary> = FxHashMap::default();
-    let mut built = 0;
-    // children before parents (iterative post-order)
+/// Masters, children before parents (iterative post-order).
+fn post_order(lib: &Library) -> Vec<&str> {
     let mut order: Vec<&str> = vec![];
     let mut seen: crate::fx::FxHashSet<&str> = Default::default();
     for root in lib.names() {
@@ -207,6 +196,70 @@ pub fn summarize(
             }
         }
     }
+    order
+}
+
+/// Spread port rail values through the hierarchy ([`Library::spread_rails`]) and
+/// rebuild the summaries of masters that gained a rail (a gate cell that cannot
+/// orient its devices alone: equal sizing, current-starved stage), then of their
+/// parents while a child's summary changed. Returns the number rebuilt. The
+/// result depends on where a cell is used, so it is not cached.
+pub fn refine_with_rails(lib: &Library, cfg: &Config, cache: &mut CccCache, sums: &mut FxHashMap<String, CellSummary>) -> usize {
+    let mut rails: FxHashMap<String, Vec<(u16, bool)>> = sums.iter().map(|(n, s)| (n.clone(), s.rails.clone())).collect();
+    lib.spread_rails(&mut rails, &|n| cfg.is_supply(n));
+    let mut changed: crate::fx::FxHashSet<String> = Default::default();
+    let mut gained: crate::fx::FxHashSet<String> = Default::default();
+    for (n, r) in rails {
+        if let Some(s) = sums.get_mut(&n) {
+            if r.len() > s.rails.len() {
+                gained.insert(n);
+            }
+            s.rails = r;
+        }
+    }
+    if gained.is_empty() {
+        return 0;
+    }
+    let sizes = lib.subtree_sizes();
+    let gate_ports = lib.gate_ports();
+    let chan_ports = lib.channel_ports();
+    let mut rebuilt = 0;
+    for name in post_order(lib) {
+        if !lib.has(name) || cfg.is_blackbox(name) {
+            continue;
+        }
+        if !gained.contains(name) && !lib.children(name).iter().any(|c| changed.contains(*c)) {
+            continue;
+        }
+        let Some(old) = sums.get(name).cloned() else { continue };
+        let mut s = summarize_one(lib, cfg, cache, name, &sizes, &gate_ports, &chan_ports, sums, Some(&old));
+        rebuilt += 1;
+        for &r in &old.rails {
+            if !s.rails.iter().any(|x| x.0 == r.0) {
+                s.rails.push(r);
+            }
+        }
+        if s.reach != old.reach || s.osc != old.osc || s.paths != old.paths {
+            changed.insert(name.to_string());
+        }
+        sums.insert(name.to_string(), s);
+    }
+    rebuilt
+}
+
+pub fn summarize(
+    lib: &Library,
+    cfg: &Config,
+    cache: &mut CccCache,
+    hashes: &FxHashMap<String, u64>,
+    known: &FxHashMap<u64, CellSummary>,
+) -> (FxHashMap<String, CellSummary>, usize) {
+    let sizes = lib.subtree_sizes();
+    let gate_ports = lib.gate_ports();
+    let chan_ports = lib.channel_ports();
+    let mut out: FxHashMap<String, CellSummary> = FxHashMap::default();
+    let mut built = 0;
+    let order = post_order(lib);
     let total = order.len();
     let t0 = std::time::Instant::now();
     let mut last = t0;
@@ -231,7 +284,7 @@ pub fn summarize(
         } else {
             built += 1;
             let t = std::time::Instant::now();
-            let s = summarize_one(lib, cfg, cache, name, &sizes, &gate_ports, &chan_ports, &out);
+            let s = summarize_one(lib, cfg, cache, name, &sizes, &gate_ports, &chan_ports, &out, None);
             if crate::cone::progress() && t.elapsed().as_secs_f64() >= 2.0 {
                 eprintln!(
                     "[summary] slow master {name}: {:.1} s, {} ports, {} reach pairs, subtree {} devices",
@@ -258,6 +311,7 @@ fn summarize_one(
     gate_ports: &FxHashMap<String, Vec<bool>>,
     chan_ports: &FxHashMap<String, Vec<bool>>,
     sums: &FxHashMap<String, CellSummary>,
+    own: Option<&CellSummary>,
 ) -> CellSummary {
     let small = sizes.get(name).is_some_and(|&n| n <= SMALL_SUBTREE);
     let flat = if small {
@@ -266,7 +320,7 @@ fn summarize_one(
         lib.flatten_with(Some(name), cfg, &|_, _, _| Open::No)
     };
     let Ok(flat) = flat else { return CellSummary::default() };
-    let hints = level_hints(&flat, sums, None, chan_ports, gate_ports);
+    let hints = level_hints(&flat, sums, own, chan_ports, gate_ports);
     let ckt = Circuit::build_hinted(flat, cfg, cache, &hints);
     let g = Signed::of_circuit(&ckt, sums);
     let (_, odd) = g.odd_components();
