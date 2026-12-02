@@ -203,32 +203,39 @@ procedure(csaClear()
   ;; [unverified] geDeleteHilightSet
   foreach(s csaSets errset(geDeleteHilightSet(s)))
   csaSets = nil
+  ;; hiRedraw so removed highlights disappear without a manual redraw (issue #29)
+  errset(hiRedraw())
   t)
 
-procedure(csaSetFor(w role sets)
+procedure(csaSetFor(cv role sets)
   ;; one highlight set per layer; sets = assoc list (layer . set)
-  ;; [unverified] geCreateHilightSet(window lpp), set->enable
+  ;; geCreateHilightSet takes the cellview, not the window: with a window it
+  ;; returns nil (checked in IC23.1, issue #29). The highlighted objects come
+  ;; from the same cv, so the set must be on it.
+  ;; [unverified] set->enable
   let((lpp e s)
     lpp = csaLayer(role)
     e = assoc(lpp sets)
     if(e then list(cdr(e) sets)
     else
-      s = car(errset(geCreateHilightSet(w lpp)))
+      s = car(errset(geCreateHilightSet(cv lpp)))
       when(s
         s->enable = t
         csaSets = cons(s csaSets))
       list(s cons(cons(lpp s) sets)))))
 
 procedure(csaAdd(set obj)
-  ;; [unverified] geAddHilightObject(set object). For a net the wires and pins
-  ;; are added (highlighting a net object alone may show nothing in a schematic).
+  ;; geAddHilightFig(set fig): geAddHilightObject does not exist in IC23.1
+  ;; (issue #29). For a net the wires and pins are added; a net object itself
+  ;; is not a figure, so it is only tried when the net has no figures.
+  ;; [unverified] geAddHilightFig on an instance and on a bare net
   let((figs)
     when(set
       if(equal(obj~>objType "net") then
         figs = append(obj~>figs foreach(mapcan p obj~>pins p~>figs))
-        if(figs then foreach(fg figs errset(geAddHilightObject(set fg)))
-        else errset(geAddHilightObject(set obj)))
-      else errset(geAddHilightObject(set obj))))))
+        if(figs then foreach(fg figs errset(geAddHilightFig(set fg)))
+        else errset(geAddHilightFig(set obj)))
+      else errset(geAddHilightFig(set obj))))))
 
 procedure(csaBox(objs)
   ;; bounding box of the shown objects
@@ -257,7 +264,7 @@ procedure(csaShowEntries(cell entries title)
     foreach(e entries
       obj = if(equal(nth(2 e) "N") then csaFindNet(cv nth(3 e)) else csaFindInst(cv nth(3 e)))
       if(obj then
-        r = csaSetFor(w nth(1 e) sets)
+        r = csaSetFor(cv nth(1 e) sets)
         sets = cadr(r)
         csaAdd(car(r) obj)
         shown = cons(obj shown)
@@ -277,6 +284,8 @@ procedure(csaShowEntries(cell entries title)
         m = max(0.5 0.1 * max(caadr(box) - caar(box) cadadr(box) - cadar(box)))
         errset(hiZoomIn(w list(list(caar(box) - m cadar(box) - m)
                                list(caadr(box) + m cadadr(box) + m))))))
+    ;; without this the new highlights may not show until the next redraw (issue #29)
+    errset(hiRedraw())
     return(length(shown))))
 
 ;; ------------------------------------------------------------- items
