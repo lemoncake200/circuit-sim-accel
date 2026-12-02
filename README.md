@@ -88,7 +88,7 @@ latchfind $N --clock CK --latches latches.jsonl --hier --cache chip.cache --timi
 | `--hier` | subckt마다 자기 층만 만들어 clock 문맥별로 한 번 분석하고 instance마다 재사용 (펼치지 않음, port를 통해 clock / latch graph는 이어짐). **full chip은 이 모드를 권장**. `--clock`은 top cell의 net. 시험 netlist와 red-team 사례 전부에서 full flatten과 같은 결과 |
 | `--cone` | clock이 닿는 instance만 펼침. 반복 블록 안까지 clock이 들어가면 거의 전부 펼쳐 메모리가 큼 (사내 칩 약 100 GB); `--hier` 사용 |
 | `--cache FILE` | CCC 진리표 cache. 다음 실행에 같은 FILE을 주면 바뀐 cell만 다시 계산 (증분 갱신). `--hier` / `--cone`과 함께면 `FILE.cone`에 cell 요약도 저장 |
-| `--timing` | 단계별 시간, RSS(현재/peak, MB), `[hier]` 요약 또는 `[cone]` 라운드별 진행(메모리 부족으로 죽어도 직전 라운드까지 남음), `[cache]` 줄을 stderr에 출력 (이슈에 첨부) |
+| `--timing` | 단계별 시간, RSS(현재/peak, MB), `[summary]` / `[hier]` 진행 줄(10초마다 현재 cell, 2초 넘는 cell 요약과 5초 넘는 cell 분석은 따로 한 줄) 또는 `[cone]` 라운드별 진행(메모리 부족으로 죽어도 직전 라운드까지 남음), `[cache]` 줄을 stderr에 출력 (이슈에 첨부) |
 
 출력 예 (`--latches`, 한 줄):
 

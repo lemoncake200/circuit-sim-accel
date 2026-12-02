@@ -193,9 +193,20 @@ pub fn summarize(
             }
         }
     }
-    for name in order {
+    let total = order.len();
+    let t0 = std::time::Instant::now();
+    let mut last = t0;
+    for (done, name) in order.into_iter().enumerate() {
         if !lib.has(name) {
             continue;
+        }
+        if crate::cone::progress() && last.elapsed().as_secs() >= 10 {
+            last = std::time::Instant::now();
+            eprintln!(
+                "[summary] {done}/{total} masters, {built} built, {:.0} s, now {name}, RSS {} MB",
+                t0.elapsed().as_secs_f64(),
+                crate::cone::rss_mb().0
+            );
         }
         if let Some(s) = hashes.get(name).and_then(|h| known.get(h)) {
             out.insert(name.to_string(), s.clone());
@@ -205,7 +216,18 @@ pub fn summarize(
             CellSummary::default()
         } else {
             built += 1;
-            summarize_one(lib, cfg, cache, name, &sizes, &gate_ports, &chan_ports, &out)
+            let t = std::time::Instant::now();
+            let s = summarize_one(lib, cfg, cache, name, &sizes, &gate_ports, &chan_ports, &out);
+            if crate::cone::progress() && t.elapsed().as_secs_f64() >= 2.0 {
+                eprintln!(
+                    "[summary] slow master {name}: {:.1} s, {} ports, {} reach pairs, subtree {} devices",
+                    t.elapsed().as_secs_f64(),
+                    lib.ports_of(name),
+                    s.reach.len(),
+                    sizes.get(name).copied().unwrap_or(0)
+                );
+            }
+            s
         };
         out.insert(name.to_string(), s);
     }
@@ -397,13 +419,36 @@ fn port_reach_pairs(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>) -> Vec
     let adj = reach_graph(ckt, sums);
     let ports: Vec<(u16, u32)> =
         f.top_ports.iter().enumerate().filter(|(_, &n)| !f.is_supply[n as usize]).map(|(k, &n)| (k as u16, n)).collect();
+    let mut port_at: FxHashMap<u32, Vec<u16>> = FxHashMap::default();
+    for &(k, n) in &ports {
+        port_at.entry(n).or_default().push(k);
+    }
+    // one visited array for all searches (stamped), and only the nets a search
+    // reaches are looked at: a master with thousands of ports over a large level
+    // costs the sum of the searches, not ports x nets
+    let mut mark = vec![0u32; adj.len()];
     let mut out = vec![];
-    for &(a, na) in &ports {
+    let mut st: Vec<u32> = vec![];
+    for (stamp, &(a, na)) in (1u32..).zip(&ports) {
         if adj[na as usize].is_empty() {
             continue;
         }
-        let seen = reachable(&adj, [na]);
-        out.extend(ports.iter().filter(|&&(_, nb)| nb != na && seen[nb as usize]).map(|&(b, _)| (a, b)));
+        mark[na as usize] = stamp;
+        st.push(na);
+        while let Some(v) = st.pop() {
+            if v != na {
+                if let Some(ks) = port_at.get(&v) {
+                    out.extend(ks.iter().map(|&b| (a, b)));
+                }
+            }
+            for &w in &adj[v as usize] {
+                if mark[w as usize] != stamp {
+                    mark[w as usize] = stamp;
+                    st.push(w);
+                }
+            }
+        }
     }
+    out.sort();
     out
 }
