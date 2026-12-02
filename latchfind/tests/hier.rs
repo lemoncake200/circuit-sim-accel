@@ -50,7 +50,7 @@ fn hier_matches_full_flatten() {
     let mut bad = vec![];
     for case in [
         "t_tglat", "t_c2lat", "t_divider", "t_domino", "t_sa", "t_ls", "t_broadcast", "t_dialect", "t_gated",
-        "t_diffrx", "t_wide", "t_cone_loops", "t_cone_osc", "t_xorsrc", "t_xor9",
+        "t_diffrx", "t_wide", "t_cone_loops", "t_cone_osc", "t_xorsrc", "t_xor9", "t_chop",
     ] {
         let (full, h) = both(case, &Config::default());
         if full != h {

@@ -216,6 +216,83 @@ impl Library {
     /// For every subckt: which ports reach a device channel (MOS drain/source,
     /// resistor, closed strap) inside it, directly or through children. A port
     /// that only drives gates is `false`.
+    /// Spread known rail values of subckt ports (port index -> high) through the
+    /// hierarchy, both ways: a parent net whose rail value is known (its own
+    /// port, or a port of some child) gives it to every child port on that net,
+    /// and a child's known rail port gives it to the parent net. A gate cell
+    /// alone (NAND2 with equal sizing) cannot orient its polarity classes; its
+    /// instances in a parent that can tell VDD from VSS can. First value wins.
+    /// Only supply-named nets on both sides (a signal port tied high is not a rail).
+    pub fn spread_rails(&self, rails: &mut FxHashMap<String, Vec<(u16, bool)>>, is_supply: &dyn Fn(&str) -> bool) {
+        for _ in 0..64 {
+            let mut changed = false;
+            let mut owners: Vec<(Option<&str>, &Vec<Elem>)> = self.order.iter().filter_map(|n| self.subckts.get(n).map(|s| (Some(n.as_str()), &s.elems))).collect();
+            owners.push((None, &self.top_elems));
+            for (name, elems) in owners {
+                let mut known: FxHashMap<&str, bool> = FxHashMap::default();
+                if let Some(n) = name {
+                    let ports = &self.subckts[n].ports;
+                    for &(k, h) in rails.get(n).map(|v| v.as_slice()).unwrap_or(&[]) {
+                        if let Some(p) = ports.get(k as usize) {
+                            known.entry(&**p).or_insert(h);
+                        }
+                    }
+                }
+                for e in elems {
+                    if let Elem::Inst { nodes, master, .. } = e {
+                        for &(k, h) in rails.get(&**master).map(|v| v.as_slice()).unwrap_or(&[]) {
+                            if let Some(x) = nodes.get(k as usize) {
+                                known.entry(&**x).or_insert(h);
+                            }
+                        }
+                    }
+                }
+                if known.is_empty() {
+                    continue;
+                }
+                let mut adds: Vec<(String, u16, bool)> = vec![];
+                for e in elems {
+                    if let Elem::Inst { nodes, master, .. } = e {
+                        let have = rails.get(&**master);
+                        let cports = self.subckts.get(&**master).map(|c| c.ports.as_slice()).unwrap_or(&[]);
+                        for (k, x) in nodes.iter().enumerate() {
+                            if !is_supply(x) || !cports.get(k).is_some_and(|p| is_supply(p)) {
+                                continue;
+                            }
+                            if let Some(&h) = known.get(&**x) {
+                                if !have.is_some_and(|v| v.iter().any(|r| r.0 as usize == k)) {
+                                    adds.push((master.to_string(), k as u16, h));
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(n) = name {
+                    for (k, p) in self.subckts[n].ports.iter().enumerate() {
+                        if !is_supply(p) {
+                            continue;
+                        }
+                        if let Some(&h) = known.get(&**p) {
+                            if !rails.get(n).is_some_and(|v| v.iter().any(|r| r.0 as usize == k)) {
+                                adds.push((n.to_string(), k as u16, h));
+                            }
+                        }
+                    }
+                }
+                for (m, k, h) in adds {
+                    let v = rails.entry(m).or_default();
+                    if !v.iter().any(|r| r.0 == k) {
+                        v.push((k, h));
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
     pub fn channel_ports(&self) -> FxHashMap<String, Vec<bool>> {
         self.port_reach(false)
     }

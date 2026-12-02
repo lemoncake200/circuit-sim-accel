@@ -1,0 +1,17 @@
+* delay-chop pulse from closed gate cells: CK -> 3 inverters -> NAND(CK, CK delayed) -> INV.
+* EQNAND alone has equal P/N sizing: its polarity is only known from the parent's rails.
+.SUBCKT EQNAND a b y VDD VSS
+MP0 y a VDD VDD MA W=1u L=0.1u
+MP1 y b VDD VDD MA W=1u L=0.1u
+MN0 y a n1 VSS MB W=1u L=0.1u
+MN1 n1 b VSS VSS MB W=1u L=0.1u
+.ENDS
+.SUBCKT TOP CK D0 D1 Q0 Q1 VDD VSS
+XI1 CK d1 VDD VSS INV
+XI2 d1 d2 VDD VSS INV
+XI3 d2 d3 VDD VSS INV
+XN CK d3 saeb VDD VSS EQNAND
+XI saeb sae VDD VSS INV
+XL0 D0 Q0 sae saeb VDD VSS TGLAT
+XL1 D1 Q1 sae saeb VDD VSS TGLAT
+.ENDS
