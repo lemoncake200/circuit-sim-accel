@@ -10,16 +10,22 @@ fn sorted(s: &str) -> Vec<String> {
 }
 
 fn both(case: &str, cfg: &Config) -> (Vec<String>, Vec<String>) {
+    both_with(case, cfg, &["CK"])
+}
+
+fn both_with(case: &str, cfg: &Config, clocks: &[&str]) -> (Vec<String>, Vec<String>) {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
     let texts = vec![
         std::fs::read_to_string(format!("{dir}cells.cdl")).unwrap(),
         std::fs::read_to_string(format!("{dir}{case}.cdl")).unwrap(),
     ];
-    let clocks = vec!["CK".to_string()];
+    let clocks: Vec<String> = clocks.iter().map(|c| c.to_string()).collect();
     let lib = cdl::parse_all(&texts).unwrap();
     let flat = lib.flatten(Some("TOP"), cfg).unwrap();
     let ckt = Circuit::build(flat, cfg);
     let rep = analyze(&ckt, &clocks).unwrap();
+    // the report renders every core (a root index of MULTI must not be looked up)
+    let _ = rep.render(&ckt);
     let recs = latches::latches(&ckt, &rep, false);
     let full = sorted(&latches::to_jsonl(&ckt, &rep, &recs));
     let mut cache = CccCache::default();
@@ -58,6 +64,18 @@ fn hier_matches_full_flatten() {
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// A latch whose one ctrl net carries two roots (a CK / WCK mux selected by data):
+/// no single root conditions it. Regression (full-chip `--hier` run): the latch
+/// writers and the report indexed `rep.roots` with `MULTI` (usize::MAX) and panicked.
+#[test]
+fn latch_on_multi_root_ctrl() {
+    let (full, h) = both_with("t_multi", &Config::default(), &["CK", "WCK"]);
+    assert_eq!(full, h);
+    assert_eq!(full.len(), 1, "{full:#?}");
+    assert!(full[0].contains("\"class\":\"ClockedOther\",\"root\":null"), "{}", full[0]);
+    assert!(full[0].contains("phase_unknown"), "{}", full[0]);
 }
 
 /// A repeated hierarchy: same latches as a full flatten, while no level built

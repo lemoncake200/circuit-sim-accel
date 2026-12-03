@@ -1663,7 +1663,12 @@ fn classify_core(ckt: &Circuit, rep: &Report, li: usize, nets: Vec<u32>) -> Core
             }
         }
     }
-    let class = if data_s[0] != data_s[1] {
+    // without a conditioning root (every clock input carries several roots, e.g.
+    // a mux of CK and WCK), the phases above are values of one ctrl net, not of a
+    // root: the core is clocked, but not a latch of any one root
+    let class = if root == MULTI {
+        CoreClass::ClockedOther
+    } else if data_s[0] != data_s[1] {
         let t = if data_s[1] { 1 } else { 0 };
         if loop_s[1 - t] {
             CoreClass::TransparentLatch { root, transparent_when: t == 1 }
@@ -1743,7 +1748,7 @@ impl Report {
             for c in &l.cores {
                 let cls = match &c.class {
                     CoreClass::TransparentLatch { root, transparent_when } => {
-                        format!("TransparentLatch(transparent when {}={})", self.roots[*root], *transparent_when as u8)
+                        format!("TransparentLatch(transparent when {}={})", self.roots.get(*root).map_or("multi", |s| s.as_str()), *transparent_when as u8)
                     }
                     other => format!("{other:?}"),
                 };
