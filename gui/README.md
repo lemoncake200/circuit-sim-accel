@@ -12,8 +12,8 @@
 
 ```
 gui/
-  src/main.rs     Tauri 셸: env_info, analyze, suggest, partition, generate -> amsplan
-  ui/             순수 HTML/CSS/JS, npm 없음, bundler 없음
+  src/main.rs     Tauri 셸: env_info, analyze, suggest, partition, generate -> amsplan::app
+  ui/             순수 HTML/CSS/JS, npm 없음, bundler 없음 (mlsweb도 같은 파일을 씀; Firefox 60 ESR 기준)
 ```
 
 화면 없이 같은 흐름을 쓰려면 `amsplan` CLI를 사용합니다.
@@ -27,7 +27,18 @@ rustc 1.88.0, 주로 GPU 없이 remote X / VNC로 사용.
 | --- | --- | --- |
 | gpui (Zed) | Vulkan GPU 드라이버 (blade-graphics), 최신 stable Rust | 불가: remote X/VNC에 Vulkan 없음, Mesa 19에는 소프트웨어 Vulkan(lavapipe) 없음, crate가 더 새로운 Rust를 따라감 |
 | Tauri v2 | `webkit2gtk-4.1` (libsoup3), 현재 2.x는 rustc >= 1.92 | 불가: RHEL 8은 4.0 API(`webkit2gtk3`)만 제공 |
-| **Tauri v1.8** | `webkit2gtk-4.0` >= 2.22, GTK >= 3.22, rustc >= 1.60 | **가능**: 모두 RHEL 8 AppStream에 있음; X11에서 소프트웨어 렌더링 동작 |
+| **Tauri v1.8** | `webkit2gtk-4.0` >= 2.22, `javascriptcoregtk-4.0` >= 2.24, GTK >= 3.20, rustc >= 1.60 | **가능**: 모두 RHEL 8 AppStream에 있음; X11에서 소프트웨어 렌더링 동작 |
+
+### RHEL 7.6: Tauri 창은 불가, 브라우저 모드 사용
+
+RHEL 7.6의 WebKitGTK는 `webkitgtk4-2.20.5`입니다. wry 0.24가 `webkit2gtk` 2.22 이상,
+`javascriptcore-rs-sys` 0.4가 `javascriptcoregtk-4.0` 2.24 이상을 pkg-config로 요구하므로 빌드 단계에서
+멈추고, 다른 곳에서 빌드한 바이너리도 실행되지 않습니다 (RHEL 7.7은 2.22.7이라 역시 불가, 7.9는 2.28.2).
+Tauri v1의 더 옛 버전으로 내리는 것은 유지보수가 끝난 webkit 바인딩에 묶이는 일이라 하지 않았습니다.
+
+대신 같은 `ui/`를 `mlsweb`(`../amsplan`의 바이너리)이 127.0.0.1의 HTTP로 서비스하고, RHEL 7.6의
+Firefox ESR로 엽니다. `ui/app.js`는 `window.__TAURI__`가 없으면 자동으로 HTTP로 호출합니다.
+사용법: [../amsplan/README.md](../amsplan/README.md#mlsweb-브라우저-모드).
 
 Tauri v1은 upstream에서 유지보수 수정만 받습니다. 회사가 RHEL 9(`webkit2gtk4.1` 있음)로
 옮기면 Tauri v2로의 전환은 범위가 정해진 작업입니다: `Cargo.toml`, `tauri.conf.json` 형식,

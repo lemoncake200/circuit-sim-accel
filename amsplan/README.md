@@ -48,6 +48,29 @@ analyze + partition + generate가 약 6초이며, 거의 전부 latchfind 분석
 (PrimeSim AMS, FAS cosim, VCS elab)에 맞추는 체크리스트는 [env/README.md](env/README.md)를
 보세요. 예제 템플릿은 `VERIFY` 표시가 된 자리표시자입니다.
 
+## mlsweb (브라우저 모드)
+
+`mlsgui`와 같은 화면(`../gui/ui/`)과 같은 명령을 일반 브라우저로 씁니다. Tauri 창을 띄울 수 없는 RHEL 7
+(WebKitGTK 2.20)용이고, std만 쓰므로 glibc 외에 시스템 라이브러리가 필요 없습니다.
+
+```
+cargo +1.88.0 build --locked --release      # target/release/mlsweb도 같이 생김
+mlsweb --env /path/to/site_env [--port 8080] [--open]
+mlsweb: open this URL in a browser on this machine (Ctrl-C to stop):
+  http://127.0.0.1:41733/#t=3f9c...
+```
+
+- 127.0.0.1에서만 받습니다. 공유 서버에서는 다른 사용자도 127.0.0.1에 접속할 수 있으므로, 모든 명령은
+  시작할 때 터미널에만 출력되는 token이 필요합니다. token은 URL의 `#` 뒤(fragment)에 있어서 브라우저가
+  서버 로그나 요청 줄에 보내지 않습니다. `Host`가 `127.0.0.1:PORT` / `localhost:PORT`가 아니면 거부합니다.
+- 브라우저는 같은 머신(VNC 데스크톱 등)에서 엽니다. 다른 PC의 브라우저를 쓰려면 SSH 터널:
+  `ssh -L 8080:127.0.0.1:8080 server`로 접속해 `mlsweb --port 8080`, PC에서 출력된 URL을 엽니다.
+- `generate`의 출력 디렉터리와 CDL 경로는 **mlsweb이 도는 머신**의 경로입니다.
+- 화면 JS/CSS는 Firefox 60 ESR(RHEL 7.6 기본)에서 되는 기능만 씁니다 (`?.`, `??`, flex `gap` 없음).
+  확인은 Chromium으로만 했습니다.
+- 각 명령은 `app::App`의 메서드이고, Tauri 셸(`../gui/src/main.rs`)도 같은 것을 부릅니다.
+  테스트: `tests/mlsweb.rs` (바이너리를 띄워 analyze → suggest → partition → generate, token/Host 거부).
+
 ## 모듈
 
 | 모듈 | 역할 |
@@ -57,6 +80,7 @@ analyze + partition + generate가 약 6초이며, 거의 전부 latchfind 분석
 | `cdlindex` | `analog.cdl`을 위한 subckt 블록 원문 |
 | `ams` | env 로딩, Verilog 이름 규칙, 템플릿 데이터, 파일 생성 |
 | `template` | 작은 템플릿 언어 |
+| `app` | GUI 명령 5개 (`env_info`, `analyze`, `suggest`, `partition`, `generate`); `mlsgui`와 `mlsweb`이 공유 |
 
 ## 알려진 한계 / 다음 단계
 
