@@ -128,6 +128,9 @@ pub struct Report {
     pub dyn_latches: Vec<DynLatch>,
     /// [`Seeds::edges`] by source net.
     pub box_edges: HashMap<u32, Vec<(u32, Pol)>>,
+    /// [`Seeds::groups`], and their ids by input net.
+    pub box_groups: Vec<EdgeGroup>,
+    pub group_of: HashMap<u32, Vec<u32>>,
 }
 
 /// A latch with no feedback loop: its output net holds charge while its clock
@@ -232,6 +235,31 @@ pub struct Seeds {
     /// clock propagation and reachability: `--hier` crosses closed children
     /// through their summaries this way, in the same traversal.
     pub edges: Vec<(u32, u32, Pol)>,
+    /// Edges in bulk: every net of `ins` to every net of `outs` (a closed
+    /// child whose outputs all depend on the same inputs: a decoder, a bus
+    /// cell), kept as one group instead of ins x outs pairs.
+    pub groups: Vec<EdgeGroup>,
+}
+
+/// See [`Seeds::groups`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EdgeGroup {
+    pub ins: Vec<u32>,
+    pub outs: Vec<u32>,
+    pub pol: Pol,
+}
+
+impl Seeds {
+    /// Group ids by input net.
+    pub fn group_index(&self) -> HashMap<u32, Vec<u32>> {
+        let mut m: HashMap<u32, Vec<u32>> = HashMap::default();
+        for (g, e) in self.groups.iter().enumerate() {
+            for &i in &e.ins {
+                m.entry(i).or_default().push(g as u32);
+            }
+        }
+        m
+    }
 }
 
 impl Seeds {
@@ -400,9 +428,17 @@ pub fn analyze_structured(ckt: &Circuit, st: &Structure, seeds: &Seeds, derived:
     for &(a, b, _) in &seeds.edges {
         extra.entry(a).or_default().push(b);
     }
+    let group_of = seeds.group_index();
+    let mut fired = vec![false; seeds.groups.len()];
     while let Some(n) = q.pop_front() {
         let via_box = extra.get(&n).into_iter().flatten().map(|&t| t as usize);
-        for t in ckt.out_adj[n as usize].iter().map(|&e| ckt.edges[e].to as usize).chain(via_box) {
+        let mut via_grp: Vec<usize> = vec![];
+        for &g in group_of.get(&n).into_iter().flatten() {
+            if !std::mem::replace(&mut fired[g as usize], true) {
+                via_grp.extend(seeds.groups[g as usize].outs.iter().map(|&t| t as usize));
+            }
+        }
+        for t in ckt.out_adj[n as usize].iter().map(|&e| ckt.edges[e].to as usize).chain(via_box).chain(via_grp) {
             if !reach[t] {
                 reach[t] = true;
                 q.push_back(t as u32);
@@ -439,9 +475,22 @@ pub fn analyze_structured(ckt: &Circuit, st: &Structure, seeds: &Seeds, derived:
     for &(a, b, p) in &seeds.edges {
         box_edges.entry(a).or_default().push((b, p));
     }
-    let mut rep = Report { pinned, loops, loop_of, roots, clocks, reach_top: reach, dynamic, dyn_latches: vec![], box_edges };
+    let mut rep = Report {
+        pinned,
+        loops,
+        loop_of,
+        roots,
+        clocks,
+        reach_top: reach,
+        dynamic,
+        dyn_latches: vec![],
+        box_edges,
+        box_groups: seeds.groups.clone(),
+        group_of: seeds.group_index(),
+    };
     // ------------------------------------------------ 4-7. propagate / classify / dividers
-    for _iter in 0..8 {
+    // one pass per generation of dividers (a ripple counter: one per stage)
+    for _iter in 0..64 {
         propagate(ckt, &mut rep);
         let mut reverted = false;
         for li in std::mem::take(&mut pending) {
@@ -895,9 +944,17 @@ fn clock_reach(ckt: &Circuit, seeds: &Seeds) -> Vec<bool> {
     for &(a, b, _) in &seeds.edges {
         extra.entry(a).or_default().push(b);
     }
+    let group_of = seeds.group_index();
+    let mut fired = vec![false; seeds.groups.len()];
     while let Some(n) = q.pop() {
         let via_box = extra.get(&n).into_iter().flatten().copied();
-        for t in ckt.out_adj[n as usize].iter().map(|&e| ckt.edges[e].to).chain(via_box) {
+        let mut via_grp: Vec<u32> = vec![];
+        for &g in group_of.get(&n).into_iter().flatten() {
+            if !std::mem::replace(&mut fired[g as usize], true) {
+                via_grp.extend(seeds.groups[g as usize].outs.iter().copied());
+            }
+        }
+        for t in ckt.out_adj[n as usize].iter().map(|&e| ckt.edges[e].to).chain(via_box).chain(via_grp) {
             if !reach[t as usize] {
                 reach[t as usize] = true;
                 q.push(t);
@@ -1316,6 +1373,10 @@ fn propagate(ckt: &Circuit, rep: &mut Report) {
         // through closed children (`--hier`), by their port-to-port summaries
         if let Some(s) = rep.box_edges.get(&i) {
             outs.extend(s.iter().copied());
+        }
+        for &g in rep.group_of.get(&i).into_iter().flatten() {
+            let e = &rep.box_groups[g as usize];
+            outs.extend(e.outs.iter().map(|&o| (o, e.pol)));
         }
         if ci.root != MULTI && ci.phase.is_some() {
             for &c in &in_cccs[i as usize] {

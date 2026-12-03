@@ -302,6 +302,8 @@ pub struct Hier<'a> {
     gate_ports: FxHashMap<String, Vec<bool>>,
     /// Small masters with a channel path between two signal ports (TG, pass gate).
     pass: std::cell::RefCell<FxHashMap<String, Vec<(u16, u16)>>>,
+    /// Summary edges per master (see `box_edges`).
+    medges: std::cell::RefCell<FxHashMap<String, std::rc::Rc<MasterEdges>>>,
     /// (master, context, ports that reach a latch control outside) -> result
     memo: FxHashMap<(String, Ctx, Vec<u16>), usize>,
     results: Vec<CellResult>,
@@ -609,6 +611,7 @@ impl<'a> Hier<'a> {
             chan_ports: lib.channel_ports(),
             gate_ports: lib.gate_ports(),
             pass: Default::default(),
+            medges: Default::default(),
             memo: FxHashMap::default(),
             results: vec![],
             include_unclocked,
@@ -748,7 +751,15 @@ impl<'a> Hier<'a> {
             // ports, with their polarity), and the summary edges only from its
             // ports that had no clock yet (see `children`).
             let mut lv = LevelSeeds { seeds: b.clone(), nslots };
-            lv.seeds.edges = summary_edges(&ckt, &sedges, |_| true);
+            {
+                let mut acc = EdgeAcc::default();
+                for (bi, me) in sedges.iter().enumerate() {
+                    if let Some(me) = me {
+                        acc.add(&ckt, f_inst(&ckt, bi), me, |_| true);
+                    }
+                }
+                (lv.seeds.edges, lv.seeds.groups) = acc.finish();
+            }
             let mut rounds = 0;
             // which closed instances seeded each net last round
             let mut origin: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
@@ -911,40 +922,83 @@ impl<'a> Hier<'a> {
     /// exact outputs replace them (see `children`). Also: which closed
     /// instances put a value on each net through them.
     #[allow(clippy::type_complexity)]
-    fn box_edges(&self, ckt: &Circuit) -> (Vec<Vec<(u16, u16, crate::circuit::Pol)>>, FxHashMap<u32, Vec<usize>>) {
-        use crate::circuit::Pol;
+    fn box_edges(&self, ckt: &Circuit) -> (Vec<Option<std::rc::Rc<MasterEdges>>>, FxHashMap<u32, Vec<usize>>) {
         let f = &ckt.flat;
-        let mut out = vec![vec![]; f.closed.len()];
+        let mut out = vec![None; f.closed.len()];
         let mut org: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
         for (bi, &i) in f.closed.iter().enumerate() {
             let inst = &f.instances[i];
             if !self.lib.has(&inst.master) || self.cfg.is_blackbox(&inst.master) {
                 continue;
             }
-            let Some(s) = self.sums.get(&inst.master) else { continue };
-            // a small pass-through cell (TG) is expanded once a clock reaches
-            // it: carry the clock across in the meantime, so every one on the
-            // path is expanded together
-            let pass = if self.sizes.get(&inst.master).is_some_and(|&n| n <= OPEN_LIMIT) { self.pass_pairs(&inst.master) } else { vec![] };
-            for &(a, bp) in s.comb_reach.iter().chain(&pass) {
-                let (Some(pa), Some(pb)) = (inst.ports.get(a as usize), inst.ports.get(bp as usize)) else { continue };
-                if f.is_supply[pa.1 as usize] || f.is_supply[pb.1 as usize] || pa.1 == pb.1 {
-                    continue;
-                }
-                let pol = match s.paths.iter().find(|p| p.0 == a && p.1 == bp).map(|p| p.2) {
-                    Some(1) => Pol::Pos,
-                    Some(2) => Pol::Neg,
-                    Some(3) => Pol::Bin,
-                    _ => Pol::Unk,
-                };
-                out[bi].push((a, bp, pol));
-                let v = org.entry(pb.1).or_default();
-                if !v.contains(&i) {
-                    v.push(i);
+            let Some(me) = self.master_edges(&inst.master) else { continue };
+            for b in me.out_ports() {
+                let Some(&(_, nb)) = inst.ports.get(b as usize) else { continue };
+                if !f.is_supply[nb as usize] {
+                    let v = org.entry(nb).or_default();
+                    if !v.contains(&i) {
+                        v.push(i);
+                    }
                 }
             }
+            out[bi] = Some(me);
         }
         (out, org)
+    }
+
+    /// A master's summary edges: port pairs joined by a path that passes no
+    /// storage loop (`comb_reach`; for a small pass-through cell also its
+    /// channel-connected ports, so a TG on a clock path is expanded with the
+    /// rest of the path), with the path polarity where the summary has it
+    /// (small cells). The pairs of unknown polarity are kept grouped by output
+    /// ports with the same inputs: a decoder or bus cell (every input reaches
+    /// every output) is one group, not inputs x outputs pairs.
+    fn master_edges(&self, master: &str) -> Option<std::rc::Rc<MasterEdges>> {
+        use crate::circuit::Pol;
+        if let Some(m) = self.medges.borrow().get(master) {
+            return Some(m.clone());
+        }
+        let s = self.sums.get(master)?;
+        let pass = if self.sizes.get(master).is_some_and(|&n| n <= OPEN_LIMIT) { self.pass_pairs(master) } else { vec![] };
+        let paths: FxHashMap<(u16, u16), u8> = s.paths.iter().map(|p| ((p.0, p.1), p.2)).collect();
+        let mut signed = vec![];
+        let mut ins_of: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
+        for &(a, b) in s.comb_reach.iter().chain(&pass) {
+            if a == b {
+                continue;
+            }
+            match paths.get(&(a, b)) {
+                Some(1) => signed.push((a, b, Pol::Pos)),
+                Some(2) => signed.push((a, b, Pol::Neg)),
+                Some(3) => signed.push((a, b, Pol::Bin)),
+                _ => ins_of.entry(b).or_default().push(a),
+            }
+        }
+        signed.sort_unstable_by_key(|e| (e.0, e.1));
+        signed.dedup_by_key(|e| (e.0, e.1));
+        let mut by_ins: FxHashMap<Vec<u16>, Vec<u16>> = FxHashMap::default();
+        for (b, mut ins) in ins_of {
+            ins.sort_unstable();
+            ins.dedup();
+            by_ins.entry(ins).or_default().push(b);
+        }
+        let mut groups: Vec<(Vec<u16>, Vec<u16>)> = by_ins
+            .into_iter()
+            .map(|(i, mut o)| {
+                o.sort_unstable();
+                (i, o)
+            })
+            .collect();
+        groups.sort();
+        let mut group_of_out = FxHashMap::default();
+        for (g, (_, outs)) in groups.iter().enumerate() {
+            for &b in outs {
+                group_of_out.insert(b, g as u32);
+            }
+        }
+        let m = std::rc::Rc::new(MasterEdges { signed, groups, group_of_out });
+        self.medges.borrow_mut().insert(master.to_string(), m.clone());
+        Some(m)
     }
 
     /// Polarity from port `a` to port `b` of a child: its own analysis with a
@@ -1088,7 +1142,8 @@ impl<'a> Hier<'a> {
         // an XOR in a ring has no fixed parity) that a clock touches or reaches
         let adj = summary::reach_graph(ckt, &self.sums);
         let comps = crate::analysis::tarjan(&adj);
-        let mut comp = vec![u32::MAX; nn];
+        // (past the nets: hub nodes of large children, see `summary::reach_graph`)
+        let mut comp = vec![u32::MAX; adj.len()];
         for (k, c) in comps.iter().enumerate() {
             if c.len() > 1 {
                 for &x in c {
@@ -1197,7 +1252,7 @@ impl<'a> Hier<'a> {
                 // reaching a flop's CK and, through a flop before it, its D is
                 // not a pulse generator)
                 let comb = summary::comb_graph(ckt, &self.sums);
-                let on = reconvergent_paths(&comb, nn, |n| !sup[n as usize] && clocked(n) && to_ctrl(n), RECONV_DEPTH);
+                let on = reconvergent_paths(&comb, comb.len(), |n| (n as usize) < nn && !sup[n as usize] && clocked(n) && to_ctrl(n), RECONV_DEPTH);
                 for (bi, &i) in f.closed.iter().enumerate() {
                     if !want[bi] && small(i) && f.instances[i].ports.iter().any(|&(_, p)| !sup[p as usize] && on[p as usize] && to_ctrl(p)) {
                         want[bi] = true;
@@ -1288,7 +1343,7 @@ impl<'a> Hier<'a> {
         rep: &Report,
         base: &Seeds,
         origin: &FxHashMap<u32, Vec<usize>>,
-        sedges: &[Vec<(u16, u16, crate::circuit::Pol)>],
+        sedges: &[Option<std::rc::Rc<MasterEdges>>],
         data_roots: &mut FxHashSet<String>,
         own_data: &FxHashSet<String>,
         ctrl: &[bool],
@@ -1511,18 +1566,17 @@ impl<'a> Hier<'a> {
         // when the child was analyzed); summary edges from its other ports and
         // for children not analyzed
         use crate::circuit::Pol;
-        let mut edges: Vec<(u32, u32, Pol)> = vec![];
+        let mut acc = EdgeAcc::default();
         let mut conv: Vec<FxHashSet<u32>> = vec![FxHashSet::default(); nb];
         for bi in 0..nb {
+            let Some(me) = sedges[bi].clone() else { continue };
             let inst = &f.instances[f.closed[bi]];
-            let se = &sedges[bi];
             let (Some((r, _)), Some((ctx, _, _))) = (&result[bi], &last_ctx[bi]) else {
-                for &(a, b, p) in se {
-                    edges.push((inst.ports[a as usize].1, inst.ports[b as usize].1, p));
-                }
+                acc.add(ckt, inst, &me, |_| true);
                 continue;
             };
             let r = *r;
+            let ctx = ctx.clone();
             let cin: Vec<(u16, u16, Option<bool>)> = ctx
                 .iter()
                 .filter_map(|&(k, c)| if let PortCtx::Clock { slot, phase, .. } = c { Some((k, slot, phase)) } else { None })
@@ -1536,15 +1590,21 @@ impl<'a> Hier<'a> {
                 })
                 .collect();
             let master = inst.master.clone();
-            let se_pol: FxHashMap<(u16, u16), Pol> = if outs_r.is_empty() { FxHashMap::default() } else { se.iter().map(|e| ((e.0, e.1), e.2)).collect() };
+            let ports = inst.ports.clone();
+            // outputs with the same (input, polarity) list go as one group
+            let mut by_key: FxHashMap<Vec<(u32, Pol)>, Vec<u32>> = FxHashMap::default();
             for (k, s, pk) in outs_r {
-                let nk = inst.ports[k as usize].1;
+                let nk = ports[k as usize].1;
+                let mut key: Vec<(u32, Pol)> = vec![];
                 for &(j, sj, pj) in &cin {
                     if sj != s {
                         continue;
                     }
-                    let Some(&sp) = se_pol.get(&(j, k)) else { continue };
-                    let nj = inst.ports[j as usize].1;
+                    let Some(sp) = me.pol(j, k) else { continue };
+                    let nj = ports[j as usize].1;
+                    if nj == nk || sup[nj as usize] {
+                        continue;
+                    }
                     let pol = match (pj, pk) {
                         (Some(a), Some(b)) => {
                             if a == b {
@@ -1559,26 +1619,31 @@ impl<'a> Hier<'a> {
                             let co: Vec<u16> = if ctrl.is_empty() {
                                 vec![]
                             } else {
-                                inst.ports.iter().enumerate().filter(|&(_, &(_, p))| !sup[p as usize] && ctrl[p as usize]).map(|(x, _)| x as u16).collect()
+                                ports.iter().enumerate().filter(|&(_, &(_, p))| !sup[p as usize] && ctrl[p as usize]).map(|(x, _)| x as u16).collect()
                             };
                             self.probe_pol(&master, co, j, k)?
                         }
                     };
-                    edges.push((nj, nk, pol));
+                    key.push((nj, pol));
+                }
+                if !key.is_empty() {
+                    key.sort_unstable_by_key(|x| (x.0, x.1 as u8));
+                    key.dedup();
+                    by_key.entry(key).or_default().push(nk);
                     conv[bi].insert(nk);
                 }
             }
-            let f = &ckt.flat;
-            let inst = &f.instances[f.closed[bi]];
-            for &(a, b, p) in se {
-                if !ctx.iter().any(|&(k, c)| k == a && !matches!(c, PortCtx::Reached)) {
-                    edges.push((inst.ports[a as usize].1, inst.ports[b as usize].1, p));
-                }
+            let mut keyed: Vec<(Vec<(u32, Pol)>, Vec<u32>)> = by_key.into_iter().collect();
+            keyed.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+            for (key, outs) in keyed {
+                acc.add_keyed(&key, &outs);
             }
+            let inst = &f.instances[f.closed[bi]];
+            acc.add(ckt, inst, &me, |a| !ctx.iter().any(|&(k, c)| k == a && !matches!(c, PortCtx::Reached)));
         }
         // next seeds from each child's final outputs, in instance order
         let mut next = base.clone();
-        next.edges = merge_edges(edges);
+        (next.edges, next.groups) = acc.finish();
         let mut org: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
         let mut reach_set: FxHashSet<u32> = next.reach.iter().copied().collect();
         let mut dyn_set: FxHashSet<u32> = next.dynamic.iter().copied().collect();
@@ -1920,7 +1985,7 @@ impl<'a> Hier<'a> {
         // loops a clock drives through children too large to expand
         let adj = summary::reach_graph(ckt, &self.sums);
         let comps = crate::analysis::tarjan(&adj);
-        let mut comp = vec![u32::MAX; f.net_names.len()];
+        let mut comp = vec![u32::MAX; adj.len()];
         let mut hot = vec![false; comps.len()];
         for (k, c) in comps.iter().enumerate() {
             if c.len() > 1 {
@@ -2188,21 +2253,100 @@ fn merge_edges(mut e: Vec<(u32, u32, crate::circuit::Pol)>) -> Vec<(u32, u32, cr
     out
 }
 
-/// The summary edges of the closed children `keep` selects, on nets.
-fn summary_edges(
-    ckt: &Circuit,
-    sedges: &[Vec<(u16, u16, crate::circuit::Pol)>],
-    keep: impl Fn(usize) -> bool,
-) -> Vec<(u32, u32, crate::circuit::Pol)> {
-    let f = &ckt.flat;
-    let mut e = vec![];
-    for (bi, se) in sedges.iter().enumerate().filter(|x| keep(x.0)) {
-        let inst = &f.instances[f.closed[bi]];
-        for &(a, b, p) in se {
-            e.push((inst.ports[a as usize].1, inst.ports[b as usize].1, p));
+/// See `Hier::master_edges`.
+pub(crate) struct MasterEdges {
+    /// (from port, to port, polarity), sorted
+    signed: Vec<(u16, u16, crate::circuit::Pol)>,
+    /// (input ports, output ports), unknown polarity: every input to every output
+    groups: Vec<(Vec<u16>, Vec<u16>)>,
+    group_of_out: FxHashMap<u16, u32>,
+}
+
+impl MasterEdges {
+    /// The polarity from port `a` to port `b`, if they are joined.
+    fn pol(&self, a: u16, b: u16) -> Option<crate::circuit::Pol> {
+        if let Ok(i) = self.signed.binary_search_by_key(&(a, b), |e| (e.0, e.1)) {
+            return Some(self.signed[i].2);
+        }
+        let g = self.group_of_out.get(&b)?;
+        self.groups[*g as usize].0.binary_search(&a).ok().map(|_| crate::circuit::Pol::Unk)
+    }
+
+    fn out_ports(&self) -> impl Iterator<Item = u16> + '_ {
+        self.signed.iter().map(|e| e.1).chain(self.groups.iter().flat_map(|g| g.1.iter().copied()))
+    }
+}
+
+fn f_inst(ckt: &Circuit, bi: usize) -> &crate::cdl::Instance {
+    &ckt.flat.instances[ckt.flat.closed[bi]]
+}
+
+/// Edges of a level on nets: single ones, and groups (every input to every
+/// output, one polarity).
+#[derive(Default)]
+struct EdgeAcc {
+    edges: Vec<(u32, u32, crate::circuit::Pol)>,
+    groups: Vec<crate::analysis::EdgeGroup>,
+}
+
+impl EdgeAcc {
+    /// A child's summary edges from the ports `keep_in` selects.
+    fn add(&mut self, ckt: &Circuit, inst: &crate::cdl::Instance, me: &MasterEdges, keep_in: impl Fn(u16) -> bool) {
+        use crate::circuit::Pol;
+        let sup = &ckt.flat.is_supply;
+        let net = |k: u16| inst.ports.get(k as usize).map(|p| p.1).filter(|&n| !sup[n as usize]);
+        for &(a, b, p) in &me.signed {
+            if !keep_in(a) {
+                continue;
+            }
+            if let (Some(na), Some(nb)) = (net(a), net(b)) {
+                if na != nb {
+                    self.edges.push((na, nb, p));
+                }
+            }
+        }
+        for (ins, outs) in &me.groups {
+            let mut i: Vec<u32> = ins.iter().filter(|&&a| keep_in(a)).filter_map(|&a| net(a)).collect();
+            i.sort_unstable();
+            i.dedup();
+            if i.is_empty() {
+                continue;
+            }
+            let mut o: Vec<u32> = vec![];
+            for n in outs.iter().filter_map(|&b| net(b)) {
+                if i.binary_search(&n).is_ok() {
+                    // an output on one of its own inputs' nets: no edge onto itself
+                    self.edges.extend(i.iter().filter(|&&x| x != n).map(|&x| (x, n, Pol::Unk)));
+                } else {
+                    o.push(n);
+                }
+            }
+            if !o.is_empty() {
+                self.groups.push(crate::analysis::EdgeGroup { ins: i, outs: o, pol: Pol::Unk });
+            }
         }
     }
-    merge_edges(e)
+
+    /// Outputs `outs` that each have the inputs and polarities of `key`.
+    fn add_keyed(&mut self, key: &[(u32, crate::circuit::Pol)], outs: &[u32]) {
+        if key.len() * outs.len() <= 16 {
+            for &o in outs {
+                self.edges.extend(key.iter().map(|&(i, p)| (i, o, p)));
+            }
+            return;
+        }
+        let mut pols: Vec<crate::circuit::Pol> = key.iter().map(|x| x.1).collect();
+        pols.sort_unstable_by_key(|p| *p as u8);
+        pols.dedup();
+        for p in pols {
+            let ins: Vec<u32> = key.iter().filter(|x| x.1 == p).map(|x| x.0).collect();
+            self.groups.push(crate::analysis::EdgeGroup { ins, outs: outs.to_vec(), pol: p });
+        }
+    }
+
+    fn finish(self) -> (Vec<(u32, u32, crate::circuit::Pol)>, Vec<crate::analysis::EdgeGroup>) {
+        (merge_edges(self.edges), self.groups)
+    }
 }
 
 /// `--timing`: what still changes in a level that has not settled after
@@ -2242,7 +2386,10 @@ fn round_diag(name: &str, round: usize, ckt: &Circuit, old: &Seeds, new: &Seeds)
         .take(6)
         .map(|e| format!("{}->{} {:?}", nm(e.0), nm(e.1), e.2))
         .collect();
-    let n_ed = new.edges.iter().filter(|e| !old.edges.contains(e)).count() + old.edges.iter().filter(|e| !new.edges.contains(e)).count();
+    let n_ed = new.edges.iter().filter(|e| !old.edges.contains(e)).count()
+        + old.edges.iter().filter(|e| !new.edges.contains(e)).count()
+        + new.groups.iter().filter(|g| !old.groups.contains(g)).count()
+        + old.groups.iter().filter(|g| !new.groups.contains(g)).count();
     let rd: usize = new.reach.iter().filter(|n| !old.reach.contains(n)).count() + old.reach.iter().filter(|n| !new.reach.contains(n)).count();
     let dd: usize = new.dynamic.iter().filter(|n| !old.dynamic.contains(n)).count() + old.dynamic.iter().filter(|n| !new.dynamic.contains(n)).count();
     eprintln!(
