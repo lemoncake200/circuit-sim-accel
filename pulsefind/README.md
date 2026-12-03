@@ -42,10 +42,13 @@ cargo test
    root 값에서 도통하면, 그 값에서 transparent한 latch로 보고합니다.
 5. **review 태그**: pulse는 latch에 닿을 때만 의미가 있으므로, 애매한 경우는 따로 보고하지 않고
    해당 latch 레코드의 `review` 목록에 붙입니다 (비어 있으면 깨끗한 latch):
-   - `phase_unknown`: ctrl의 phase를 모름. `dynamic_ctrl`: ctrl이 precharge/tri-state 노드.
+   - `dynamic_ctrl`: ctrl이 precharge/tri-state 노드.
    - `sampled_loop`: latch loop가 커서 전수 검사 대신 샘플링으로 판정함.
-   - `mode_dependent`: 이 latch의 pulse root가 특정 side 입력 조건에서만 생김.
-   - `narrow_pulse`: pulse 폭이 3단 미만. `from_data_net`: data net에서 만든 pulse.
+   - `from_data_net`: data net에서 만든 pulse.
+   - pulse가 특정 side 입력 조건에서만 생기는 것(gated)과 폭(단 수)은 latch 검토 사유가 아니라
+     root record의 정보로만 둡니다 (목표는 어느 latch가 clock / pulse로 제어되는가이고, 언제
+     뜨는지나 폭의 정상 여부가 아님. ctrl phase를 모르는 것도 같은 이유로 코드를 달지 않고
+     ctrl의 `inverted: null`로만 나옵니다).
    - `size_limited`: side 입력이 너무 많아 열거하지 못함. `free_oscillator`: TOP clock과 무관한 발진기.
    - `unconfirmed_pulse` / `possible_glitch` / `unclassified_odd_loop`: root로 쓰지 않은 애매한
      검출 결과가 storage를 거치지 않고 이 latch의 ctrl net에 도달함 (예: gated clock의 enable에
@@ -99,7 +102,7 @@ pulsefind chip.cdl --top TOP --clock CK --clock WCK --hier --timing > out.jsonl
   net으로 만든 pulse(address-transition detector)를 찾을 때 씁니다. clock이 전혀 닿지 않는 cell은
   `--hier`에서 분석하지 않으므로, 그런 cell 안의 data pulse는 flat 실행으로만 찾습니다.
 - 출력은 JSONL이며 record 종류와 이름은 flat과 같습니다 (`root`, `latch`; net 이름은 flat 경로).
-  latch record의 `review` 중 pulse 관련 코드는 이름 없이 붙고(`mode_dependent`, `narrow_pulse: ...`),
+  latch record의 `review` 중 pulse 관련 코드는 이름 없이 붙고(`from_data_net` 등),
   자세한 내용(조건, 폭, stem)은 해당 `root` record에 있습니다. latch의 `out`은 latchfind 정의
   (storage를 읽는 쪽의 출력 net)를 따릅니다.
 - `--data-budget N` (기본 20000, flat에도 적용): 한 층에서 data net 출발 재수렴 검사를 N번 하면 남은

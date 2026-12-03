@@ -37,8 +37,7 @@ pub struct LatchRecord {
     pub samples_clock: bool,
     pub divider: bool,
     /// Why this record deserves a look (empty = confident). Codes, shared with pulsefind:
-    /// `phase_unknown` (a ctrl net has unknown phase or several roots, e.g. behind a
-    /// clock-select mux), `dynamic_ctrl` (a ctrl net can float: precharged node /
+    /// `dynamic_ctrl` (a ctrl net can float: precharged node /
     /// tri-state clock driver), `sampled_loop` (loop too wide to enumerate: verdict
     /// from samples), `dynamic_storage` (no feedback loop: charge storage),
     /// `undetermined_loop` (loop verdict not proven), `samples_clock`.
@@ -198,9 +197,6 @@ pub fn latches(ckt: &Circuit, rep: &Report, include_unclocked: bool) -> Vec<Latc
 
 fn review(rep: &Report, r: &LatchRecord) -> Vec<String> {
     let mut v = vec![];
-    if r.ctrl.iter().any(|c| c.root.is_none() || c.inverted.is_none()) {
-        v.push("phase_unknown");
-    }
     if r.ctrl.iter().any(|c| rep.dynamic.contains(&c.net)) {
         v.push("dynamic_ctrl");
     }

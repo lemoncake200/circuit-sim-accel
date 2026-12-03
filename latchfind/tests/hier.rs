@@ -75,7 +75,8 @@ fn latch_on_multi_root_ctrl() {
     assert_eq!(full, h);
     assert_eq!(full.len(), 1, "{full:#?}");
     assert!(full[0].contains("\"class\":\"ClockedOther\",\"root\":null"), "{}", full[0]);
-    assert!(full[0].contains("phase_unknown"), "{}", full[0]);
+    // several roots: no phase (no review code; the goal is which latches a clock controls)
+    assert!(full[0].contains("\"inverted\":null"), "{}", full[0]);
 }
 
 /// A repeated hierarchy: same latches as a full flatten, while no level built

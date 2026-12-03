@@ -243,13 +243,16 @@ fn pulses_that_reach_no_latch_are_not_roots_in_use() {
     assert!(o.used_roots().is_empty());
 }
 
+/// A pulse that fires only under a side-input condition (gated) still controls
+/// its latch: the condition stays on the pulse finding, not on the latch.
 #[test]
-fn mode_dependent_pulse_is_tagged_on_its_latch() {
+fn mode_dependent_pulse_controls_its_latch() {
     let (_, o) = paths("TRILAT");
     assert_eq!(o.latches.len(), 1, "{:#?}", o.latches);
     let l = &o.latches[0];
     assert!(l.root.starts_with("PULSE"), "{}", l.root);
-    assert!(l.review.iter().any(|r| r.starts_with("mode_dependent:") && r.contains("EN=1")), "{:?}", l.review);
+    assert!(!l.review.iter().any(|r| r.starts_with("mode_dependent")), "{:?}", l.review);
+    assert!(o.findings.iter().any(|f| f.condition.as_deref() == Some("EN=1")));
 }
 
 #[test]
