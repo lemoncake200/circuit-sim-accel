@@ -43,6 +43,7 @@ AMS setup을 만듭니다. 아래 예제는 저장소 안의 시험 netlist로 �
 
 ```
 ci/crates.sh backend                                        # 저장소 루트에서: gui 빼고 전부 build + test
+ci/crates.sh backend release                                # 같은 일을 --release로: 테스트가 빠르고 release 바이너리도 같이 생김
 (cd latchfind && cargo +1.88.0 build --locked --release)    # pulsefind, amsplan, skillview도 같음
 (cd gui && cargo +1.88.0 build --locked --release)          # GUI: dnf install webkit2gtk3-devel 필요
 ```
@@ -231,17 +232,20 @@ mlsweb --env /path/to/site_env      # 출력된 http://127.0.0.1:PORT/#t=... 를
 `.github/workflows/ci.yml`은 `main`에 대한 모든 push와 모든 pull request에서 실행됩니다.
 
 - **backend**: `gui/`를 제외한 모든 crate를 rustc 1.88.0으로 빌드하고 테스트합니다 (`ci/crates.sh backend`).
+  debug assertion과 overflow 검사를 켠 채로 테스트하는 유일한 job이며, 테스트가 빨리 끝나도록 `opt-level=1`로 빌드합니다.
   새 crate는 `Cargo.toml`이 있으면 자동으로 포함됩니다.
-- **el8**: `rockylinux:8` 컨테이너(RHEL 8과 같은 glibc 2.28)에서 모든 crate 빌드 + 테스트,
-  `gui/` fmt + clippy, release 빌드, Xvfb에서 headless GUI smoke test를 하고, 패키징한
+- **el8**: `rockylinux:8` 컨테이너(RHEL 8과 같은 glibc 2.28)에서 모든 crate를 release로 빌드 + 테스트하고
+  (`ci/crates.sh all release`, 테스트한 바이너리를 그대로 패키징), `gui/` fmt + clippy, Xvfb에서 headless GUI smoke test를 하고, 패키징한
   `mlsgui`, `latchfind`, `pulsefind`, `amsplan`, `mlsweb`, `skillview` 바이너리와 SKILL 패키지(`skill/`)를 `mls-rhel8-x86_64` artifact로 올립니다 (Actions 실행 페이지, 30일 보관).
 - **el7**: CentOS 7.6.1810 컨테이너(RHEL 7.6과 같은 glibc 2.17, gcc 4.8.5; 패키지는 vault.centos.org의 7.6 저장소만)에서
-  `gui/`를 뺀 모든 crate 빌드 + 테스트, release 바이너리가 `GLIBC_2.17`보다 새로운 symbol을 요구하지 않는지 검사,
+  `gui/`를 뺀 모든 crate를 release로 빌드 + 테스트, release 바이너리가 `GLIBC_2.17`보다 새로운 symbol을 요구하지 않는지 검사,
   `latchfind`, `pulsefind`, `amsplan`, `mlsweb`, `skillview`와 SKILL 패키지를 `mls-rhel7-x86_64` artifact로 올립니다.
   GitHub의 JavaScript action은 CentOS 7 컨테이너 안에서 돌지 않으므로 host에서 `ci/el7.sh`가 `docker run`을 합니다.
 - **release**: 위 세 job이 통과하면 두 패키지와 소스(`mls-source.tar.gz`)를 GitHub Release로 올립니다. `main` push마다 `latest` release를
   지우고 그 commit으로 다시 만들고, `v*` 태그를 push하면(`git tag v0.2.0 && git push origin v0.2.0`) 그 이름의
-  고정 release를 만듭니다. pull request에서는 artifact를 받아 보는 것까지만 합니다.
+  고정 release를 만듭니다. pull request에서는 실행하지 않습니다.
+
+`dnf`/`yum` 설치는 미러 오류에 대비해 3번까지 다시 시도합니다. 같은 branch에 새 commit이 올라오면 이전 실행은 취소됩니다.
 
 같은 스크립트를 회사 머신에서 직접 실행할 수 있습니다: `ci/crates.sh all`, `ci/gui-smoke.sh gui/target/release/mlsgui`.
 툴체인 버전과 패키지 이름: `ci/env.sh`.

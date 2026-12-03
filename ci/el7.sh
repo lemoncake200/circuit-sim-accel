@@ -50,7 +50,12 @@ gpgcheck=1
 gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-CentOS-7
 REPO
 done
-yum -y -q install $EL7_BUILD_PACKAGES
+# Retried: vault.centos.org is slow and drops connections now and then.
+for i in 1 2 3; do
+    yum -y -q install $EL7_BUILD_PACKAGES && break
+    [ $i = 3 ] && { echo "::error::yum install failed 3 times"; exit 1; }
+    echo "yum install failed (try $i), retrying"; yum clean metadata; sleep 10
+done
 gcc --version | head -1
 
 # What a Tauri GUI would need on this release (informational, not installed).
@@ -58,12 +63,9 @@ echo "--- WebKitGTK / GTK available in $EL7_VAULT_RELEASE (Tauri v1 needs webkit
 yum -q list available --showduplicates webkitgtk4-devel gtk3-devel 2>/dev/null | grep -E 'webkitgtk4|gtk3' || true
 
 rustc "+$RUST_VERSION" --version
-"$here/crates.sh" backend
-
-echo "--- release builds"
-for c in latchfind pulsefind amsplan skillview; do
-    (cd "$root/$c" && cargo "+$RUST_VERSION" build --locked --release)
-done
+# Release profile: the tests run optimized and the same pass builds the release
+# binaries that are checked and packaged below (no second build).
+"$here/crates.sh" backend release
 
 echo "--- glibc symbol versions needed (max allowed GLIBC_$EL7_MAX_GLIBC)"
 status=0

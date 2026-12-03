@@ -29,6 +29,7 @@
 ```
 ci/crates.sh backend          # gui 빼고 모든 crate build + test (rustup, ci/env.sh 값 사용)
 ci/crates.sh all              # gui 포함 (webkit2gtk3-devel 필요)
+ci/crates.sh all release      # --release로 build + test (테스트가 훨씬 빠르고 release 바이너리도 생김)
 
 # rustup 없이 rustc 1.88만 있을 때: crate 디렉터리마다
 cd latchfind && cargo build --locked --release && cargo test --locked && cd ..

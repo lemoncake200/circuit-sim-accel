@@ -3,6 +3,11 @@
 # compatible one (CentOS 7.6.1810, glibc 2.17; backend + mlsweb, no Tauri GUI).
 # Versions and package names live in ci/env.sh; the steps are plain scripts in ci/
 # so the same commands can be run by hand on a company machine.
+#
+# Speed: the Rocky 8 and CentOS 7.6 jobs test in the release profile, so one
+# optimized build serves both the tests and the packaged binaries; the Ubuntu
+# job keeps debug assertions and overflow checks (opt-level 1 so the tests stay
+# fast). The release job only runs on pushes (main, v* tags), not on PRs.
 name: CI
 
 on:
@@ -25,8 +30,12 @@ env:
 
 jobs:
   backend:
-    name: backend crates (ubuntu, rustc pinned)
+    name: backend crates (ubuntu, rustc pinned, debug assertions)
     runs-on: ubuntu-latest
+    env:
+      # dev profile (debug assertions + overflow checks) but optimized enough
+      # that the netlist tests take seconds instead of minutes.
+      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
     steps:
       - uses: actions/checkout@v7
       - name: Install pinned toolchain
@@ -39,8 +48,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             **/target
-          key: backend-${{ runner.os }}-${{ hashFiles('ci/env.sh', '**/Cargo.lock', '**/Cargo.toml') }}
-          restore-keys: backend-${{ runner.os }}-
+          key: backend-v2-${{ hashFiles('ci/env.sh', '**/Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: backend-v2-
       - run: ci/crates.sh backend
 
   el8:
@@ -55,9 +64,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: System packages (dnf)
+        # Retried: a mirror can fail now and then. zstd makes the cache step
+        # below use zstd instead of gzip (much faster restore).
         run: |
           . ci/env.sh
-          dnf -y -q install $EL8_BUILD_PACKAGES $EL8_SMOKE_PACKAGES
+          for i in 1 2 3; do
+            dnf -y -q --nodocs --setopt=install_weak_deps=False \
+              --disablerepo='*' --enablerepo=baseos,appstream \
+              install $EL8_BUILD_PACKAGES $EL8_SMOKE_PACKAGES zstd && break
+            [ $i = 3 ] && { echo "::error::dnf install failed 3 times"; exit 1; }
+            echo "dnf install failed (try $i), retrying"; dnf clean metadata; sleep 10
+          done
           cat /etc/redhat-release; ldd --version | head -1
           pkg-config --modversion webkit2gtk-4.0 gtk+-3.0
       - name: Rust toolchain (pinned)
@@ -72,24 +89,16 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             **/target
-          key: el8-${{ hashFiles('ci/env.sh', '**/Cargo.lock', '**/Cargo.toml') }}
-          restore-keys: el8-
-      - name: Build and test all crates
-        run: ci/crates.sh all
+          key: el8-v2-${{ hashFiles('ci/env.sh', '**/Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: el8-v2-
+      - name: Build and test all crates (release; also the packaged binaries)
+        run: ci/crates.sh all release
       - name: GUI lint (fmt, clippy)
         working-directory: gui
         run: |
           . ../ci/env.sh
           cargo "+$RUST_VERSION" fmt --check
           cargo "+$RUST_VERSION" clippy --locked --all-targets -- -D warnings
-      - name: Release builds (GUI + CLIs)
-        run: |
-          . ci/env.sh
-          (cd gui && cargo "+$RUST_VERSION" build --locked --release)
-          (cd latchfind && cargo "+$RUST_VERSION" build --locked --release)
-          (cd pulsefind && cargo "+$RUST_VERSION" build --locked --release)
-          (cd amsplan && cargo "+$RUST_VERSION" build --locked --release)
-          (cd skillview && cargo "+$RUST_VERSION" build --locked --release)
       - name: GUI smoke test (Xvfb)
         run: ci/gui-smoke.sh gui/target/release/mlsgui
       - name: Package
@@ -124,8 +133,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             **/target
-          key: el7-${{ hashFiles('ci/env.sh', '**/Cargo.lock', '**/Cargo.toml') }}
-          restore-keys: el7-
+          key: el7-v2-${{ hashFiles('ci/env.sh', '**/Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: el7-v2-
       - name: Build, test, glibc check, package (in CentOS 7.6)
         run: ci/el7.sh
       - uses: actions/upload-artifact@v7
@@ -138,10 +147,11 @@ jobs:
   # (the company copies files by hand; Actions artifacts expire and need a login).
   #   push to main -> release "latest" is replaced (tag `latest` moves to the commit)
   #   push a tag v* -> a permanent release with that name
-  # On pull requests the job only downloads the artifacts (checks the wiring).
+  # Not run on pull requests (PRs only need the build/test jobs).
   release:
     name: GitHub Release (main / v* tags)
     needs: [backend, el8, el7]
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -164,7 +174,6 @@ jobs:
           ls -l pkg
           for f in pkg/*.tar.gz; do tar -xzOf "$f" --wildcards '*/VERSION'; done
       - name: Publish
-        if: github.event_name == 'push'
         run: |
           short=${GITHUB_SHA:0:7}
           cat > notes.md <<EOF
