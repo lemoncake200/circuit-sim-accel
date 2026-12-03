@@ -38,6 +38,10 @@ Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집�
   `Rt` strap만으로 된 subckt(EM selector)는 `Rt`가 가장 작은 닫힌 strap 하나만 남깁니다.
   일반 `R` 소자는 유한 저항으로 남습니다.
 - drain == source인 MOS는 MOS 커패시터입니다 (gate-drain 사이 cap으로 기록).
+- `X` 줄이라도 노드가 정확히 4개이고 master가 정의된 subckt가 아니면서 `nmos` / `pmos` 규칙 중 하나에만
+  맞으면 MOS로 읽습니다 (`XM1 d g s b pmos_model l=.. nfin=..`, nettran 형식; `M` 줄과 같이 W / L / `M=` 처리,
+  d == s면 MOS 커패시터). 이름 규칙만으로 정하며 `XM` 같은 접두는 보지 않습니다. 같은 이름의 subckt가
+  있으면(대소문자 무관) 그 subckt를 펼칩니다. 규칙에 맞는데 노드 수가 4가 아니면 경고를 남기고 instance로 둡니다.
 - 커패시터는 net이 떠 있을 수 있을 때만(loop filter, dynamic node) 그 net을 analog로 만듭니다;
   복원되는 logic net(latch 노드, clock 선)에 붙은 cap은 loop를 끊지 않습니다.
 

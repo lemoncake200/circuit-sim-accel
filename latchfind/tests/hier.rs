@@ -20,7 +20,7 @@ fn both_with(case: &str, cfg: &Config, clocks: &[&str]) -> (Vec<String>, Vec<Str
         std::fs::read_to_string(format!("{dir}{case}.cdl")).unwrap(),
     ];
     let clocks: Vec<String> = clocks.iter().map(|c| c.to_string()).collect();
-    let lib = cdl::parse_all(&texts).unwrap();
+    let lib = cdl::parse_all(&texts, cfg).unwrap();
     let flat = lib.flatten(Some("TOP"), cfg).unwrap();
     let ckt = Circuit::build(flat, cfg);
     let rep = analyze(&ckt, &clocks).unwrap();
@@ -91,7 +91,7 @@ fn hier_builds_each_master_once() {
         std::fs::read_to_string(format!("{dir}cells.cdl")).unwrap(),
         std::fs::read_to_string(format!("{dir}t_hier_deep.cdl")).unwrap(),
     ];
-    let lib = cdl::parse_all(&texts).unwrap();
+    let lib = cdl::parse_all(&texts, &Config::default()).unwrap();
     let cfg = Config::default();
     let flat = lib.flatten(Some("TOP"), &cfg).unwrap();
     let mut cache = CccCache::default();
@@ -126,7 +126,7 @@ fn free_oscillator_is_listed() {
     ];
     let cfg = Config::default();
     let clocks = vec!["CK".to_string()];
-    let lib = cdl::parse_all(&texts).unwrap();
+    let lib = cdl::parse_all(&texts, &Config::default()).unwrap();
     let ckt = Circuit::build(lib.flatten(Some("TOP"), &cfg).unwrap(), &cfg);
     let rep = analyze(&ckt, &clocks).unwrap();
     let flat: Vec<Vec<String>> =
@@ -154,7 +154,7 @@ fn hier_matches_full_flatten_on_chip_shape() {
     let texts = vec![std::fs::read_to_string(format!("{dir}t_chip_small.cdl")).unwrap()];
     let cfg = Config::parse("supply = V.*\nnmos = nch.*\npmos = pch.*\n").unwrap();
     let clocks = vec!["CK".to_string(), "WCK".to_string()];
-    let lib = cdl::parse_all(&texts).unwrap();
+    let lib = cdl::parse_all(&texts, &cfg).unwrap();
     let flat = lib.flatten(Some("CHIP"), &cfg).unwrap();
     let ckt = Circuit::build(flat, &cfg);
     let rep = analyze(&ckt, &clocks).unwrap();
@@ -186,7 +186,7 @@ fn big_cell_chain_settles_in_few_rounds() {
         std::fs::read_to_string(format!("{dir}cells.cdl")).unwrap(),
         std::fs::read_to_string(format!("{dir}t_bigchain.cdl")).unwrap(),
     ];
-    let lib = cdl::parse_all(&texts).unwrap();
+    let lib = cdl::parse_all(&texts, &Config::default()).unwrap();
     let cfg = Config::default();
     let mut cache = CccCache::default();
     let hh = Hier::run(&lib, Some("TOP"), &cfg, &["CK".to_string()], &mut cache, &mut ConeState::default(), false, false).unwrap();

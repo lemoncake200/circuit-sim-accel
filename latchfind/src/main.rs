@@ -71,7 +71,7 @@ fn main() {
     };
     let mut t = t0;
     let (texts, read_warn) = cdl::read_netlists(&files).unwrap_or_else(|e| fail(&e));
-    let mut lib = cdl::parse_all(&texts).unwrap_or_else(|e| fail(&e));
+    let mut lib = cdl::parse_all(&texts, &cfg).unwrap_or_else(|e| fail(&e));
     drop(texts);
     lib.warnings.splice(0..0, read_warn);
     cdl::print_warnings(&lib.warnings, 40);

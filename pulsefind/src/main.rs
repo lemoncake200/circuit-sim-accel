@@ -52,7 +52,7 @@ fn main() {
         run_hier(&texts, top.as_deref(), &cfg, &clocks, opt, open_all, all, timing);
         return;
     }
-    let lib = cdl::parse_all(&texts).unwrap_or_else(|e| panic!("{e}"));
+    let lib = cdl::parse_all(&texts, &cfg).unwrap_or_else(|e| panic!("{e}"));
     cdl::print_warnings(&lib.warnings, 40);
     let flat = lib.flatten(top.as_deref(), &cfg).unwrap_or_else(|e| panic!("{e}"));
     let ckt = Circuit::build(flat, &cfg);
@@ -239,7 +239,7 @@ fn during_pulse(o: &Output, root: &str, tw: Option<bool>) -> Option<bool> {
 fn run_hier(texts: &[String], top: Option<&str>, cfg: &Config, clocks: &[String], opt: Options, open_all: bool, all: bool, timing: bool) {
     let t0 = std::time::Instant::now();
     latchfind::cone::PROGRESS.store(timing, std::sync::atomic::Ordering::Relaxed);
-    let lib = cdl::parse_all(texts).unwrap_or_else(|e| panic!("{e}"));
+    let lib = cdl::parse_all(texts, cfg).unwrap_or_else(|e| panic!("{e}"));
     cdl::print_warnings(&lib.warnings, 40);
     let so = std::io::stdout();
     let mut out = std::io::BufWriter::new(so.lock());
