@@ -419,7 +419,7 @@ pub fn ctrl_reach(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>, out: &[u
     let nn = f.net_names.len();
     let sup = &f.is_supply;
     let adj = reach_graph(ckt, sums);
-    let mut comp = vec![u32::MAX; nn];
+    let mut comp = vec![u32::MAX; adj.len()];
     for (k, c) in crate::analysis::tarjan(&adj).iter().enumerate() {
         if c.len() > 1 {
             for &x in c {
@@ -475,7 +475,7 @@ pub fn ctrl_reach(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>, out: &[u
         }
     }
     // backward from the controls
-    let mut radj: Vec<Vec<u32>> = vec![vec![]; nn];
+    let mut radj: Vec<Vec<u32>> = vec![vec![]; adj.len()];
     for (a, v) in adj.iter().enumerate() {
         for &b in v {
             radj[b as usize].push(a as u32);
@@ -483,6 +483,7 @@ pub fn ctrl_reach(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>, out: &[u
     }
     let mut st: Vec<u32> = (0..nn as u32).filter(|&n| target[n as usize]).collect();
     let mut seen = target;
+    seen.resize(adj.len(), false);
     while let Some(v) = st.pop() {
         for &w in &radj[v as usize] {
             if !seen[w as usize] {
@@ -596,18 +597,84 @@ pub fn reach_graph(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>) -> Vec<
             }
         }
     }
+    let mut groups: FxHashMap<&str, Vec<(Vec<u16>, Vec<u16>)>> = FxHashMap::default();
     for &i in &f.closed {
         let inst = &f.instances[i];
         if let Some(cs) = sums.get(&inst.master) {
-            for &(a, b) in &cs.reach {
-                let (Some(pa), Some(pb)) = (inst.ports.get(a as usize), inst.ports.get(b as usize)) else { continue };
-                if !f.is_supply[pa.1 as usize] && !f.is_supply[pb.1 as usize] {
-                    adj[pa.1 as usize].push(pb.1);
+            if cs.reach.len() <= SMALL_REL {
+                for &(a, b) in &cs.reach {
+                    let (Some(pa), Some(pb)) = (inst.ports.get(a as usize), inst.ports.get(b as usize)) else { continue };
+                    if !f.is_supply[pa.1 as usize] && !f.is_supply[pb.1 as usize] {
+                        adj[pa.1 as usize].push(pb.1);
+                    }
                 }
+                continue;
             }
+            let g = groups.entry(inst.master.as_str()).or_insert_with(|| rel_groups(&cs.reach));
+            add_rel(&mut adj, inst, g, |n| !f.is_supply[n as usize]);
         }
     }
     adj
+}
+
+/// A child relation of at most this many pairs goes into a graph as pairs.
+const SMALL_REL: usize = 256;
+
+/// A port relation (pairs) grouped: output ports with the same input ports
+/// together, (inputs, outputs) meaning every input to every output.
+pub fn rel_groups(pairs: &[(u16, u16)]) -> Vec<(Vec<u16>, Vec<u16>)> {
+    let mut ins_of: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
+    for &(a, b) in pairs {
+        ins_of.entry(b).or_default().push(a);
+    }
+    let mut by_ins: FxHashMap<Vec<u16>, Vec<u16>> = FxHashMap::default();
+    for (b, mut ins) in ins_of {
+        ins.sort_unstable();
+        ins.dedup();
+        by_ins.entry(ins).or_default().push(b);
+    }
+    let mut g: Vec<(Vec<u16>, Vec<u16>)> = by_ins
+        .into_iter()
+        .map(|(i, mut o)| {
+            o.sort_unstable();
+            (i, o)
+        })
+        .collect();
+    g.sort();
+    g
+}
+
+/// A closed instance's port relation into a net graph: as pairs, or for a
+/// large group (a decoder or bus cell: every input to every output) through
+/// one extra node appended to the graph, so the graph grows with the ports,
+/// not with inputs x outputs. Nodes past the level's nets are such hubs.
+fn add_rel(adj: &mut Vec<Vec<u32>>, inst: &crate::cdl::Instance, groups: &[(Vec<u16>, Vec<u16>)], ok: impl Fn(u32) -> bool) {
+    let net = |k: u16| inst.ports.get(k as usize).map(|p| p.1).filter(|&n| ok(n));
+    for (ins, outs) in groups {
+        let mut i: Vec<u32> = ins.iter().filter_map(|&a| net(a)).collect();
+        let mut o: Vec<u32> = outs.iter().filter_map(|&b| net(b)).collect();
+        i.sort_unstable();
+        i.dedup();
+        o.sort_unstable();
+        o.dedup();
+        if i.is_empty() || o.is_empty() {
+            continue;
+        }
+        // a net both an input and an output (two ports on one net) would reach
+        // itself through a hub: pairs then
+        if i.len() * o.len() <= 2 * (i.len() + o.len()) + 8 || i.iter().any(|x| o.binary_search(x).is_ok()) {
+            for &a in &i {
+                adj[a as usize].extend(o.iter().copied().filter(|&b| b != a));
+            }
+        } else {
+            let h = adj.len() as u32;
+            adj.push(vec![]);
+            for &a in &i {
+                adj[a as usize].push(h);
+            }
+            adj[h as usize] = o;
+        }
+    }
 }
 
 /// Nets reachable from `seeds` in `adj`.
@@ -642,7 +709,7 @@ pub fn comb_graph(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>) -> Vec<V
     let f = &ckt.flat;
     let nn = f.net_names.len();
     let full = reach_graph(ckt, sums);
-    let mut on_loop = vec![false; nn];
+    let mut on_loop = vec![false; full.len()];
     for c in crate::analysis::tarjan(&full) {
         if c.len() > 1 {
             for x in c {
@@ -668,15 +735,22 @@ pub fn comb_graph(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>) -> Vec<V
             }
         }
     }
+    let mut groups: FxHashMap<&str, Vec<(Vec<u16>, Vec<u16>)>> = FxHashMap::default();
     for &i in &f.closed {
         let inst = &f.instances[i];
         if let Some(cs) = sums.get(&inst.master) {
-            for &(a, b) in &cs.comb_reach {
-                let (Some(pa), Some(pb)) = (inst.ports.get(a as usize), inst.ports.get(b as usize)) else { continue };
-                if !f.is_supply[pa.1 as usize] && !f.is_supply[pb.1 as usize] {
-                    add(pa.1, pb.1);
+            if cs.comb_reach.len() <= SMALL_REL {
+                for &(a, b) in &cs.comb_reach {
+                    let (Some(pa), Some(pb)) = (inst.ports.get(a as usize), inst.ports.get(b as usize)) else { continue };
+                    let (x, y) = (pa.1, pb.1);
+                    if x != y && !f.is_supply[x as usize] && !f.is_supply[y as usize] && !on_loop[x as usize] && !on_loop[y as usize] {
+                        adj[x as usize].push(y);
+                    }
                 }
+                continue;
             }
+            let g = groups.entry(inst.master.as_str()).or_insert_with(|| rel_groups(&cs.comb_reach));
+            add_rel(&mut adj, inst, g, |n| !f.is_supply[n as usize] && !on_loop[n as usize]);
         }
     }
     for v in &mut adj {

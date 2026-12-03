@@ -229,3 +229,22 @@ fn oscillator_cells_in_clock_path() {
     let extra: Vec<&String> = h.iter().filter(|l| !full.contains(l)).collect();
     assert!(missing.is_empty() && extra.is_empty(), "missing {missing:#?}\nextra {extra:#?}");
 }
+
+/// A ripple counter of divider cells: every stage is a clock (flat used to
+/// stop after 8 generations of dividers), the same in hier.
+#[test]
+fn ripple_counter_all_stages() {
+    let (full, h) = both("t_ripple", &Config::default());
+    assert_eq!(full, h);
+    // 12 stage latches + the flops inside the divider cells
+    assert!(full.iter().filter(|l| l.contains("\"storage\":[\"XL")).count() == 12, "{full:#?}");
+}
+
+/// Decoder-like children (every input to every output): grouped summary
+/// edges give the same latches as a full flatten.
+#[test]
+fn decoder_children_grouped_edges() {
+    let (full, h) = both("t_decoder", &Config::default());
+    assert_eq!(full, h);
+    assert_eq!(full.iter().filter(|l| l.contains("\"storage\":[\"XL")).count(), 4);
+}
