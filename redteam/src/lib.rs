@@ -167,6 +167,17 @@ impl Ctx {
         }
     }
 
+    /// `net` is reported only as a low-confidence keeper half-latch (domino
+    /// node with a keeper), not as a latch.
+    pub fn keeper_candidate(&self, net: &str) -> Result<(), String> {
+        let n = self.net(net)?;
+        match self.pf.latches.iter().find(|l| l.storage.contains(&n)) {
+            Some(l) if l.class == "KeeperHalfLatch" && l.review.iter().any(|r| r.starts_with("keeper_half_latch")) => Ok(()),
+            Some(l) => Err(format!("{net}: reported as {} latch (root {}), want a keeper_half_latch candidate", l.class, l.root)),
+            None => Err(format!("{net}: not reported (want a keeper_half_latch candidate)")),
+        }
+    }
+
     pub fn no_latch(&self, net: &str) -> Result<(), String> {
         let n = self.net(net)?;
         match self.pf.latches.iter().find(|l| l.storage.contains(&n)) {

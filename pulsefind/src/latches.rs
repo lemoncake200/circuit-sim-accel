@@ -55,6 +55,10 @@ pub fn extract(ckt: &Circuit, rep: &Report) -> Vec<LatchIo> {
                 CoreClass::TransparentLatch { root, transparent_when } => ("TransparentLatch", Some(*root), Some(*transparent_when)),
                 CoreClass::ClockedRegenerative => ("ClockedRegenerative", None, None),
                 CoreClass::ClockedOther => ("ClockedOther", None, None),
+                // clocked dynamic node with a keeper (domino gate): see latchfind
+                CoreClass::Keeper { clocked: true } if l.storage() && l.parity == latchfind::analysis::Parity::Even && !l.divider && !l.counter => {
+                    ("KeeperHalfLatch", None, None)
+                }
                 _ => continue, // keepers, unclocked bistables, opaque: not clock-controlled latches
             };
             if core.clock_inputs.is_empty() {
@@ -168,6 +172,26 @@ pub fn extract(ckt: &Circuit, rep: &Report) -> Vec<LatchIo> {
             data_is_clock: d.data.iter().any(|i| rep.clocks.contains_key(i) && !rep.dynamic.contains(i)),
             storage: vec![d.net],
             out: vec![d.net],
+            loop_idx: None,
+            review: vec![],
+        });
+    }
+    // structural candidates in CCCs too wide to tabulate (see latchfind)
+    for o in &rep.opaque_latches {
+        out.push(LatchIo {
+            id: out.len(),
+            class: if o.transparent_when.is_some() { "TransparentLatch" } else { "ClockedRegenerative" },
+            root: root_name(rep, o.root),
+            transparent_when: o.transparent_when,
+            ctrl: o
+                .ctrl
+                .iter()
+                .map(|&n| Ctrl { net: n, root: root_name(rep, o.root), inverted: rep.clocks.get(&n).and_then(|c| c.phase) })
+                .collect(),
+            data: o.data.clone(),
+            data_is_clock: false,
+            storage: o.nets.to_vec(),
+            out: o.nets.to_vec(),
             loop_idx: None,
             review: vec![],
         });

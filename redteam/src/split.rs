@@ -40,6 +40,8 @@ fn san(s: &str) -> String {
 pub fn unsan(s: &str) -> String {
     s.split('/')
         .filter(|p| !(p.len() > 2 && p.starts_with("XQ") && p[2..].chars().all(|c| c.is_ascii_digit())))
+        // a cell's port named after a supply-looking signal net (`NQ_`) / a supply (`VQ_`)
+        .map(|p| p.strip_prefix("NQ_").or_else(|| p.strip_prefix("VQ_")).unwrap_or(p))
         .collect::<Vec<_>>()
         .join("/")
         .replace('~', "/")
@@ -371,13 +373,18 @@ fn norm(l: &str) -> String {
         let part = unsan(part);
         let last = part.rsplit('/').next().unwrap_or(&part);
         if last.len() > 3 && (last.starts_with("OSC") || last.starts_with("DIV")) && last[3..].chars().all(|c| c.is_ascii_digit()) {
-            o.push_str(&last[..3]);
+            // OSC / DIV: both a root made in a loop the clock drives; which one a
+            // clocked ring becomes can depend on where its clock complement is made
+            o.push_str("LOOP");
+        } else if let Some(p) = ["ACPULSE_", "BBOX_"].into_iter().find(|p| last.starts_with(p)) {
+            // named after a net, whose name depends on the grouping
+            o.push_str(p);
         } else {
             o.push_str(&part);
         }
     }
     // a loop root's phase reference is one of its nets, picked by net id
-    for r in ["OSC", "DIV"] {
+    for r in ["LOOP"] {
         for k in ["inverted", "transparent_when"] {
             for v in ["0", "1"] {
                 o = o.replace(&format!("\"root\":\"{r}\",\"{k}\":{v}"), &format!("\"root\":\"{r}\",\"{k}\":?"));

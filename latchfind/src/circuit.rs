@@ -1058,10 +1058,17 @@ impl Circuit {
                     dv.kind == DevKind::Mos && (dv.pins[1] == dv.pins[0] || dv.pins[1] == dv.pins[2])
                 });
         }
+        let mos_only_r = |p: u32| {
+            self.ccc_of[p as usize].is_none_or(|c| !self.cccs[c].devs.iter().any(|&d| self.flat.devices[d].kind == DevKind::Mos))
+        };
         for d in &self.flat.devices {
             if d.kind == DevKind::Cap {
+                let coupled = d.pins.iter().all(|&p| !self.flat.is_supply[p as usize]);
                 for &p in &d.pins {
-                    a[p as usize] |= !self.flat.is_supply[p as usize] && self.can_be_z[p as usize];
+                    // a node only resistors hold, coupled by the capacitor to a
+                    // signal (RC differentiator): it follows edges, not its
+                    // resistor's rail
+                    a[p as usize] |= !self.flat.is_supply[p as usize] && (self.can_be_z[p as usize] || (coupled && mos_only_r(p)));
                 }
             }
         }

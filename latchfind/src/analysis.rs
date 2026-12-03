@@ -123,9 +123,17 @@ pub struct Report {
     /// drivers). Still clock-like (they pulse with the clock), flagged because their
     /// timing is margin-critical and they hold charge while floating.
     pub dynamic: HashSet<u32>,
+    /// Dynamic nets held at a constant in one phase of their clock root
+    /// (precharge): (root value, net value). Lets a dynamic latch whose
+    /// precharged input comes from another cell (`--hier`) see it as fixed.
+    pub pre: HashMap<u32, (bool, bool)>,
     /// Dynamic (charge-storage) latches: nets that float in one clock phase and
     /// follow their data in the other (dynamic TG / C2MOS latch, TSPC stage).
     pub dyn_latches: Vec<DynLatch>,
+    /// Cross-coupled pairs with a clocked device on them inside CCCs too wide
+    /// to tabulate (wide pass mux into a latch, bit-line sense amps with their
+    /// cells): found structurally, reported as low-confidence candidates.
+    pub opaque_latches: Vec<OpaqueLatch>,
     /// [`Seeds::edges`] by source net.
     pub box_edges: HashMap<u32, Vec<(u32, Pol)>>,
     /// [`Seeds::groups`], and their ids by input net.
@@ -143,6 +151,19 @@ pub struct DynLatch {
     /// Clock inputs of `root` that control it.
     pub ctrl: Vec<u32>,
     /// Inputs the net follows in the transparent phase.
+    pub data: Vec<u32>,
+}
+
+/// See [`Report::opaque_latches`].
+#[derive(Debug, Clone)]
+pub struct OpaqueLatch {
+    /// The cross-coupled pair.
+    pub nets: [u32; 2],
+    pub root: usize,
+    /// From clocked pass devices into the pair (None: clocked only through its
+    /// enable / tail, a sense amp).
+    pub transparent_when: Option<bool>,
+    pub ctrl: Vec<u32>,
     pub data: Vec<u32>,
 }
 
@@ -231,6 +252,8 @@ pub struct Seeds {
     pub reach: Vec<u32>,
     /// Seeded clocks that can float (see `Report::dynamic`).
     pub dynamic: Vec<u32>,
+    /// Seeded precharge values (see `Report::pre`).
+    pub pre: Vec<(u32, (bool, bool))>,
     /// Extra signal edges (from, to, polarity) followed like device edges by
     /// clock propagation and reachability: `--hier` crosses closed children
     /// through their summaries this way, in the same traversal.
@@ -390,6 +413,16 @@ pub fn analyze_structured(ckt: &Circuit, st: &Structure, seeds: &Seeds, derived:
         if also_osc && l.parity == Parity::Odd {
             v = Verdict::Oscillates;
         }
+        // an odd loop whose sampled window happened to hit a holding vector
+        // (a keeper or a stage holding charge): which vectors the sample
+        // contains depends on net order, so the memory verdict is not trusted;
+        // as when no memory is found, it is decided as a counter / ring
+        // (`clocked_even`), the same for every net order
+        let mut sampled = sampled;
+        if v == Verdict::Memory && l.parity == Parity::Odd && by_vec.is_empty() && ins.len() > MAX_WINDOW_INPUTS {
+            v = Verdict::Undetermined;
+            sampled = true;
+        }
         l.verdict = v;
         l.sampled = sampled;
         l.window_inputs = ins;
@@ -467,10 +500,23 @@ pub fn analyze_structured(ckt: &Circuit, st: &Structure, seeds: &Seeds, derived:
     let mut pinned = HashSet::default();
     for d in derived {
         let r = root_index(&mut roots, d.name.clone());
+        // a root on a free oscillator: the whole ring carries it (propagation
+        // does not cross oscillator nets, and the ring may be left from any of
+        // them), phases relative to the finding's net
+        if let Some(li) = loop_of[d.net as usize].filter(|&li| loops[li].oscillator || (loops[li].parity == Parity::Odd && !d.clear_osc && !loops[li].divider && !loops[li].counter)) {
+            let mut nets = loops[li].nets.clone();
+            if let Some(p) = nets.iter().position(|&x| x == d.net) {
+                nets.swap(0, p);
+            }
+            seed_loop_root(ckt, &nets, r, &mut clocks);
+            pinned.extend(nets);
+            continue;
+        }
         clocks.insert(d.net, Clk { root: r, phase: Some(false) });
         pinned.insert(d.net);
     }
     let dynamic: HashSet<u32> = seeds.dynamic.iter().copied().collect();
+    let pre: HashMap<u32, (bool, bool)> = seeds.pre.iter().copied().collect();
     let mut box_edges: HashMap<u32, Vec<(u32, Pol)>> = HashMap::default();
     for &(a, b, p) in &seeds.edges {
         box_edges.entry(a).or_default().push((b, p));
@@ -483,19 +529,26 @@ pub fn analyze_structured(ckt: &Circuit, st: &Structure, seeds: &Seeds, derived:
         clocks,
         reach_top: reach,
         dynamic,
+        pre,
         dyn_latches: vec![],
+        opaque_latches: vec![],
         box_edges,
         box_groups: seeds.groups.clone(),
         group_of: seeds.group_index(),
     };
     let seed_nets: HashSet<u32> = seeds.clocks.iter().map(|x| x.0).collect();
+    // closed-child sources of each net: box edges are fixed for this analysis
+    let mut rev: Option<HashMap<u32, Vec<u32>>> = None;
     // ------------------------------------------------ 4-7. propagate / classify / dividers
     // one pass per generation of dividers (a ripple counter: one per stage)
     for _iter in 0..64 {
         propagate(ckt, &mut rep);
         // storage loops that hold no state once their clock inputs move together
         // (a level shifter / SR stage driven by in / inb of one clock) pass it on
-        while clock_driven_loops(ckt, st, &seed_nets, &mut rep) {
+        while clock_driven_loops(ckt, st, &seed_nets, &mut rep, &mut rev)
+            || precharged_stage_outputs(ckt, st, &mut rep)
+            || opaque_clock_sources(ckt, &mut rep)
+        {
             propagate(ckt, &mut rep);
         }
         let mut reverted = false;
@@ -522,7 +575,21 @@ pub fn analyze_structured(ckt: &Circuit, st: &Structure, seeds: &Seeds, derived:
         let mut new_root = false;
         for li in 0..rep.loops.len() {
             let l = &rep.loops[li];
-            if l.divider || !l.storage() || l.cores.iter().all(|c| c.clock_inputs.is_empty()) {
+            if l.divider || !l.storage() {
+                continue;
+            }
+            // an odd loop that holds state in both phases of a complementary clock
+            // pair: a master-slave ring the clock toggles, whatever its cores look
+            // like (CML stages keep both outputs in one CCC: one keeper-like core)
+            if l.parity == Parity::Odd && clocked_odd_ring(ckt, st, &seed_nets, &rep, &mut rev, li) {
+                rep.loops[li].divider = true;
+                let r = root_index(&mut rep.roots, format!("DIV{li}"));
+                let nets = rep.loops[li].nets.clone();
+                seed_loop_root(ckt, &nets, r, &mut rep.clocks);
+                new_root = true;
+                continue;
+            }
+            if l.cores.iter().all(|c| c.clock_inputs.is_empty()) {
                 continue;
             }
             // a divider/counter feeds its own state back: the coarse SCC is more
@@ -549,8 +616,183 @@ pub fn analyze_structured(ckt: &Circuit, st: &Structure, seeds: &Seeds, derived:
             break;
         }
     }
+    let dyn_nets: Vec<u32> = rep.dynamic.iter().copied().collect();
+    for n in dyn_nets {
+        if let Some(p) = precharge(ckt, &rep, n) {
+            rep.pre.insert(n, p);
+        }
+    }
     rep.dyn_latches = dynamic_latches(ckt, &rep);
+    rep.opaque_latches = opaque_latches(ckt, &rep);
     rep
+}
+
+/// Cap on data nets listed for one opaque candidate (a bit line's cells).
+const OPAQUE_MAX_DATA: usize = 64;
+
+/// See [`Report::opaque_latches`]. In each CCC without a truth table: net pairs
+/// (a, b) where a device gated by a reaches b and one gated by b reaches a,
+/// directly or through one stack node (inverter pair, tri-state feedback,
+/// sense-amp pair). F = the other channel nodes of the devices gated by a or b (stack and
+/// tail nodes). Clocked devices on a / b whose other side is outside F are pass
+/// paths in (ctrl, data = their other side, transparent phase from their
+/// type); clocked devices on F are enables (ctrl only). Unclocked pass devices
+/// into a / b give the data of an enable-only pair (cells, column select).
+fn opaque_latches(ckt: &Circuit, rep: &Report) -> Vec<OpaqueLatch> {
+    let f = &ckt.flat;
+    let sup = &f.is_supply;
+    let mut out = vec![];
+    if !ckt.tables.iter().any(|t| t.is_none()) {
+        return out;
+    }
+    // MOS devices by gate and by (non-supply) channel terminal, all CCCs (the
+    // pair's other half is often a gate of its own CCC): CSR arrays
+    let nn = f.net_names.len();
+    let csr = |keys: &dyn Fn(&crate::cdl::Device) -> Vec<u32>| -> (Vec<u32>, Vec<u32>) {
+        let mut start = vec![0u32; nn + 1];
+        for d in f.devices.iter().filter(|d| d.kind == crate::cdl::DevKind::Mos) {
+            for k in keys(d) {
+                start[k as usize + 1] += 1;
+            }
+        }
+        for i in 0..nn {
+            start[i + 1] += start[i];
+        }
+        let mut fill = start.clone();
+        let mut v = vec![0u32; start[nn] as usize];
+        for (di, d) in f.devices.iter().enumerate().filter(|(_, d)| d.kind == crate::cdl::DevKind::Mos) {
+            for k in keys(d) {
+                v[fill[k as usize] as usize] = di as u32;
+                fill[k as usize] += 1;
+            }
+        }
+        (start, v)
+    };
+    let (gs, gv) = csr(&|d| if sup[d.pins[1] as usize] { vec![] } else { vec![d.pins[1]] });
+    let (cs, cv) = csr(&|d| [d.pins[0], d.pins[2]].into_iter().filter(|&t| !sup[t as usize]).collect());
+    let by_gate = |n: u32| gv[gs[n as usize] as usize..gs[n as usize + 1] as usize].iter().map(|&d| d as usize);
+    let by_chan = |n: u32| cv[cs[n as usize] as usize..cs[n as usize + 1] as usize].iter().map(|&d| d as usize);
+    let other = |d: usize, t: u32| -> u32 {
+        let p = &f.devices[d].pins;
+        if p[0] == t {
+            p[2]
+        } else {
+            p[0]
+        }
+    };
+    // nets one or two channel steps from the devices gated by g
+    let near = |g: u32| -> Vec<u32> {
+        let mut v = vec![];
+        for d in by_gate(g) {
+            let p = &f.devices[d].pins;
+            for t in [p[0], p[2]] {
+                if sup[t as usize] {
+                    continue;
+                }
+                v.push(t);
+                // through a stack node only (tri-state feedback), not a tail
+                // shared by several pairs
+                if t != g && by_chan(t).count() == 2 {
+                    v.extend(by_chan(t).filter(|&e| e != d).map(|e| other(e, t)));
+                }
+            }
+        }
+        v.retain(|&x| x != g && !sup[x as usize]);
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    let clk = |n: u32| rep.clocks.get(&n).is_some_and(|k| k.root != MULTI && k.phase.is_some());
+    let mut pairs: Vec<[u32; 2]> = vec![];
+    for (c, cc) in ckt.cccs.iter().enumerate() {
+        if ckt.tables[c].is_some() {
+            continue;
+        }
+        for &a in &cc.nets {
+            if sup[a as usize] || gs[a as usize] == gs[a as usize + 1] {
+                continue;
+            }
+            for b in near(a) {
+                if gs[b as usize] != gs[b as usize + 1] && near(b).binary_search(&a).is_ok() {
+                    pairs.push(if a < b { [a, b] } else { [b, a] });
+                }
+            }
+        }
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    for pr in pairs {
+        let [a, b] = pr;
+        let mut fset: HashSet<u32> = HashSet::default();
+        for g in pr {
+            for d in by_gate(g) {
+                let p = &f.devices[d].pins;
+                for t in [p[0], p[2]] {
+                    if !sup[t as usize] && t != a && t != b {
+                        fset.insert(t);
+                    }
+                }
+            }
+        }
+        let (mut ctrl, mut data, mut cell_data) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        let mut on_when: Vec<(u32, bool)> = vec![]; // (gate, device on when gate = this)
+        for n in pr.iter().copied().chain(fset.iter().copied()) {
+            for d in by_chan(n) {
+                let g = f.devices[d].pins[1];
+                if g == a || g == b {
+                    continue;
+                }
+                let x = other(d, n);
+                let into_pair = n == a || n == b;
+                let outside = x != a && x != b && !fset.contains(&x) && !sup[x as usize];
+                if clk(g) {
+                    ctrl.insert(g);
+                    if into_pair && outside {
+                        data.insert(x);
+                        if let Some(p) = ckt.is_p[d] {
+                            on_when.push((g, !p));
+                        }
+                    }
+                } else if into_pair && outside && !clk(x) {
+                    cell_data.insert(x);
+                }
+            }
+        }
+        if ctrl.is_empty() {
+            continue;
+        }
+        let cl: Vec<u32> = ctrl.iter().copied().collect();
+        let Some((root, list)) = clock_condition(rep, &cl) else { continue };
+        // root value that turns every clocked pass device into the pair on
+        let tw = {
+            let rs: Vec<bool> = on_when.iter().filter_map(|&(g, v)| list.iter().find(|x| x.0 == g).map(|&(_, ph)| v ^ ph)).collect();
+            (!rs.is_empty() && rs.iter().all(|&r| r == rs[0])).then(|| rs[0])
+        };
+        if data.is_empty() {
+            data = cell_data;
+        }
+        out.push(OpaqueLatch {
+            nets: pr,
+            root,
+            transparent_when: tw,
+            ctrl: list.iter().map(|x| x.0).collect(),
+            data: data.into_iter().take(OPAQUE_MAX_DATA).collect(),
+        });
+    }
+    out
+}
+
+/// A dynamic net driven to a constant by its clock inputs alone in one phase
+/// of its root (TSPC / domino precharge): (root value, net value).
+fn precharge(ckt: &Circuit, rep: &Report, n: u32) -> Option<(bool, bool)> {
+    let k = rep.clocks.get(&n)?;
+    let c = ckt.ccc_of[n as usize]?;
+    let clk: Vec<u32> = ckt.cccs[c].inputs.iter().copied().filter(|i| rep.clocks.get(i).is_some_and(|k| k.root != MULTI && k.phase.is_some()) && !rep.dynamic.contains(i)).collect();
+    let (root, list) = clock_condition(rep, &clk)?;
+    if root != k.root {
+        return None;
+    }
+    [false, true].into_iter().find_map(|r| const_under(ckt, n, usize::MAX, &assign(&list, r)).map(|v| (r, v)))
 }
 
 impl Report {
@@ -596,6 +838,12 @@ fn const_under(ckt: &Circuit, j: u32, skip: usize, fixed: &[(u32, bool)]) -> Opt
     val
 }
 
+/// A divider whose stages hold charge (TSPC divide-by-2): no static latch core,
+/// its stages are dynamic latches.
+fn dyn_divider(l: &Loop) -> bool {
+    l.divider && l.cores.iter().all(|c| matches!(c.class, CoreClass::Keeper { .. }))
+}
+
 /// Dynamic latches: a CCC output outside any storage loop that floats for every
 /// data value in one phase of a clock root (hold) and follows its data in the
 /// other (transparent). Clocks of the root that are themselves dynamic
@@ -630,7 +878,10 @@ fn dynamic_latches(ckt: &Circuit, rep: &Report) -> Vec<DynLatch> {
                     } else if ckt.flat.is_supply[j as usize] {
                         None
                     } else {
-                        const_under(ckt, j, c, &a)
+                        const_under(ckt, j, c, &a).or_else(|| {
+                            let &(pr, pv) = rep.pre.get(&j)?;
+                            (pr == (r == 1) && rep.clocks.get(&j).is_some_and(|k| k.root == root)).then_some(pv)
+                        })
                     };
                     if let Some(b) = b {
                         m |= 1 << jj;
@@ -644,7 +895,7 @@ fn dynamic_latches(ckt: &Circuit, rep: &Report) -> Vec<DynLatch> {
             .collect();
         for (oi, &o) in cc.outputs.iter().enumerate() {
             if ckt.flat.is_supply[o as usize]
-                || rep.loop_of[o as usize].is_some_and(|l| rep.loops[l].storage() || rep.loops[l].oscillator)
+                || rep.loop_of[o as usize].is_some_and(|l| (rep.loops[l].storage() && !dyn_divider(&rep.loops[l])) || rep.loops[l].oscillator)
             {
                 continue;
             }
@@ -1315,6 +1566,150 @@ fn simulate_window(
     WindowResult { sampled: sampled && verdict == Verdict::Undetermined, also_osc: osc && mem, verdict, synth, by_vec, fin }
 }
 
+/// Root name prefixes of [`opaque_clock_sources`] (low confidence).
+pub const BBOX_ROOT: &str = "BBOX";
+pub const ACPULSE_ROOT: &str = "ACPULSE";
+
+/// Clocks that no logic edge carries, made roots of their own (low-confidence
+/// candidates, so that what they control is listed instead of lost):
+/// - an output port of a black box with a clock on another port (PLL / DLL
+///   macro): ports nothing at this level drives, root `BBOX_<net>`;
+/// - a node that a capacitor couples to a clock and that only resistors and
+///   capacitors drive (RC differentiator edge detector), root `ACPULSE_<net>`.
+///
+/// True if any was added.
+fn opaque_clock_sources(ckt: &Circuit, rep: &mut Report) -> bool {
+    let f = &ckt.flat;
+    let sup = &f.is_supply;
+    let clk = |rep: &Report, n: u32| rep.clocks.get(&n).is_some_and(|k| k.root != MULTI);
+    // nets a MOS channel touches (driven at this level)
+    let mos_chan = |n: u32| ckt.in_adj[n as usize].iter().any(|&e| !ckt.influence_only[e]) || ckt.ccc_of[n as usize].is_some();
+    let mut add: Vec<(u32, &str)> = vec![];
+    for &(_, inst) in &f.blackboxes {
+        let ports = &f.instances[inst].ports;
+        if !ports.iter().any(|&(_, p)| !sup[p as usize] && clk(rep, p)) {
+            continue;
+        }
+        for &(_, q) in ports {
+            if !sup[q as usize] && !rep.clocks.contains_key(&q) && !mos_chan(q) && !f.top_ports.contains(&q) {
+                add.push((q, BBOX_ROOT));
+            }
+        }
+    }
+    if f.devices.iter().any(|d| d.kind == crate::cdl::DevKind::Cap) {
+        // driven here: a MOS channel, a closed child's output (its summary
+        // edges into the port), or a black box pin
+        let mut mos_on = vec![false; f.net_names.len()];
+        for d in f.devices.iter().filter(|d| d.kind == crate::cdl::DevKind::Mos) {
+            mos_on[d.pins[0] as usize] = true;
+            mos_on[d.pins[2] as usize] = true;
+        }
+        for outs in rep.box_edges.values() {
+            for &(o, _) in outs {
+                mos_on[o as usize] = true;
+            }
+        }
+        for g in &rep.box_groups {
+            for &o in &g.outs {
+                mos_on[o as usize] = true;
+            }
+        }
+        for &(_, i) in &f.blackboxes {
+            for &(_, p) in &f.instances[i].ports {
+                mos_on[p as usize] = true;
+            }
+        }
+        for d in f.devices.iter().filter(|d| d.kind == crate::cdl::DevKind::Cap) {
+            let [a, b] = [d.pins[0], d.pins[1]];
+            for (x, n) in [(a, b), (b, a)] {
+                // x clocked, or a net of a clocked CCC that no gate reads (only
+                // the capacitor: no output column, no clock edge into it)
+                let x_clk = clk(rep, x) || ckt.ccc_of[x as usize].is_some_and(|c| ckt.cccs[c].inputs.iter().any(|&i| clk(rep, i)));
+                if x_clk && !sup[n as usize] && !mos_on[n as usize] && !rep.clocks.contains_key(&n) && !f.top_ports.contains(&n) {
+                    add.push((n, ACPULSE_ROOT));
+                }
+            }
+        }
+    }
+    add.sort_unstable();
+    add.dedup_by_key(|x| x.0);
+    let changed = !add.is_empty();
+    for (n, kind) in add {
+        // named after the net: the same in every round / pass of a level
+        // ('/' kept out: a `--hier` root name is `<instance path>/<name>`)
+        let r = root_index(&mut rep.roots, format!("{kind}_{}", f.name(n).replace('/', ".")));
+        rep.clocks.insert(n, Clk { root: r, phase: Some(false) });
+        rep.pinned.insert(n);
+    }
+    changed
+}
+
+/// Storage loops no clock reaches whose inputs are all outputs of clocked
+/// storage stages that the clock precharges in one phase (the SR latch behind
+/// a StrongARM sense amp): the precharge puts the loop in hold once per period
+/// and the evaluate phase writes it, so those outputs carry the clock (as
+/// data-dependent pulses). They get the root, flagged dynamic, phase from the
+/// precharge value; the loop must hold for every vector of the precharge
+/// phase (exhaustive window). True if any changed.
+fn precharged_stage_outputs(ckt: &Circuit, st: &Structure, rep: &mut Report) -> bool {
+    let sup = &ckt.flat.is_supply;
+    let mut add: Vec<(u32, usize, bool, (bool, bool))> = vec![];
+    for (mi, m) in rep.loops.iter().enumerate() {
+        if !m.storage() || m.verdict != Verdict::Memory || m.window_inputs.iter().any(|i| rep.clocks.contains_key(i)) {
+            continue;
+        }
+        let by_vec = &st.window[mi].5;
+        let k = m.window_inputs.len();
+        if k == 0 || by_vec.len() != 1 << k {
+            continue;
+        }
+        let mut pre: Option<(usize, bool)> = None;
+        let mut got = vec![];
+        let (mut mask, mut val) = (0usize, 0usize);
+        let ok = m.window_inputs.iter().enumerate().all(|(b, &i)| {
+            if sup[i as usize] {
+                return true;
+            }
+            // an output of another storage stage, with clocks on its CCC
+            if !rep.loop_of[i as usize].is_some_and(|l| l != mi && rep.loops[l].storage()) {
+                return false;
+            }
+            let Some(c) = ckt.ccc_of[i as usize] else { return false };
+            let clk: Vec<u32> = ckt.cccs[c]
+                .inputs
+                .iter()
+                .copied()
+                .filter(|j| rep.clocks.get(j).is_some_and(|k| k.root != MULTI && k.phase.is_some()) && !rep.dynamic.contains(j))
+                .collect();
+            let Some((root, list)) = clock_condition(rep, &clk) else { return false };
+            let Some((r, v)) = [false, true].into_iter().find_map(|r| const_under(ckt, i, usize::MAX, &assign(&list, r)).map(|v| (r, v))) else {
+                return false;
+            };
+            if pre.is_some_and(|p| p != (root, r)) {
+                return false;
+            }
+            pre = Some((root, r));
+            mask |= 1 << b;
+            if v {
+                val |= 1 << b;
+            }
+            got.push((i, root, r ^ v, (r, v)));
+            true
+        });
+        // the precharge values hold the loop
+        if ok && !got.is_empty() && (0..1usize << k).all(|x| x & mask != val || by_vec[x] == 1) {
+            add.extend(got);
+        }
+    }
+    let changed = !add.is_empty();
+    for (n, root, ph, p) in add {
+        rep.clocks.insert(n, Clk { root, phase: Some(ph) });
+        rep.dynamic.insert(n);
+        rep.pre.insert(n, p);
+    }
+    changed
+}
+
 /// Memory loops (exhaustive window) whose clocked window inputs, taken with the
 /// phases propagation gave them, leave no input vector that holds state: under
 /// the clock the loop is a function of it (level shifter fed by a clock and its
@@ -1327,9 +1722,15 @@ fn simulate_window(
 /// root, or reached from one through single-input stages. A gated clock can sit
 /// at a constant instead of following the root, so tying it to the root would
 /// drop real hold vectors (a latch whose enable is NAND(gated CK, CK)).
-fn clock_driven_loops(ckt: &Circuit, st: &Structure, seed_nets: &HashSet<u32>, rep: &mut Report) -> bool {
+fn clock_driven_loops(
+    ckt: &Circuit,
+    st: &Structure,
+    seed_nets: &HashSet<u32>,
+    rep: &mut Report,
+    rev: &mut Option<HashMap<u32, Vec<u32>>>,
+) -> bool {
     let mut changed = false;
-    let mut rev: Option<HashMap<u32, Vec<u32>>> = None;
+    // `rev`: closed-child sources, built on first use (see `box_sources`)
     for li in 0..rep.loops.len() {
         let l = &rep.loops[li];
         if l.verdict != Verdict::Memory || l.counter || l.divider || l.oscillator {
@@ -1419,6 +1820,72 @@ fn clock_driven_loops(ckt: &Circuit, st: &Structure, seed_nets: &HashSet<u32>, r
         }
     }
     changed
+}
+
+/// Memory loop (exhaustive window) with ungated clocks of one root among its
+/// window inputs (`pure_clock`: one net, as in a TSPC flop, or a complementary
+/// pair) that holds state for every input vector consistent with the clock:
+/// in each phase one half holds, so an odd loop of this kind toggles once per
+/// clock period.
+fn clocked_odd_ring(
+    ckt: &Circuit,
+    st: &Structure,
+    seed_nets: &HashSet<u32>,
+    rep: &Report,
+    rev: &mut Option<HashMap<u32, Vec<u32>>>,
+    li: usize,
+) -> bool {
+    let l = &rep.loops[li];
+    let by_vec = &st.window[li].5;
+    let ins = &l.window_inputs;
+    let k = ins.len();
+    let known = |i: &u32| rep.clocks.get(i).is_some_and(|c| c.root != MULTI && c.phase.is_some());
+    if l.verdict != Verdict::Memory || by_vec.len() != 1 << k || !ins.iter().any(known) {
+        return false;
+    }
+    // every clocked input first (cheap): dropping the gated ones only adds
+    // clock-consistent vectors, so a loop that fails here fails below too
+    let all: Vec<Option<Clk>> = ins.iter().map(|i| rep.clocks.get(i).copied().filter(|c| c.root != MULTI && c.phase.is_some())).collect();
+    if !holds_per_root(&all, by_vec, k) {
+        return false;
+    }
+    // (built once per pass, only when a loop gets this far)
+    let rev = rev.get_or_insert_with(|| box_sources(rep));
+    let clk: Vec<Option<Clk>> = all
+        .iter()
+        .zip(ins)
+        .map(|(c, &i)| c.filter(|_| pure_clock(ckt, st, seed_nets, rep, rev, i)))
+        .collect();
+    holds_per_root(&clk, by_vec, k)
+}
+
+/// Some root whose clocked inputs (`clk`, by window input) leave only holding
+/// vectors among those consistent with the clock.
+fn holds_per_root(clk: &[Option<Clk>], by_vec: &[u8], k: usize) -> bool {
+    let mut roots: Vec<usize> = clk.iter().flatten().map(|c| c.root).collect();
+    roots.sort_unstable();
+    roots.dedup();
+    roots.into_iter().any(|r| {
+        let (mut mask, mut inv) = (0usize, 0usize);
+        for (b, c) in clk.iter().enumerate() {
+            if let Some(Clk { root, phase: Some(p) }) = c {
+                if *root == r {
+                    mask |= 1 << b;
+                    if *p {
+                        inv |= 1 << b;
+                    }
+                }
+            }
+        }
+        // one clock net (TSPC: both halves on CK) or a complementary pair
+        if mask == 0 {
+            return false;
+        }
+        (0..1usize << k).all(|v| {
+            let c = v & mask;
+            (c != inv & mask && c != !inv & mask) || by_vec[v] == 1
+        })
+    })
 }
 
 /// Closed-child (`--hier`) sources of each net: the ports with an edge into it.

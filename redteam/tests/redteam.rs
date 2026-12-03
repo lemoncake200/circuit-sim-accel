@@ -72,18 +72,12 @@ fn hier_matches_full() {
 const SPLIT_KNOWN: &[(&str, &str, &str)] = &[
     ("redteam/div2_async_reset", "loop2", "divider with async reset alone in a cell: review gets undetermined_loop"),
     ("redteam/glitch_free_clock_switch", "loop2", "same divider (async reset) alone in a cell: review undetermined_loop"),
-    ("redteam/cml_divider", "loop2", "CML divider whose clock complement is made outside its cell: holds state for every clock-consistent vector, no OSC root"),
     ("redteam/quadrature_pulse", "loop2", "P = J0 & !J1 of a Johnson divider: the DIV root's phase reference is one loop net picked by net order (flat changes too)"),
-    ("redteam/ring_big_delay_cell", "loop2", "pulsefind --hier: latch on a free ring (no clock) in a cell"),
-    ("redteam/oneshot_xor_13_static", "loop2", "sampled window (13 inputs): the sample depends on net order (flat changes too)"),
-    ("latchfind/t_cone_loops.cdl", "loop2", "pulsefind --hier lists a latch on a free ring that flat pulsefind does not"),
-    ("latchfind/t_cone_loops.cdl", "rand1", "same"),
-    ("redteam/ring11_free", "rand1", "pulsefind --hier: latch on a free ring (no clock) in cells"),
-    ("redteam/tspc_ff", "ccc", "TSPC with every stage its own cell: the dynamic latch needs the precharge stage beside it"),
 ];
 
-/// Sources whose flat run cannot be regrouped (black box: the clock is a box pin).
-const SPLIT_SKIP: &[&str] = &["redteam/blackboxed_pll_declared"];
+/// Sources whose flat run cannot be regrouped (black box: the regrouped
+/// transistors no longer contain the box).
+const SPLIT_SKIP: &[&str] = &["redteam/blackboxed_pll_declared", "redteam/blackboxed_pll"];
 
 /// The same transistors regrouped into generated cells at other boundaries
 /// (each gate a cell, each storage loop a two-level cell, random two-level

@@ -100,6 +100,10 @@ Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집�
 - `review`: 검토가 필요한 이유 코드 목록 (비어 있으면 확신). `dynamic_ctrl` (ctrl이 floating 가능: precharge 노드 /
   tri-state clock driver), `sampled_loop` (window가 커서 샘플링했고 기억 증거는 못 찾았지만 TOP clock이 닿는 카운터로 본 loop; 샘플링에서 기억 증거를 찾은 latch에는 붙지 않음), `undetermined_loop`,
   `dynamic_storage` (feedback 없는 charge 저장), `samples_clock`. pulsefind와 같은 코드를 씁니다.
+  저신뢰 후보(확정할 수 없지만 빠뜨리지 않으려고 내는 레코드)에는 `opaque_ccc` (opaque CCC 안의 cross-coupled 쌍),
+  `keeper_half_latch` (clock되는 domino keeper 노드, class `KeeperHalfLatch`), `blackbox_clock` (root `BBOX_<net>`:
+  clock 입력이 있는 black box의 구동원 없는 출력), `ac_coupled_clock` (root `ACPULSE_<net>`: clock에 capacitor로
+  결합된 노드)이 붙습니다. 자세한 기준은 저장소 README의 "탐지 범위와 한계".
 
 ## `--cone`: clock cone만 flatten
 

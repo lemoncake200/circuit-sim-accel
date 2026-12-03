@@ -194,8 +194,9 @@ pub fn all() -> Vec<Case> {
             top: "C_BBPLL",
             clocks: &["CK"],
             rules: Some("nmos = nch.*\npmos = pch.*\nblackbox = ANA_.*"),
-            status: Known("a black box never propagates clock-likeness: its output clock must be given with --clock (e.g. XP/OUT is not visible; give the parent net)"),
-            check: |c| vec![c.clock("pllout", ""), c.latch("XF/XM/N1", None, None)],
+            status: Pass,
+            // low-confidence root at the black box output (review `blackbox_clock`)
+            check: |c| vec![c.clock("pllout", "BBOX"), c.latch("XF/XM/N1", None, None)],
         },
         Case {
             name: "blackboxed_pll_declared",
@@ -305,7 +306,7 @@ pub fn all() -> Vec<Case> {
             top: "S_SAFF",
             clocks: &["CK"],
             rules: None,
-            status: Known("SR latch behind a StrongARM: the SA outputs are storage nets, clock-likeness stops there, the SR latch is unclocked"),
+            status: Pass,
             check: |c| vec![c.latch("sb", Some("CK"), None), c.latch("Q", None, None)],
         },
         Case {
@@ -366,7 +367,7 @@ pub fn all() -> Vec<Case> {
             clocks: &["CK"],
             rules: None,
             status: Pass,
-            check: |c| vec![c.no_latch("dn"), c.latch("XL/N1", Some("CK"), Some(false))],
+            check: |c| vec![c.keeper_candidate("dn"), c.latch("XL/N1", Some("CK"), Some(false))],
         },
         Case {
             name: "bus_holder",
@@ -385,7 +386,7 @@ pub fn all() -> Vec<Case> {
             top: "S_MUXLAT",
             clocks: &["CK"],
             rules: None,
-            status: Known("CCC with more than 14 inputs is opaque: the latch behind a wide pass mux is lost"),
+            status: Pass,
             check: |c| vec![c.latch("XL/N1", Some("CK"), Some(true))],
         },
         Case {
@@ -446,7 +447,7 @@ pub fn all() -> Vec<Case> {
             top: "D_BLSA8",
             clocks: &["CK"],
             rules: None,
-            status: Known("cells on the bit line put every word line into the SA CCC (> 14 inputs): opaque, SA lost"),
+            status: Pass,
             check: |c| vec![c.latch("BL", Some("CK"), None)],
         },
         Case {
@@ -456,7 +457,7 @@ pub fn all() -> Vec<Case> {
             top: "D_LIO4",
             clocks: &["CK"],
             rules: None,
-            status: Known("BLSAs sharing LIO through column selects form one CCC (> 14 inputs): opaque, SAs lost"),
+            status: Pass,
             check: |c| vec![c.latch("BL0", Some("CK"), None), c.latch("BL3", Some("CK"), None)],
         },
         Case {
@@ -635,8 +636,8 @@ pub fn all() -> Vec<Case> {
         Case { name: "xor_polarity_select", area: Clock, source: "programmable clock polarity XOR(CK, POL)", top: "T_XORPOL", clocks: &["CK"], rules: None, status: Pass,
             check: |c| vec![c.clock("xck", "CK"), c.latch("XL/N1", Some("CK"), None)] },
         Case { name: "tspc_divider", area: Clock, source: "TSPC divide-by-2 (high-speed WCK divider)", top: "T_TSPCDIV", clocks: &["CK"], rules: None,
-            status: Known("dynamic TSPC loop holds charge: classified Keeper, no divider, the divided clock is lost"),
-            check: |c| vec![c.clock("ckd", ""), c.latch("XL/N1", None, None)] },
+            status: Pass,
+            check: |c| vec![c.clock("ckd", ""), c.latch("XL/N1", None, None), c.latch("qb", Some("CK"), None)] },
         Case { name: "frequency_doubler", area: Clock, source: "XOR of CK and delayed CK (2x clock)", top: "T_DOUBLER", clocks: &["CK"], rules: None, status: Pass,
             check: |c| vec![c.clock("x2", ""), c.latch("XL/N1", None, None)] },
         Case { name: "test_clock_mux", area: Clock, source: "NAND mux between CK and TCK (two TOP clocks)", top: "T_CKMUX", clocks: &["CK", "TCK"], rules: None, status: Pass,
@@ -655,8 +656,9 @@ pub fn all() -> Vec<Case> {
         Case { name: "quadrature_pulse", area: Pulse, source: "P = J0 & !J1 from a Johnson divider (25% duty)", top: "T_QPULSE", clocks: &["CK"], rules: None, status: Pass,
             check: |c| vec![c.clock("P", ""), c.latch("XL/N1", None, None)] },
         Case { name: "rc_differentiator", area: Pulse, source: "AC-coupled (C + pull-up R) edge detector", top: "T_RCDIFF", clocks: &["CK"], rules: None,
-            status: Known("coupling through a capacitor makes no logic edge: the clock (and pulse) stops at an AC-coupled node"),
-            check: |c| vec![c.clock("P", "CK"), c.latch("XL/N1", None, None)] },
+            status: Pass,
+            // low-confidence root at the AC-coupled node (review `ac_coupled_clock`)
+            check: |c| vec![c.clock("P", "ACPULSE"), c.latch("XL/N1", None, None)] },
         // ------------------------------------------------------------ amsplan
         Case {
             name: "ams_pulse_gen_target",
