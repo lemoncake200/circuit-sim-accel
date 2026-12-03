@@ -32,10 +32,11 @@ cargo test
    pulse와 그 보수로 clock되는 latch가 그 root로 조건화됩니다.
 4. clock되는 모든 latch core의 latch I/O (`src/latches.rs`) (TransparentLatch,
    ClockedRegenerative, ClockedOther; keeper와 unclocked bistable은 제외):
-   - **ctrl**: 조건 root의 clock인 core CCC 입력과, 그 root 기준 phase;
-   - **input**: storage에서 ctrl로 gate되는 pass 소자를 거쳐 도달하는 net 중 외부에서 구동되는 것
-     (완전한 gate 출력, top 포트, 또는 구동 안 됨), 그리고 storage 쪽 소자의 gate 중
-     storage도 ctrl도 아닌 것 (C2MOS 입력);
+   - **ctrl**: core CCC의 clock 입력 전부(root가 다른 clock 포함)와 각 root 기준 phase;
+   - **input**: ctrl로 gate되는 pass 소자의 반대쪽 net 중 외부에서 구동되는 것 (TG 앞에 mux가
+     있으면 mux 출력, select는 아님). 없으면 core CCC의 나머지 gate 입력 (C2MOS 입력). 그래도
+     없으면 ctrl net을 만드는 gate의 clock이 아닌 입력 (pulse로 gate된 set/reset:
+     `SN = !(P & D)`이면 D). `--hier`와 같은 규칙(latchfind `latches.rs`)입니다;
    - **storage**: core net.
    - **out**: storage net 중 core 밖의 logic을 구동하는 것 (latch 출력).
    latchfind가 core를 조건화하지 못했지만 core로 들어가는 ctrl gate pass 소자가 모두 같은

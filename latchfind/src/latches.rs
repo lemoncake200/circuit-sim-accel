@@ -136,6 +136,22 @@ pub fn latches(ckt: &Circuit, rep: &Report, include_unclocked: bool) -> Vec<Latc
                     }
                 }
             }
+            if data.is_empty() {
+                // data folded into the control: a gate that combines a clock with
+                // data drives a ctrl net (set / reset gated by a pulse: sn =
+                // !(P & D)); its data inputs are where data meets the clock
+                for c in &ctrl {
+                    let Some(dc) = ckt.ccc_of[c.net as usize] else { continue };
+                    if cccs.contains(&dc) {
+                        continue;
+                    }
+                    for &i in &ckt.cccs[dc].inputs {
+                        if !sup[i as usize] && !rep.clocks.contains_key(&i) && !set.contains(&i) && rep.loop_of[i as usize] != Some(li) {
+                            data.insert(i);
+                        }
+                    }
+                }
+            }
             let mut outs: BTreeSet<u32> = BTreeSet::new();
             for &n in &core.nets {
                 for &e in &ckt.out_adj[n as usize] {

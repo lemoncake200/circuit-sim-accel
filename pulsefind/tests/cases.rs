@@ -139,6 +139,32 @@ fn pulsed_latch() {
     assert_eq!(names(&c, &l.data), ["DIN"]);
 }
 
+/// A mux in front of the latch: its output is the latch input, its select is not.
+#[test]
+fn scan_mux_before_pulsed_latch() {
+    let (c, o) = latches("L_SCANMUX", &["CK"]);
+    assert_eq!(o.latches.len(), 1);
+    let l = &o.latches[0];
+    assert_eq!(l.root, "PULSE0");
+    assert_eq!(names(&c, &l.data), ["DM"]);
+    let mut ctrl: Vec<String> = l.ctrl.iter().map(|x| c.flat.name(x.net).to_string()).collect();
+    ctrl.sort();
+    assert_eq!(ctrl, ["P", "PB"]);
+}
+
+/// Set / reset gated by a pulse: the data enters in the gating NANDs, so those
+/// inputs are the latch inputs (not an empty list).
+#[test]
+fn pulse_gated_set_reset() {
+    let (c, o) = latches("L_GATEDSR", &["CK"]);
+    assert_eq!(o.latches.len(), 1);
+    let l = &o.latches[0];
+    assert_eq!(l.root, "PULSE0");
+    let mut d = names(&c, &l.data);
+    d.sort();
+    assert_eq!(d, ["D", "DB"]);
+}
+
 #[test]
 fn c2mos_latch_on_enabled_window_pulse() {
     let (c, o) = latches("L_WINDOW_C2", &["CK"]);
