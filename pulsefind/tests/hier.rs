@@ -69,6 +69,8 @@ fn hier_matches_flat() {
         (include_str!("netlists/latches.cdl"), "L_WINDOW_C2", &["CK"]),
         (include_str!("netlists/latches.cdl"), "L_ONESHOT", &["CK"]),
         (include_str!("netlists/latches.cdl"), "L_MIXED", &["CK", "WCK"]),
+        (include_str!("netlists/latches.cdl"), "L_SCANMUX", &["CK"]),
+        (include_str!("netlists/latches.cdl"), "L_GATEDSR", &["CK"]),
         (include_str!("netlists/paths.cdl"), "TRICLK", &["CK"]),
         (include_str!("netlists/paths.cdl"), "MUXCLK", &["CK"]),
         (include_str!("netlists/paths.cdl"), "ATD", &["CK"]),

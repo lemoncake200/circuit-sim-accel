@@ -38,6 +38,17 @@ pub struct LatchIo {
 
 pub fn extract(ckt: &Circuit, rep: &Report) -> Vec<LatchIo> {
     let mut out = vec![];
+    // latchfind's records (what `--hier` writes): their ctrl nets and data inputs
+    // are the ones reported, so a flat run and `--hier` agree
+    let recs: HashMap<(usize, Vec<u32>), latchfind::latches::LatchRecord> = latchfind::latches::latches(ckt, rep, false)
+        .into_iter()
+        .filter(|r| r.loop_id != usize::MAX)
+        .map(|r| {
+            let mut k = r.storage.clone();
+            k.sort_unstable();
+            ((r.loop_id, k), r)
+        })
+        .collect();
     for (li, l) in rep.loops.iter().enumerate() {
         for core in &l.cores {
             let (class, root_idx, tw) = match &core.class {
@@ -92,6 +103,21 @@ pub fn extract(ckt: &Circuit, rep: &Report) -> Vec<LatchIo> {
             }
             if ctrl.is_empty() {
                 continue;
+            }
+            let mut key = core.nets.clone();
+            key.sort_unstable();
+            if let Some(r) = recs.get(&(li, key)) {
+                // every clocked gate input of the core is a ctrl net (a second
+                // root's clock gating a pass device is a ctrl, not data), and data
+                // is where data enters: a mux's output in front of a TG, not its
+                // select; data gating a pulse into set / reset
+                ctrl = r
+                    .ctrl
+                    .iter()
+                    .map(|c| Ctrl { net: c.net, root: c.root.map_or_else(|| "multi".into(), |x| root_name(rep, x)), inverted: c.inverted })
+                    .collect();
+                data = r.data.iter().copied().collect();
+                data_is_clock = data.iter().any(|i| rep.clocks.contains_key(i));
             }
             ctrl.sort_by_key(|c| c.net);
             // Fallback when latchfind could not condition the core (e.g. its data input is

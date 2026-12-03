@@ -295,7 +295,7 @@ pub fn all() -> Vec<Case> {
             top: "S_LSSD",
             clocks: &["C", "A"],
             rules: None,
-            status: Known("only clocks of the conditioning root count as control: the scan-clock TG input I is missed"),
+            status: Pass,
             check: |c| vec![c.latch("n", None, None), c.latch_input("n", "D"), c.latch_input("n", "I")],
         },
         Case {
