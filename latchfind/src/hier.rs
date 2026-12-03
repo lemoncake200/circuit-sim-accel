@@ -1258,7 +1258,11 @@ impl<'a> Hier<'a> {
         // driven by a clock (not only reached): larger children are expanded too
         let mut clock_hot = vec![false; comps.len()];
         for n in 0..nn {
-            if comp[n] != u32::MAX && (clocked(n as u32) || wide[n]) {
+            // `warm`: a clock gates a device of the net's channel-connected
+            // component here (a clocked write stack or TG into a storage node of
+            // child cells: the write path gives the node no clock edge when the
+            // keeper fights it, but the loop is clock controlled)
+            if comp[n] != u32::MAX && (clocked(n as u32) || wide[n] || warm[n]) {
                 hot[comp[n] as usize] = true;
             }
             if comp[n] != u32::MAX && clocked(n as u32) {

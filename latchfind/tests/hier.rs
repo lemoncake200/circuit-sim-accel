@@ -57,6 +57,7 @@ fn hier_matches_full_flatten() {
     for case in [
         "t_tglat", "t_c2lat", "t_divider", "t_domino", "t_sa", "t_ls", "t_broadcast", "t_dialect", "t_gated",
         "t_diffrx", "t_wide", "t_cone_loops", "t_cone_osc", "t_xorsrc", "t_xor9", "t_chop", "t_ckchain",
+        "t_jam_cells", "t_ls_clock",
     ] {
         let (full, h) = both(case, &Config::default());
         if full != h {
@@ -64,6 +65,26 @@ fn hier_matches_full_flatten() {
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// Clocked write stacks / TGs into a storage loop built from INV / NAND child
+/// cells (jam latch and siblings). Regression: `--hier` found none of them.
+#[test]
+fn jam_latch_on_cell_keeper() {
+    let (full, h) = both("t_jam_cells", &Config::default());
+    assert_eq!(full, h);
+    assert_eq!(full.len(), 6, "{full:#?}");
+}
+
+/// A level shifter on a clock path (in / inb carry the clock and its complement,
+/// inline, as its own cell, behind a clock gate) passes the clock: it holds no
+/// state under the clock. Regression: it was storage and the clock stopped there.
+#[test]
+fn level_shifter_passes_clock() {
+    let (full, h) = both("t_ls_clock", &Config::default());
+    assert_eq!(full, h);
+    assert_eq!(full.len(), 3, "{full:#?}");
+    assert!(full.iter().all(|l| l.contains("\"class\":\"TransparentLatch\",\"root\":\"CK\"")), "{full:#?}");
 }
 
 /// A latch whose one ctrl net carries two roots (a CK / WCK mux selected by data):

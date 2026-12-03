@@ -1,0 +1,66 @@
+* clocked writes into a storage loop made of INV/NAND child cells (--hier missed these)
+.SUBCKT JAM_A CK D DB Q VDD VSS
+* jam latch: NMOS clock+data stacks on both sides
+XI1 n1 n2 VDD VSS INV
+XI2 n2 n1 VDD VSS INV
+MW1 n1 CK a1 VSS nch
+MD1 a1 D VSS VSS nch
+MW2 n2 CK a2 VSS nch
+MD2 a2 DB VSS VSS nch
+XO n2 Q VDD VSS INV
+.ENDS
+.SUBCKT S1 CK D Q VDD VSS
+* PMOS write stack (active-low clock)
+XI1 n1 n2 VDD VSS INV
+XI2 n2 n1 VDD VSS INV
+MW1 n1 CK a1 VDD pch
+MD1 a1 D VDD VDD pch
+XO n2 Q VDD VSS INV
+.ENDS
+.SUBCKT S2 CK D Q VDD VSS
+* single NMOS pass write from a data net driven by an INV cell
+XB D db VDD VSS INV
+XI1 n1 n2 VDD VSS INV
+XI2 n2 n1 VDD VSS INV
+MW1 db CK n1 VSS nch
+XO n2 Q VDD VSS INV
+.ENDS
+.SUBCKT S3 CK D Q VDD VSS
+* data first, clock next to the rail (stack order swapped)
+XI1 n1 n2 VDD VSS INV
+XI2 n2 n1 VDD VSS INV
+MD1 n1 D a1 VSS nch
+MW1 a1 CK VSS VSS nch
+MD2 n2 Db a2 VSS nch
+MW2 a2 CK VSS VSS nch
+XDB D Db VDD VSS INV
+XO n2 Q VDD VSS INV
+.ENDS
+.SUBCKT S4 CK D Q VDD VSS
+* three-device stack (CK, EN, D) into a NAND-cell keeper
+XI1 n1 n2 VDD VSS INV
+XI2 n2 EN n1 VDD VSS NAND2
+MW1 n1 CK a1 VSS nch
+ME1 a1 EN a2 VSS nch
+MD1 a2 D VSS VSS nch
+XO n2 Q VDD VSS INV
+.ENDS
+.SUBCKT S5 CK D Q VDD VSS
+* clocked TG write into INV-cell keeper
+XC CK ckb VDD VSS INV
+MN D CK n1 VSS nch
+MP D ckb n1 VDD pch
+XI1 n1 n2 VDD VSS INV
+XI2 n2 n1 VDD VSS INV
+XO n2 Q VDD VSS INV
+.ENDS
+.SUBCKT TOP CK D DB EN QA Q1 Q2 Q3 Q4 Q5 VDD VSS
+XB1 CK ck1 VDD VSS INV
+XB2 ck1 ck2 VDD VSS INV
+X1 ck1 D Q1 VDD VSS S1
+X2 ck2 D Q2 VDD VSS S2
+X3 ck2 D Q3 VDD VSS S3
+X4 ck2 D Q4 VDD VSS S4
+X5 ck2 D Q5 VDD VSS S5
+XA ck2 D DB QA VDD VSS JAM_A
+.ENDS
