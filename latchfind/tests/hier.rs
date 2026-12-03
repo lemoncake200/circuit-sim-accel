@@ -194,3 +194,26 @@ fn big_cell_chain_settles_in_few_rounds() {
     let rounds = hh.stats.slowest.iter().map(|s| s.6).max().unwrap();
     assert!(rounds <= 4, "{rounds} rounds");
 }
+
+/// A clock path mixing larger cells, TG / mux cells (expanded), gate cells,
+/// inverters of the level and a divider cell, with two clocks: settles in a
+/// couple of rounds and expansions (the real-chip `64 rounds, 10 flattens`).
+#[test]
+fn mixed_clock_path_settles() {
+    let (full, h) = both_with("t_mixchain", &Config::default(), &["CK", "WCK"]);
+    assert_eq!(full, h);
+    assert!(full.len() >= 5, "{} latches", full.len());
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
+    let texts = vec![
+        std::fs::read_to_string(format!("{dir}cells.cdl")).unwrap(),
+        std::fs::read_to_string(format!("{dir}t_mixchain.cdl")).unwrap(),
+    ];
+    let cfg = Config::default();
+    let lib = cdl::parse_all(&texts, &cfg).unwrap();
+    let mut cache = CccCache::default();
+    let clocks = vec!["CK".to_string(), "WCK".to_string()];
+    let hh = Hier::run(&lib, Some("TOP"), &cfg, &clocks, &mut cache, &mut ConeState::default(), false, false).unwrap();
+    assert_eq!(hh.stats.unconverged, 0);
+    let top = hh.stats.slowest.iter().find(|s| s.1 == "TOP").unwrap();
+    assert!(top.5 <= 4 && top.6 <= 3, "{} flattens, {} rounds", top.5, top.6);
+}

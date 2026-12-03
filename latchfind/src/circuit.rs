@@ -567,7 +567,9 @@ impl Circuit {
                         devs[d].kind != DevKind::Cap
                             && y != x
                             && !sup[y as usize]
-                            && read[y as usize]
+                            // a closed child's port: driven inside it (a TG
+                            // chain here may pass on without any gate reading it)
+                            && (read[y as usize] || (hints.driven.contains(&x) && !flat.top_ports.contains(&x)))
                     })
             })
             .collect();
