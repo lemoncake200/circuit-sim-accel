@@ -30,11 +30,13 @@ AMS setup을 만듭니다. 아래 예제는 저장소 안의 시험 netlist로 �
 
 ### 1. 설치와 빌드 (rustc 1.88, 오프라인 가능)
 
-- **바로 쓰기**: GitHub Actions 실행 페이지의 artifact를 받습니다. 파일 이름에 대상 OS가 있습니다.
+- **바로 쓰기**: GitHub의 [Releases](https://github.com/lemoncake200/circuit-sim-accel/releases) 페이지에서
+  `latest`(main의 최신 commit, push마다 교체) 또는 `v*` 태그 release의 파일 두 개를 받습니다. 파일 이름에 대상 OS가 있습니다.
   - `mls-rhel8-x86_64.tar.gz`: RHEL 8 이상용. `mlsgui`, `latchfind`, `pulsefind`, `amsplan`, `mlsweb`, `skillview`, SKILL 패키지 `skill/`, 예제 환경 `env/`.
   - `mls-rhel7-x86_64.tar.gz`: RHEL 7.6용 (임시). `latchfind`, `pulsefind`, `amsplan`, `mlsweb`, `skillview`, `skill/`, `env/`. Tauri 창(`mlsgui`)은 없음.
 
-  압축을 풀면 같은 이름의 디렉터리(`mls-rhel8-x86_64/` 등)가 생깁니다.
+  압축을 풀면 같은 이름의 디렉터리(`mls-rhel8-x86_64/` 등)가 생기고, 그 안의 `VERSION`에 commit이 있습니다
+  (이슈의 `V:` 줄에 앞 7자를 씁니다). 같은 파일이 Actions 실행 페이지의 artifact로도 30일 남습니다.
 - **직접 빌드**: crate 디렉터리마다 빌드하고, 바이너리는 `<crate>/target/release/<crate>`에 생깁니다.
 
 ```
@@ -232,6 +234,9 @@ mlsweb --env /path/to/site_env      # 출력된 http://127.0.0.1:PORT/#t=... 를
   `gui/`를 뺀 모든 crate 빌드 + 테스트, release 바이너리가 `GLIBC_2.17`보다 새로운 symbol을 요구하지 않는지 검사,
   `latchfind`, `pulsefind`, `amsplan`, `mlsweb`, `skillview`와 SKILL 패키지를 `mls-rhel7-x86_64` artifact로 올립니다.
   GitHub의 JavaScript action은 CentOS 7 컨테이너 안에서 돌지 않으므로 host에서 `ci/el7.sh`가 `docker run`을 합니다.
+- **release**: 위 세 job이 통과하면 두 패키지를 GitHub Release로 올립니다. `main` push마다 `latest` release를
+  지우고 그 commit으로 다시 만들고, `v*` 태그를 push하면(`git tag v0.2.0 && git push origin v0.2.0`) 그 이름의
+  고정 release를 만듭니다. pull request에서는 artifact를 받아 보는 것까지만 합니다.
 
 같은 스크립트를 회사 머신에서 직접 실행할 수 있습니다: `ci/crates.sh all`, `ci/gui-smoke.sh gui/target/release/mlsgui`.
 툴체인 버전과 패키지 이름: `ci/env.sh`.

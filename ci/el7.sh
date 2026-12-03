@@ -25,12 +25,13 @@ if [ "${1:-}" != inside ]; then
     done
     rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
     cargo_home=${CARGO_HOME:-$HOME/.cargo}
+    commit=${GITHUB_SHA:-$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)}
     exec docker run --rm \
         -v "$root:/src" -w /src \
         -v "$rustup_home:/opt/rustup" -v "$cargo_home:/opt/cargo" \
         -e RUSTUP_HOME=/opt/rustup -e CARGO_HOME=/opt/cargo \
         -e PATH=/opt/cargo/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-        -e CARGO_NET_OFFLINE=true -e CARGO_TERM_COLOR=always -e CARGO_INCREMENTAL=0 \
+        -e MLS_COMMIT="$commit" -e CARGO_NET_OFFLINE=true -e CARGO_TERM_COLOR=always -e CARGO_INCREMENTAL=0 \
         "$EL7_IMAGE" sh /src/ci/el7.sh inside
 fi
 
@@ -85,6 +86,7 @@ echo "--- package"
 dist=$root/dist/mls-rhel7-x86_64
 rm -rf "$dist"; mkdir -p "$dist"
 for b in $BINS; do cp "$root/${b%%/*}/target/release/${b##*/}" "$dist/"; done
+printf 'commit %s\ntarget RHEL 7.6+ (glibc 2.17), built on %s\n' "${MLS_COMMIT:-unknown}" "$(cat /etc/centos-release)" > "$dist/VERSION"
 cp -r "$root/skillview/skill" "$dist/skill"
 cp -r "$root/amsplan/env/example" "$dist/env"
 cp "$root/amsplan/env/README.md" "$dist/env/"
