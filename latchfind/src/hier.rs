@@ -686,11 +686,22 @@ impl<'a> Hier<'a> {
                 );
             }
             let b = base(&ckt)?;
+            // which closed instances put a value on each net through their box edges
+            let (edges, box_org) = self.box_edges(&ckt);
             let nslots = b.roots.len();
             // nets from which a latch control can be reached, here or outside
             let ctrl: Vec<bool> =
                 if self.hook.is_some_and(|h| h.ctrl_only()) { summary::ctrl_reach(&ckt, &self.sums, &ctrl_out) } else { vec![] };
+            // First analysis: clocks cross the closed children through their
+            // summaries in the same traversal (over-approximate: a path that
+            // passes no storage loop), so every child gets its clock context at
+            // once, however often a clock path alternates between devices here
+            // and child cells. Later analyses use the children's exact outputs
+            // (all present together, no alternation left) and settle in a round
+            // or two; the box edges are dropped there so a dynamic latch or a
+            // constant combination inside a child does not stay a clock.
             let mut lv = LevelSeeds { seeds: b.clone(), nslots };
+            lv.seeds.edges = edges;
             let mut rounds = 0;
             // which closed instances seeded each net last round
             let mut origin: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
@@ -741,7 +752,18 @@ impl<'a> Hier<'a> {
                     }
                 }
                 let nested = self.nested;
-                let (next, boxes, org, names) = self.children(&ckt, &rep, &b, &origin, &mut data_roots, &own_data, &ctrl)?;
+                // a value a child put on its own port through a box edge is its
+                // output, not its context (as for values from its last results)
+                let mut og = origin.clone();
+                for (n, v) in box_org.iter().filter(|_| !lv.seeds.edges.is_empty()) {
+                    let e = og.entry(*n).or_default();
+                    for &i in v {
+                        if !e.contains(&i) {
+                            e.push(i);
+                        }
+                    }
+                }
+                let (next, boxes, org, names) = self.children(&ckt, &rep, &b, &og, &mut data_roots, &own_data, &ctrl)?;
                 // own time only: the children's levels add theirs themselves
                 ph[4] += tp.elapsed().as_secs_f64() - (self.nested - nested);
                 tp = std::time::Instant::now();
@@ -796,6 +818,52 @@ impl<'a> Hier<'a> {
             }
             return Ok(self.results.len() - 1);
         }
+    }
+
+    /// Signal edges through the closed children of a level, from their
+    /// summaries: port pairs joined by a path that passes no storage loop
+    /// (`comb_reach`), with the path polarity where the summary has it (small
+    /// cells), unknown otherwise. Clock propagation follows them in the same
+    /// traversal as the level's own devices, so a clock path that alternates
+    /// between devices here and child cells needs no fixpoint round per step.
+    /// The children are then analyzed in the context this traversal settles.
+    fn box_edges(&self, ckt: &Circuit) -> (Vec<(u32, u32, crate::circuit::Pol)>, FxHashMap<u32, Vec<usize>>) {
+        use crate::circuit::Pol;
+        let f = &ckt.flat;
+        let mut out = vec![];
+        let mut org: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
+        for &i in &f.closed {
+            let inst = &f.instances[i];
+            if !self.lib.has(&inst.master) || self.cfg.is_blackbox(&inst.master) {
+                continue;
+            }
+            let Some(s) = self.sums.get(&inst.master) else { continue };
+            let small = self.sizes.get(&inst.master).is_some_and(|&n| n <= crate::cone::SMALL_SUBTREE);
+            for &(a, bp) in &s.comb_reach {
+                let (Some(pa), Some(pb)) = (inst.ports.get(a as usize), inst.ports.get(bp as usize)) else { continue };
+                if f.is_supply[pa.1 as usize] || f.is_supply[pb.1 as usize] || pa.1 == pb.1 {
+                    continue;
+                }
+                // small cells have signed logic paths (no analog / opaque
+                // influence, as a flat clock propagation): only those count;
+                // larger ones only the unsigned summary
+                let pol = match s.paths.iter().find(|p| p.0 == a && p.1 == bp).map(|p| p.2) {
+                    Some(1) => Pol::Pos,
+                    Some(2) => Pol::Neg,
+                    Some(3) => Pol::Bin,
+                    _ if small => continue,
+                    _ => Pol::Unk,
+                };
+                out.push((pa.1, pb.1, pol));
+                let v = org.entry(pb.1).or_default();
+                if !v.contains(&i) {
+                    v.push(i);
+                }
+            }
+        }
+        out.sort_unstable_by_key(|e| (e.0, e.1));
+        out.dedup_by_key(|e| (e.0, e.1));
+        (out, org)
     }
 
     /// Closed children to expand into this level: small ones that a clocked
