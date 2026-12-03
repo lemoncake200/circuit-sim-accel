@@ -1,7 +1,8 @@
+/* Flex spacing with margins, not `gap`: Firefox 60 ESR (RHEL 7.6, mlsweb) has no flex gap. */
 :root { --fg: #1d2330; --muted: #6b7385; --line: #d8dce4; --accent: #2a5aa0; --bg: #f7f8fa; --err: #b3261e; }
 * { box-sizing: border-box; }
 body { margin: 0; font: 14px/1.4 system-ui, sans-serif; color: var(--fg); background: var(--bg); }
-header { display: flex; align-items: baseline; gap: 16px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: #fff; }
+header { display: flex; align-items: baseline; padding: 10px 16px; border-bottom: 1px solid var(--line); background: #fff; }
 h1 { font-size: 18px; margin: 0; }
 h2 { font-size: 15px; margin: 0 0 8px; }
 h3 { font-size: 13px; margin: 0 0 6px; }
@@ -9,8 +10,8 @@ main { padding: 12px 16px; display: grid; gap: 12px; }
 section { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 12px; }
 label { display: block; margin: 6px 0; color: var(--muted); }
 input, textarea, select { width: 100%; font: 13px ui-monospace, monospace; padding: 4px 6px; border: 1px solid var(--line); border-radius: 4px; color: var(--fg); }
-.row { display: flex; gap: 12px; align-items: center; } .row label { flex: 1; }
-.cols { display: flex; gap: 16px; } .cols > div { min-width: 260px; } .grow { flex: 1; min-width: 0; }
+.row { display: flex; align-items: center; } .row label { flex: 1; }
+.cols { display: flex; } .cols > div { min-width: 260px; } .grow { flex: 1; min-width: 0; }
 button { padding: 6px 14px; border: 0; border-radius: 4px; background: var(--accent); color: #fff; cursor: pointer; }
 button:disabled { opacity: .5; cursor: default; }
 .muted { color: var(--muted); }
@@ -22,10 +23,14 @@ th { position: sticky; top: 0; background: #eef1f6; }
 td.nets { color: var(--muted); max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 pre { max-height: 300px; overflow: auto; background: #f1f3f6; padding: 8px; font-size: 12px; }
 code { background: #eef1f6; padding: 1px 4px; border-radius: 3px; }
-label.inline { display: inline-flex; align-items: center; gap: 6px; margin: 6px 12px 6px 0; white-space: nowrap; }
+label.inline { display: inline-flex; align-items: center; margin: 6px 12px 6px 0; white-space: nowrap; }
 label.inline input[type=checkbox] { width: auto; }
 label.inline select { width: auto; }
 button.secondary { background: #e4e9f2; color: var(--fg); }
 .mono { font: 12px ui-monospace, monospace; padding-left: 18px; }
 .dir-to_analog { color: #1d6b3a; } .dir-from_analog { color: #8a4b00; } .dir-bidir, .dir-undriven { color: var(--err); }
 .star { color: #c08a00; }
+header > * + * { margin-left: 16px; }
+.row > * + * { margin-left: 12px; }
+.cols > * + * { margin-left: 16px; }
+label.inline > input, label.inline > select { margin: 0 6px; }

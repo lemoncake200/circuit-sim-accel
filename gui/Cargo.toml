@@ -10,7 +10,6 @@ publish = false
 # This crate is only the window around it.
 [dependencies]
 amsplan = { path = "../amsplan" }
-serde = { version = "1", features = ["derive"] }
 # Tauri v1 on purpose: v2 needs webkit2gtk-4.1, which RHEL 8 does not ship. See README.md.
 tauri = { version = "1.8", features = [] }
 

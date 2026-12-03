@@ -6,9 +6,11 @@
 //! - [`cdlindex`]: CDL hierarchy index; analog netlist extraction.
 //! - [`ams`]: setup data + site templates (environment directory) -> files.
 //! - [`template`]: the small template language used by site templates.
+//! - [`app`]: the GUI commands, shared by the Tauri window and `mlsweb` (browser mode).
 //!
-//! No GUI types here: the `amsplan` CLI and the `gui/` crate both sit on this.
+//! No GUI types here: the `amsplan` CLI, `mlsweb` and the `gui/` crate all sit on this.
 pub mod ams;
+pub mod app;
 pub mod cdlindex;
 pub mod region;
 pub mod session;
