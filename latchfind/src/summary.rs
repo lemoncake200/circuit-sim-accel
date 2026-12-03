@@ -506,6 +506,15 @@ pub fn level_hints(
     let mut h = crate::circuit::Hints { rails: rail_hint(flat, sums, own), driven: box_driven(flat, chan_ports), ..Default::default() };
     for &i in &flat.closed {
         let inst = &flat.instances[i];
+        let (Some(cp), s) = (chan_ports.get(&inst.master), sums.get(&inst.master)) else { continue };
+        for (k, &(_, p)) in inst.ports.iter().enumerate() {
+            if cp.get(k).copied().unwrap_or(false) && !flat.is_supply[p as usize] && !s.is_some_and(|s| s.pass_in.contains(&(k as u16))) {
+                h.box_src.insert(p);
+            }
+        }
+    }
+    for &i in &flat.closed {
+        let inst = &flat.instances[i];
         let rails: Vec<u16> = sums.get(&inst.master).map(|s| s.rails.iter().map(|r| r.0).collect()).unwrap_or_default();
         let g = gate_ports.get(&inst.master);
         for (k, &(_, p)) in inst.ports.iter().enumerate() {

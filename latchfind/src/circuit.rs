@@ -26,7 +26,7 @@ pub enum Val {
     X,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Pol {
     Pos,
     Neg,
@@ -76,6 +76,9 @@ pub struct Hints {
     /// Nets that are a known rail inside some closed child (bulk / source of
     /// typed devices there): never demoted.
     pub rail_in_child: FxHashSet<u32>,
+    /// `driven` nets on a port that is not a plain pass input of its child (a
+    /// TG port is not a driver): a source even toward nets no gate reads.
+    pub box_src: FxHashSet<u32>,
 }
 
 pub struct Circuit {
@@ -569,7 +572,7 @@ impl Circuit {
                             && !sup[y as usize]
                             // a closed child's port: driven inside it (a TG
                             // chain here may pass on without any gate reading it)
-                            && (read[y as usize] || (hints.driven.contains(&x) && !flat.top_ports.contains(&x)))
+                            && (read[y as usize] || (hints.box_src.contains(&x) && !driver[y as usize] && !flat.top_ports.contains(&x)))
                     })
             })
             .collect();

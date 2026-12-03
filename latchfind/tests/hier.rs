@@ -217,3 +217,15 @@ fn mixed_clock_path_settles() {
     let top = hh.stats.slowest.iter().find(|s| s.1 == "TOP").unwrap();
     assert!(top.5 <= 4 && top.6 <= 3, "{} flattens, {} rounds", top.5, top.6);
 }
+
+/// Oscillator cells muxed into a clock path: every oscillator's output stays a
+/// clock when the TG after it is expanded (the expanded cell's output gate is
+/// the driver there, not the TG), and the level settles.
+#[test]
+fn oscillator_cells_in_clock_path() {
+    let (full, h) = both_with("t_oscmix", &Config::default(), &["CK", "WCK"]);
+    assert!(full.len() >= 5, "{} latches", full.len());
+    let missing: Vec<&String> = full.iter().filter(|l| !h.contains(l)).collect();
+    let extra: Vec<&String> = h.iter().filter(|l| !full.contains(l)).collect();
+    assert!(missing.is_empty() && extra.is_empty(), "missing {missing:#?}\nextra {extra:#?}");
+}
