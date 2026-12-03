@@ -17,6 +17,8 @@ MLS(CDL을 Verilog 모델로 변환한 것) 기반 분할로 DRAM full-chip 아�
 
 문서는 한국어로 작성합니다. 코드, 옵션, 파일 이름은 원문 그대로 둡니다.
 
+**무엇을 찾지 않거나 찾을 수 없는지**는 [탐지 범위와 한계](#탐지-범위와-한계)에 회로 종류별로 정리했습니다.
+
 사내 적용: 사내 LLM용 작업 가이드는 [docs/inhouse-llm-guide.md](docs/inhouse-llm-guide.md), 문제 보고는
 [docs/issue-guide.md](docs/issue-guide.md)를 보세요. 사내에는 GitHub 접근이 없으므로 이슈는 손으로 옮겨 적을 수
 있는 20줄 이하의 짧은 형식입니다 (GitHub 이슈 양식도 같은 형식).
@@ -162,8 +164,8 @@ pulsefind $N --clock CK --clock WCK --hier --timing > pulses.jsonl   # full chip
 | `--timing` | 끝에 latchfind `--hier`와 같은 `[hier] steps:` 줄(+ `level hook` = 계층별 pulse 탐색 시간)과 계층별 자기 시간 |
 
 latch마다 `ctrl`(net, root, phase), `input`, `storage`, `out`, `review` 태그를 줍니다. `--hier` 없이 실행하면 전체를
-flatten합니다 (작은 블록용). clock이 닿지 않는 free oscillator(`FREEOSCk`)는 latchfind `--hier` / `--cone`으로는 보이지
-않으니 pulsefind 결과에서 확인합니다. 자세히: [pulsefind/README.md](pulsefind/README.md).
+flatten합니다 (작은 블록용). clock이 닿지 않는 free oscillator(`FREEOSCk`)는 latchfind로는 root가 되지 않으니 pulsefind 결과에서
+확인합니다 (`--hier`에서는 `--hier-open-all`이 필요하고, clock이 전혀 닿지 않는 cell 안의 것은 찾지 않음). 자세히: [pulsefind/README.md](pulsefind/README.md).
 
 ### 5. skillview + SKILL: Virtuoso에서 하이라이트
 
@@ -226,6 +228,92 @@ mlsweb --env /path/to/site_env      # 출력된 http://127.0.0.1:PORT/#t=... 를
 (`T` 도구와 증상, `C` 명령, `G` 실제 결과, `W` 기대 결과, `N` 합성 netlist ...)으로 씁니다.
 형식과 예: [docs/issue-guide.md](docs/issue-guide.md). 밖에서 GitHub "New issue" → "문제 보고"에 옮겨 적습니다.
 사내 LLM도 같은 형식으로 만듭니다 ([docs/inhouse-llm-guide.md](docs/inhouse-llm-guide.md)).
+
+## 탐지 범위와 한계
+
+모든 판정은 CDL 토폴로지만으로 합니다 (시뮬레이션 없음). 아래 항목은 2026-12-03 main(`eeaf852`)에서
+확인했습니다. **실제 칩 netlist로 확인한 항목은 하나도 없습니다.** 근거 표시:
+
+- `테스트`: 저장소의 자동 테스트(이름 표시)가 이 동작을 검사함
+- `합성`: 작은 합성 netlist를 직접 돌려 확인함 (재현 netlist는 해당 테스트나 이슈에 있음)
+- `코드`: 코드만 읽고 판단함, 돌려 보지 않음
+
+결과 구분:
+
+| 구분 | 뜻 |
+| --- | --- |
+| **찾지 않음** | 목표 범위 밖이라 일부러 latch / clock tree / pulse로 보고하지 않음 (설계상) |
+| **찾을 수 없음** | 토폴로지만으로는 판단할 수 없거나 지금 방법으로는 원리상 안 됨 |
+| **놓침 (버그)** | 찾아야 하는데 지금은 놓침. 고칠 대상 |
+| **찾지만 불확실** | latch로 보고하지만 일부 필드(root, phase, class, input)를 그대로 믿으면 안 됨 |
+
+**latch로 보고하는 기준**: 저장 loop(window 검사 결과 Memory)이고, loop를 이루는 CCC의 gate 입력 중
+loop 밖의 net에 clock 성격 신호가 있는 것입니다. clock 성격 신호는 `--clock`의 TOP clock에서 전파된 것과,
+pulsefind가 만든 파생 root(`PULSEk`, `ONESHOTk`, `FREEOSCk`), loop 안에서 만든 OSC / DIV root입니다.
+clock 성격은 어떤 logic이든 통과하지만 **storage(latch)에서 멈춥니다** (분주기 / 카운터만 DIV root로 이어짐).
+
+### 찾지 않음 (설계상)
+
+| 회로 | 결과 | 근거 |
+| --- | --- | --- |
+| clock이 없는 bistable: NAND / NOR SR latch, cross-coupled inverter, clock이 안 걸린 level shifter | latch로 찾지 않음. latchfind `--all`일 때만 `UnclockedBistable`로 나옴. `--hier --all`은 flat `--all`보다 적게 나옴 (clock이 닿지 않는 cell은 분석하지 않고, clock이 닿지 않는 loop가 지나는 자식 cell은 펼치지 않음) | 테스트 `sr_latch_unclocked`, 합성 |
+| clock이 저장 loop의 **읽는 쪽에만** 있는 keeper / bistable (예: loop 출력 Q가 `NAND(Q, CK)`로 들어가고, 쓰기는 clock 없이 data로) | latch로 찾지 않음 (`--all`이면 `UnclockedBistable`). 분할 기준이 "analog 입력을 구동하는 latch"이므로 쓰기가 clock / pulse로 제어되지 않는 loop는 경계가 아님 | 합성 |
+| 약한 keeper loop (domino keeper, precharge phase에 loop가 끊기는 half latch; clock이든 pulse든) | `Keeper`로 분류하고 `--all`이어도 출력하지 않음 | 테스트 `domino_keeper_is_not_a_latch` |
+| level shifter와 latch의 구별 | 구조로는 구별할 수 없음. clock / pulse가 안 걸린 LS는 위의 clock 없는 bistable로 빠짐. clock이 걸린 LS는 두 입력(IN / INB)의 상관을 window 안에서 보면 Comb(clock 통과), 못 보면 아래 **놓침** 항목 | 테스트 `level_shifter_is_transparent_for_clock` |
+| clock / pulse가 아닌 신호(정적 enable, mode pin, 레지스터 출력)로만 열리고 닫히는 latch | latch로 찾지 않음 (clock tree에 연결되지 않음) | 코드 |
+| 다른 storage를 지난 신호로 제어되는 latch (StrongARM 출력 뒤의 SR latch, latch 출력으로 만든 enable) | clock 성격이 storage에서 멈추므로 clock 없는 latch가 되어 찾지 않음. pulsefind가 그 data net에서 pulse generator를 찾으면 그 root(`from_data_net`)로 찾음 | redteam `saff_strongarm_sr` (Known), 테스트 `pulse_from_data_net_clocks_a_latch` |
+| latch의 D 입력에만 닿는 pulse (glitch, ATD가 data로만 쓰이는 경우) | pulsefind 기본 출력에 없음 (latch 제어 입력으로 이어지는 pulse만). `--all-findings`로 전부 봄 | 코드 (`summary::ctrl_reach`) |
+| `blackbox =` 규칙에 맞는 cell 안 | 분석하지 않고 clock도 통과하지 않음. black box가 만드는 clock(PLL 출력 등)은 그 net을 `--clock`에 줘야 함 | redteam `blackboxed_pll` (Known) / `blackboxed_pll_declared` |
+| TOP clock에서 닿지 않는 발진기(enable이 pin에서 오는 timer ring)가 clock하는 latch | latchfind: 경고(`[warn] N oscillating loop(s) not reached`)만 하고 root로 쓰지 않음 (그 net을 `--clock`에 추가). pulsefind flat: `FREEOSCk` root로 찾음. pulsefind `--hier`: 작은 cell로 된 ring은 `--hier-open-all`일 때만 찾고, clock이 전혀 닿지 않는 cell 안의 ring은 찾지 않음 | 합성 (redteam `C_RING11`), 테스트 `free_oscillator_is_listed` |
+| `--hier`에서 clock이 닿지 않는 cell | 분석하지 않음 (그 안의 latch, data pulse, 발진기 모두 없음). data pulse는 flat 실행으로만 | 코드 |
+
+### 찾을 수 없음 (구조적 한계)
+
+| 회로 | 결과 | 근거 |
+| --- | --- | --- |
+| 입력이 14개를 넘는 CCC (넓은 pass mux 뒤 latch, bit line에 cell이 여러 개 붙은 sense amp, column select로 LIO를 공유하는 SA) | CCC가 opaque가 되어 loop가 보이지 않음 → latch 놓침. `--hier`에서 cell array를 별도 cell(상자)로 두면 bit line CCC가 작아져 SA를 찾음 | redteam `mux16_into_latch`, `blsa_8cells`, `lio_shared_4sa` (Known), pulsefind README `gen_dram.py` |
+| window 입력 13~24개인 loop | 전수 대신 512개 vector로 샘플링. 기억 증거를 찾으면 일반 latch로 보고하고(review 코드 없음), 못 찾으면 storage가 아닌 것으로 보아 **latch로 보고하지 않음** (`--report`에 `(sampled: no memory found)`). 예외로 TOP clock이 닿는 홀수 loop는 카운터(clock되는 storage)로 볼 수 있고 그때 `sampled_loop`가 붙음 | 테스트 `wide_window_latch_found_by_sampling`, 코드 |
+| window 입력 24개 초과, loop net 10개 초과, 또는 loop에 opaque CCC | 판정 불가(Undetermined). 짝수 / 혼합 parity면 storage로 보고 `undetermined_loop`. 홀수면 발진기 후보이고, TOP clock이 닿으면 카운터로 볼 수 있음 | 코드 |
+| 동적 TSPC 분주기 (charge로 상태 유지) | Keeper로 분류 → 분주기로 안 봄 → 분주 clock과 그 뒤 latch 놓침 | redteam `tspc_divider` (Known) |
+| capacitor 결합 (AC coupling, RC 미분기 pulse) | logic edge가 없어 clock / pulse가 거기서 멈춤 | redteam `rc_differentiator` (Known) |
+| R + C 노드(RC 지연)가 들어간 ring oscillator | analog 노드에서 loop를 끊으므로 발진기로 보지 않음. clock이 ring을 따라 그냥 전파되어 뒤 latch는 찾지만 root가 OSC가 아니라 TOP clock(`CK`) | 합성 |
+| pulse 폭 | ps가 아니라 단(stage) 수. 짧은 pulse가 살아남는지는 알 수 없음 | pulsefind README |
+| domino / precharge 노드로 만든 pulse, 지연 경로 안의 loop(Schmitt), RC 같은 analog 지연으로 만든 pulse | pulse로 판정하지 않음 | pulsefind README |
+| side 입력이 6개를 넘거나 side logic CCC 입력이 4개를 넘는 pulse 경로 | 열거하지 못하고 `size_limited` | pulsefind README |
+
+### 놓침 (확인된 버그, 수정 예정)
+
+| 회로 | 결과 | 근거 |
+| --- | --- | --- |
+| clock이 걸린 level shifter인데 두 입력(IN / INB)의 상관을 window에서 못 보는 경우 | LS loop를 storage(`Keeper`)로 판정해 **clock이 LS에서 멈추고, 그 LS 뒤의 latch를 모두 놓침** (LS 자신도 보고하지 않음). 확인한 경우: (a) LS 입력이 차동 TOP clock 쌍 그대로(`--clock CK_t:CK_c`) - flat, `--hier` 모두. (b) IN과 INB가 LS 입력에서 거슬러 CCC 2단 안에서 같은 net으로 만나지 않음(CK에서 따로 3~4단 버퍼링) - flat, `--hier` 모두. (c) LS가 따로 된 cell이고 부모에서 IN / INB를 만듦 - flat은 찾고 `--hier`는 놓침 | 합성 |
+| `--hier`: clock gate된 write(NMOS 직렬 CK + D)가 그 층의 소자이고 저장 loop는 닫힌 작은 cell(INV 두 개)로만 된 jam latch | flat은 `TransparentLatch`로 찾고 `--hier`는 놓침. 같은 cell을 트랜지스터 inverter로 쓰면 `--hier`도 찾음 | 합성 |
+
+### 찾지만 불확실
+
+| 회로 | 결과 | 근거 |
+| --- | --- | --- |
+| clock 경로에 극성이 다른 입력에 따라 바뀌는 logic (XOR polarity select, XOR 주파수 체배기, CK를 select로 쓰는 mux) | latch는 찾지만 ctrl의 `inverted: null`, class `ClockedOther`(TG latch라도), `root: null`, `transparent_when: null` | 합성 (redteam `xor_polarity_select`, `frequency_doubler`) |
+| ctrl net에 root가 여러 개 (CK / WCK mux) | `ClockedOther`, `root: null`, `inverted: null` | 테스트 `latch_on_multi_root_ctrl` (latchfind, pulsefind) |
+| 위 두 경우(root가 여럿이거나 phase를 모름)의 precharge / tri-state 노드 | dynamic 노드 판정을 하지 않아 ctrl에 `dynamic_ctrl`이 붙지 않고, 동적 latch(`DynamicLatch`)도 찾지 않음. dynamic 판정은 root 하나, phase를 아는 clock에서만 함 | 코드 (`analysis.rs`) |
+| set / reset이 clock이나 pulse로 gate된 NAND / NOR SR latch | `ClockedRegenerative`로 찾음. ctrl은 gate된 `SN` / `RN` net(그 root), input은 gate NAND의 data 입력. latchfind와 pulsefind `--hier`의 record `root`는 null, pulsefind flat은 ctrl의 root 이름 | 합성, 테스트 `pulse_gated_set_reset` |
+| clock gate된 write로 쓰는 jam latch (NMOS 직렬 CK + D → cross-coupled inverter) | flat은 `TransparentLatch`로 찾음 (`--hier`는 위 버그) | 합성 |
+| 분주기 flop (D가 자기 QB) | 찾음. `divider: true`, data / input은 비어 있음 (data가 자기 loop에서 옴) | 합성 (`t_divider`) |
+| clock 경로에서 pulse 아닌 발진(TOP clock이 닿는 ring)이 clock하는 latch | `OSCk` root로 찾음. ring에 XOR가 있어도 flat / `--hier` 모두 찾음 (`--cone`은 XOR나 opaque CCC로만 닫히는 ring을 못 봄) | 합성 |
+| `--hier`: clock이 닿는 loop가 소자 65,536개를 넘는 cell을 지남 | 그 cell을 펼치지 않고 stderr에 `boundary_loop` 메모. 발진기면 뒤 latch의 root가 OSC 대신 TOP clock, 저장 loop면 그 latch를 놓칠 수 있음 | 코드 (`LOOP_OPEN_LIMIT`) |
+| `--hier`: 소자 256개를 넘는 cell과 경계에서 clock이 걸린 CCC가 갈림 | 펼치지 않고 stderr에 `boundary_ccc` 메모. 그 경계에 걸친 latch를 놓칠 수 있음 | 코드 |
+| 자식 cell 안에서 만든 root 이름 | `--hier`는 `XA/XB/OSC3`처럼 instance 경로가 붙고 번호도 층마다 매김. flat과 이름이 다름 | latchfind README |
+| pulse gate된 SR latch가 큰 cell(소자 256개 초과) 안 / 밖에 있는 경우 | pulse 생성기와 SR이 같은 층, 생성기만 큰 cell 안, SR만 큰 cell 안, 둘 다 따로 큰 cell 안의 4가지 모양에서 `--hier`도 flat과 같은 latch를 찾음. 다른 모양은 확인하지 않음 | 합성 |
+
+review 코드 `phase_unknown`, `mode_dependent`, `narrow_pulse`는 PR #53에서 없앴습니다. phase를 모르는 것은
+ctrl의 `inverted: null`로만, pulse 조건과 폭은 pulsefind의 `root` record로만 나옵니다.
+
+### 성능 관련 (결과와 별개)
+
+- 분주 cell(`DIV2`처럼 loop가 cell 안)로 이어진 카운터는 단마다 round 한 번입니다 (12단에서 11 round). 합성 확인.
+- 같은 master가 instance마다 다른 clock 문맥을 받으면 문맥 수만큼 분석합니다 (stress의 decoder master 하나가 200 instance에 432 문맥).
+- 층 하나는 펼칠 자식이 생길 때마다 통째로 다시 flatten / build합니다.
+- pulsefind `--data-budget`(기본 20000)에 닿은 층은 data pulse가 빠질 수 있습니다 (`[pulsefind] warning:`에 층 이름).
+- 실칩 시간 / RSS는 합성 netlist 측정에서 추정한 것입니다. 자세히: [latchfind/README.md](latchfind/README.md).
 
 ## CI
 
