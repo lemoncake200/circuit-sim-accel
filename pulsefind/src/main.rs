@@ -13,6 +13,7 @@ fn main() {
     let mut use_hier = false;
     let mut timing = false;
     let mut open_all = false;
+    let mut profile: Option<String> = None;
     let mut opt = Options::default();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -32,15 +33,17 @@ fn main() {
             "--hier" => use_hier = true,
             "--timing" => timing = true,
             "--hier-open-all" => open_all = true,
+            "--profile" => profile = Some(args.next().expect("--profile FILE")),
             "--data-depth" => opt.data_depth = args.next().expect("--data-depth N").parse().expect("number"),
             "--data-budget" => opt.data_budget = args.next().expect("--data-budget N").parse().expect("number"),
             _ => files.push(a),
         }
     }
     if files.is_empty() || clocks.is_empty() {
-        eprintln!("usage: pulsefind FILE.cdl... [--top SUBCKT] [--config rules.cfg] --clock CK [--clock WCK] [--jsonl] [--all-findings] [--data-depth N (0 = pulses from clock nets only)] [--data-budget N (default 20000, 0 = no limit)] [--hier [--hier-open-all] [--timing]]");
+        eprintln!("usage: pulsefind FILE.cdl... [--top SUBCKT] [--config rules.cfg] --clock CK [--clock WCK] [--jsonl] [--all-findings] [--data-depth N (0 = pulses from clock nets only)] [--data-budget N (default 20000, 0 = no limit)] [--hier [--hier-open-all] [--timing] [--profile FILE]]");
         eprintln!("  --hier: analyze each subckt once per clock context (full chip); JSONL output, --clock names a top-cell net");
         eprintln!("  --hier-open-all: also expand small cells no clock reaches (pulses made from data nets)");
+        eprintln!("  --profile FILE: per-cell sizes, time and RSS as JSON lines, no names (see latchfind --profile)");
         std::process::exit(2);
     }
     let (texts, read_warn) = cdl::read_netlists(&files).unwrap_or_else(|e| {
@@ -49,7 +52,8 @@ fn main() {
     });
     cdl::print_warnings(&read_warn, 40);
     if use_hier {
-        run_hier(&texts, top.as_deref(), &cfg, &clocks, opt, open_all, all, timing);
+        latchfind::hier::PROFILE.store(profile.is_some(), std::sync::atomic::Ordering::Relaxed);
+        run_hier(&texts, top.as_deref(), &cfg, &clocks, opt, open_all, all, timing, profile.as_deref());
         return;
     }
     let lib = cdl::parse_all(&texts, &cfg).unwrap_or_else(|e| panic!("{e}"));
@@ -236,7 +240,7 @@ fn during_pulse(o: &Output, root: &str, tw: Option<bool>) -> Option<bool> {
 
 /// `--hier`: pulse detection per (subckt, clock context) on latchfind's `Hier`.
 #[allow(clippy::too_many_arguments)]
-fn run_hier(texts: &[String], top: Option<&str>, cfg: &Config, clocks: &[String], opt: Options, open_all: bool, all: bool, timing: bool) {
+fn run_hier(texts: &[String], top: Option<&str>, cfg: &Config, clocks: &[String], opt: Options, open_all: bool, all: bool, timing: bool, profile: Option<&str>) {
     let t0 = std::time::Instant::now();
     latchfind::cone::PROGRESS.store(timing, std::sync::atomic::Ordering::Relaxed);
     let lib = cdl::parse_all(texts, cfg).unwrap_or_else(|e| panic!("{e}"));
@@ -252,6 +256,10 @@ fn run_hier(texts: &[String], top: Option<&str>, cfg: &Config, clocks: &[String]
         );
         st.hier.print_timing();
         eprintln!("[time] total {:.3} s, peak RSS {} MB", t0.elapsed().as_secs_f64(), latchfind::cone::rss_mb().1);
+    }
+    if let Some(p) = profile {
+        std::fs::write(p, &st.profile).unwrap_or_else(|e| panic!("{p}: {e}"));
+        eprintln!("profile -> {p}");
     }
     if !st.data_limited.is_empty() {
         eprintln!(

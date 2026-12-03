@@ -185,6 +185,9 @@ pub struct RunStats {
     pub data_used: usize,
     /// Levels where the data-stem budget ran out: (master, data stems skipped).
     pub data_limited: Vec<(String, usize)>,
+    /// `--profile` lines (see `latchfind::hier::Hier::write_profile`), when
+    /// `latchfind::hier::PROFILE` was set.
+    pub profile: Vec<u8>,
 }
 
 /// Run the hierarchical analysis and write JSONL: one `root` record per TOP clock,
@@ -231,7 +234,11 @@ pub fn run(
         }
     }
     let (data_used, data_limited) = hook.data_work.borrow().clone();
-    let st = RunStats { latches, roots_shown: shown, root_instances: roots.len(), hier: h.stats.clone(), data_used, data_limited };
+    let mut profile = vec![];
+    if h.profile {
+        h.write_profile(&mut profile).map_err(io)?;
+    }
+    let st = RunStats { latches, roots_shown: shown, root_instances: roots.len(), hier: h.stats.clone(), data_used, data_limited, profile };
     // skip freeing per-cell results of a big run
     std::mem::forget(h);
     Ok(st)

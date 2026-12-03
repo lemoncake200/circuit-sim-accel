@@ -275,6 +275,40 @@ pub struct HierStats {
     /// flatten, build (hints + circuit), analyze, opens, children, finish,
     /// level hook (pulsefind's per-level pulse search).
     pub phase: [f64; 7],
+    /// One record per analyzed level (see [`Hier::write_profile`]).
+    pub levels: Vec<LevelRec>,
+}
+
+/// Keep a [`LevelRec`] per level (`--profile`), for runs started after it is set.
+pub static PROFILE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sizes and cost of one analyzed level (one master in one clock context),
+/// for `--profile`.
+#[derive(Debug, Default, Clone)]
+pub struct LevelRec {
+    pub master: String,
+    pub depth: usize,
+    /// Context: ports seeded with a clock, ports only reached.
+    pub ctx_clk: usize,
+    pub ctx_reach: usize,
+    pub flattens: usize,
+    pub rounds: usize,
+    pub unconverged: bool,
+    /// The last build: devices, nets, closed children, expanded instance paths.
+    pub devices: usize,
+    pub nets: usize,
+    pub closed: usize,
+    pub opened: usize,
+    /// Child edges of the last round: pairs, groups.
+    pub edges: usize,
+    pub groups: usize,
+    pub latches: usize,
+    /// Own seconds per step (as `HierStats::phase`) and total.
+    pub phase: [f64; 7],
+    pub own: f64,
+    /// RSS after the level (MB) and the peak so far.
+    pub rss: u64,
+    pub peak: u64,
 }
 
 impl HierStats {
@@ -322,6 +356,28 @@ pub struct Hier<'a> {
     /// build and an analysis of the whole level; opening a small child is never
     /// less exact than keeping it closed).
     open_hint: FxHashMap<String, FxHashSet<String>>,
+    /// Keep a [`LevelRec`] per level (`--profile`).
+    pub profile: bool,
+}
+
+/// Loop components (`comp`, `u32::MAX` = none) that hold both an input and an
+/// output net of a closed instance's reach group: a path through the child
+/// from that loop back to it. Supply nets are left out.
+fn rel_loop_comps(inst: &crate::cdl::Instance, g: &(Vec<u16>, Vec<u16>), comp: &[u32], sup: &[bool]) -> Vec<u32> {
+    let cs = |ps: &[u16]| -> Vec<u32> {
+        let mut v: Vec<u32> = ps
+            .iter()
+            .filter_map(|&k| inst.ports.get(k as usize))
+            .filter(|p| !sup[p.1 as usize])
+            .map(|p| comp[p.1 as usize])
+            .filter(|&c| c != u32::MAX)
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    let (a, b) = (cs(&g.0), cs(&g.1));
+    a.into_iter().filter(|c| b.binary_search(c).is_ok()).collect()
 }
 
 /// Nets on a path from a stem (`is_stem`, with two or more successors) to a net
@@ -624,6 +680,7 @@ impl<'a> Hier<'a> {
             hook,
             nested: 0.0,
             open_hint: FxHashMap::default(),
+            profile: PROFILE.load(std::sync::atomic::Ordering::Relaxed),
         };
         h.top_roots = clocks.iter().map(|s| s.split(':').next().unwrap_or("").to_string()).collect();
         let specs = clocks.to_vec();
@@ -774,6 +831,7 @@ impl<'a> Hier<'a> {
             // hashes of the seeds of each round: a state seen before (not the
             // last one) is a cycle, which more rounds only repeat
             let mut seen_states: Vec<u64> = vec![];
+            let mut unconv = false;
             let (rep, boxes) = loop {
                 let rep = analyze_structured(&ckt, &st, &lv.seeds, &derived);
                 lap(&mut ph, 2, &mut tp);
@@ -860,6 +918,7 @@ impl<'a> Hier<'a> {
                         }
                     }
                     if rounds >= MAX_ROUNDS || cycle {
+                        unconv = true;
                         self.stats.unconverged += 1;
                         if self.stats.unconverged_cells.len() < 20 {
                             self.stats.unconverged_cells.push(name.to_string());
@@ -884,11 +943,35 @@ impl<'a> Hier<'a> {
             for k in 0..7 {
                 self.stats.phase[k] += ph[k];
             }
+            let nlatch = r.latches.len();
             self.results.push(r);
             self.depth -= 1;
             let total = t_cell.elapsed().as_secs_f64();
             let own = total - (self.nested - nested0);
             self.nested = nested0 + total;
+            if self.profile {
+                let (rss, peak) = crate::cone::rss_mb();
+                self.stats.levels.push(LevelRec {
+                    master: name.to_string(),
+                    depth: self.depth,
+                    ctx_clk: b.clocks.len(),
+                    ctx_reach: b.reach.len(),
+                    flattens,
+                    rounds,
+                    unconverged: unconv,
+                    devices: ckt.flat.devices.len(),
+                    nets: ckt.flat.net_names.len(),
+                    closed: ckt.flat.closed.len(),
+                    opened: open.len(),
+                    edges: lv.seeds.edges.len(),
+                    groups: lv.seeds.groups.len(),
+                    latches: nlatch,
+                    phase: ph,
+                    own,
+                    rss,
+                    peak,
+                });
+            }
             const KEEP: usize = 12;
             let sl = &mut self.stats.slowest;
             if sl.len() < KEEP || sl.last().is_some_and(|x| x.0 < own) {
@@ -963,7 +1046,21 @@ impl<'a> Hier<'a> {
         let paths: FxHashMap<(u16, u16), u8> = s.paths.iter().map(|p| ((p.0, p.1), p.2)).collect();
         let mut signed = vec![];
         let mut ins_of: FxHashMap<u16, Vec<u16>> = FxHashMap::default();
-        for &(a, b) in s.comb_reach.iter().chain(&pass) {
+        // without path polarities (larger masters) and pass pairs, the
+        // summary groups are the unknown-polarity groups as they are
+        if paths.is_empty() && pass.is_empty() {
+            let groups = s.comb_reach.groups.clone();
+            let mut group_of_out = FxHashMap::default();
+            for (g, (_, outs)) in groups.iter().enumerate() {
+                for &b in outs {
+                    group_of_out.insert(b, g as u32);
+                }
+            }
+            let m = std::rc::Rc::new(MasterEdges { signed, groups, group_of_out });
+            self.medges.borrow_mut().insert(master.to_string(), m.clone());
+            return Some(m);
+        }
+        for (a, b) in s.comb_reach.pairs().chain(pass.iter().copied()) {
             if a == b {
                 continue;
             }
@@ -1151,11 +1248,17 @@ impl<'a> Hier<'a> {
                 }
             }
         }
+        // reached from a clock also through storage inside closed children
+        // (their summary `reach`, as a flat build reaches through the flops'
+        // devices): a loop through a divider cell whose clock comes from the
+        // previous stage of a counter is opened with the first stage, not one
+        // expansion of the whole level per stage
+        let wide = summary::reachable(&adj, (0..nn as u32).filter(|&n| clocked(n) || rep.reach_top[n as usize]));
         let mut hot = vec![false; comps.len()];
         // driven by a clock (not only reached): larger children are expanded too
         let mut clock_hot = vec![false; comps.len()];
         for n in 0..nn {
-            if comp[n] != u32::MAX && (clocked(n as u32) || rep.reach_top[n]) {
+            if comp[n] != u32::MAX && (clocked(n as u32) || wide[n]) {
                 hot[comp[n] as usize] = true;
             }
             if comp[n] != u32::MAX && clocked(n as u32) {
@@ -1166,14 +1269,12 @@ impl<'a> Hier<'a> {
             let inst = &f.instances[i];
             let mut v = vec![];
             if let Some(s) = self.sums.get(&inst.master) {
-                for &(a, b) in &s.reach {
-                    let (Some(pa), Some(pb)) = (inst.ports.get(a as usize), inst.ports.get(b as usize)) else { continue };
-                    let c = comp[pa.1 as usize];
-                    if c != u32::MAX && comp[pb.1 as usize] == c && !sup[pa.1 as usize] && !sup[pb.1 as usize] {
-                        v.push(c);
-                    }
+                for g in &s.reach.groups {
+                    v.extend(rel_loop_comps(inst, g, &comp, sup));
                 }
             }
+            v.sort_unstable();
+            v.dedup();
             v
         };
         for (bi, &i) in f.closed.iter().enumerate() {
@@ -1451,11 +1552,20 @@ impl<'a> Hier<'a> {
                 // reachability through the child's summary
                 if any_reach || any_clock {
                     if let Some(s) = sum {
-                        for &(a, b) in &s.reach {
-                            let (Some(pa), Some(pb)) = (inst.ports.get(a as usize), inst.ports.get(b as usize)) else { continue };
-                            let ra = rep.reach_top[pa.1 as usize] || over_reach.contains(&pa.1) || over.contains_key(&pa.1);
-                            if ra && !sup[pb.1 as usize] {
-                                new_outs.push((pb.1, Out::Reached));
+                        for (ins, outs) in &s.reach.groups {
+                            let ra = ins.iter().any(|&a| {
+                                inst.ports.get(a as usize).is_some_and(|pa| {
+                                    rep.reach_top[pa.1 as usize] || over_reach.contains(&pa.1) || over.contains_key(&pa.1)
+                                })
+                            });
+                            if ra {
+                                for &b in outs {
+                                    if let Some(pb) = inst.ports.get(b as usize) {
+                                        if !sup[pb.1 as usize] {
+                                            new_outs.push((pb.1, Out::Reached));
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1732,18 +1842,36 @@ impl<'a> Hier<'a> {
             }
         }
         let read = |t: u32| ckt.gate_used[t as usize] || top_set.contains(&t) || box_read[t as usize] > 0;
-        let mut box_reach: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+        // closed children's reach groups by input net, expanded only for the
+        // nets asked (latch storage nets and their readers)
+        let mut box_in: FxHashMap<u32, Vec<(usize, u32)>> = FxHashMap::default();
         for &i in &f.closed {
             let inst = &f.instances[i];
             if let Some(s) = self.sums.get(&inst.master) {
-                for &(a, b) in &s.reach {
-                    let (Some(pa), Some(pb)) = (inst.ports.get(a as usize), inst.ports.get(b as usize)) else { continue };
-                    if !f.is_supply[pb.1 as usize] && read(pb.1) {
-                        box_reach.entry(pa.1).or_default().push(pb.1);
+                for (g, (ins, _)) in s.reach.groups.iter().enumerate() {
+                    for &a in ins {
+                        if let Some(pa) = inst.ports.get(a as usize) {
+                            box_in.entry(pa.1).or_default().push((i, g as u32));
+                        }
                     }
                 }
             }
         }
+        let box_reach = |n: u32| -> Vec<u32> {
+            let mut v = vec![];
+            for &(i, g) in box_in.get(&n).into_iter().flatten() {
+                let inst = &f.instances[i];
+                let Some(s) = self.sums.get(&inst.master) else { continue };
+                for &b in &s.reach.groups[g as usize].1 {
+                    if let Some(pb) = inst.ports.get(b as usize) {
+                        if !f.is_supply[pb.1 as usize] && read(pb.1) {
+                            v.push(pb.1);
+                        }
+                    }
+                }
+            }
+            v
+        };
         let recs = latches::latches(ckt, rep, self.include_unclocked);
         let mut ctrl_review: FxHashMap<u32, Vec<&String>> = FxHashMap::default();
         for (n, t) in &lvd.ctrl_review {
@@ -1765,7 +1893,7 @@ impl<'a> Hier<'a> {
                         // readers inside closed children: their output ports
                         let mut o = r.out.clone();
                         for s in &r.storage {
-                            o.extend(box_reach.get(s).into_iter().flatten().filter(|t| !r.storage.contains(t)));
+                            o.extend(box_reach(*s).into_iter().filter(|t| !r.storage.contains(t)));
                         }
                         o.sort();
                         o.dedup();
@@ -1789,7 +1917,7 @@ impl<'a> Hier<'a> {
             .collect();
         let readers = |n: u32| -> Vec<Name> {
             let mut v: Vec<u32> = ckt.out_adj[n as usize].iter().map(|&e| ckt.edges[e].to).filter(|&t| t != n).collect();
-            v.extend(box_reach.get(&n).into_iter().flatten().copied());
+            v.extend(box_reach(n));
             v.sort();
             v.dedup();
             v.into_iter().map(nm).collect()
@@ -1815,9 +1943,11 @@ impl<'a> Hier<'a> {
         for &i in &f.closed {
             let inst = &f.instances[i];
             if let Some(sm) = self.sums.get(&inst.master) {
-                for &(a, _) in &sm.reach {
-                    if let Some(&(_, p)) = inst.ports.get(a as usize) {
-                        box_pass[p as usize] = true;
+                for (ins, _) in &sm.reach.groups {
+                    for &a in ins {
+                        if let Some(&(_, p)) = inst.ports.get(a as usize) {
+                            box_pass[p as usize] = true;
+                        }
                     }
                 }
             }
@@ -2003,16 +2133,68 @@ impl<'a> Hier<'a> {
             let Some(s) = self.sums.get(&inst.master) else {
                 continue;
             };
-            let on = s.reach.iter().any(|&(a, b)| {
-                let (Some(pa), Some(pb)) = (inst.ports.get(a as usize), inst.ports.get(b as usize)) else { return false };
-                let c = comp[pa.1 as usize];
-                !sup[pa.1 as usize] && c != u32::MAX && comp[pb.1 as usize] == c && hot[c as usize]
-            });
+            let on = s.reach.groups.iter().any(|g| rel_loop_comps(inst, g, &comp, sup).iter().any(|&c| hot[c as usize]));
             if on {
                 v.push((i, "boundary_loop"));
             }
         }
         v
+    }
+
+    /// `--profile`: JSON lines of sizes and cost with no names (masters are
+    /// numbered in definition order), so that a run's shape can be sent back
+    /// and mirrored by a synthetic netlist. One `master` line per subckt
+    /// (ports, own devices, child masters with instance counts, subtree size,
+    /// summary sizes, contexts analyzed), one `level` line per analyzed level
+    /// (as [`LevelRec`]), and a `run` line.
+    pub fn write_profile(&self, w: &mut dyn Write) -> std::io::Result<()> {
+        let lib = self.lib;
+        let id: FxHashMap<&str, usize> = lib.names().iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
+        let mut ctxs: FxHashMap<&str, (usize, f64)> = FxHashMap::default();
+        for l in &self.stats.levels {
+            let e = ctxs.entry(l.master.as_str()).or_default();
+            e.0 += 1;
+            e.1 += l.own;
+        }
+        for (i, n) in lib.names().iter().enumerate() {
+            let mut kids: FxHashMap<usize, usize> = FxHashMap::default();
+            for c in lib.children(n) {
+                if let Some(&k) = id.get(c) {
+                    *kids.entry(k).or_default() += 1;
+                }
+            }
+            let mut kids: Vec<_> = kids.into_iter().collect();
+            kids.sort_unstable();
+            let kids: Vec<String> = kids.iter().map(|(k, c)| format!("[{k},{c}]")).collect();
+            let (reach, comb, paths, ctrl, osc) =
+                self.sums.get(n).map_or((0, 0, 0, 0, false), |s| (s.reach.pairs_len(), s.comb_reach.pairs_len(), s.paths.len(), s.ctrl_in.len(), s.osc));
+            let (nctx, own) = ctxs.get(n.as_str()).copied().unwrap_or_default();
+            writeln!(
+                w,
+                "{{\"k\":\"master\",\"id\":{i},\"ports\":{},\"devices\":{},\"subtree\":{},\"kids\":[{}],\"reach\":{reach},\"comb_reach\":{comb},\"paths\":{paths},\"ctrl_in\":{ctrl},\"osc\":{osc},\"contexts\":{nctx},\"own_s\":{own:.3}}}",
+                lib.ports_of(n),
+                lib.own_devices(n),
+                self.sizes.get(n).copied().unwrap_or(0),
+                kids.join(",")
+            )?;
+        }
+        for l in &self.stats.levels {
+            let m = id.get(l.master.as_str()).map_or(-1, |&i| i as i64);
+            let ph: Vec<String> = l.phase.iter().map(|x| format!("{x:.3}")).collect();
+            writeln!(
+                w,
+                "{{\"k\":\"level\",\"id\":{m},\"depth\":{},\"ctx_clk\":{},\"ctx_reach\":{},\"flattens\":{},\"rounds\":{},\"unconverged\":{},\"devices\":{},\"nets\":{},\"closed\":{},\"opened\":{},\"edges\":{},\"groups\":{},\"latches\":{},\"own_s\":{:.3},\"phase_s\":[{}],\"rss_mb\":{},\"peak_mb\":{}}}",
+                l.depth, l.ctx_clk, l.ctx_reach, l.flattens, l.rounds, l.unconverged, l.devices, l.nets, l.closed, l.opened, l.edges, l.groups, l.latches, l.own, ph.join(","), l.rss, l.peak
+            )?;
+        }
+        let st = &self.stats;
+        let ph: Vec<String> = st.phase.iter().map(|x| format!("{x:.3}")).collect();
+        let (rss, peak) = crate::cone::rss_mb();
+        writeln!(
+            w,
+            "{{\"k\":\"run\",\"masters\":{},\"levels\":{},\"max_devices\":{},\"max_nets\":{},\"opened\":{},\"unconverged\":{},\"probed\":{},\"phase_s\":[{}],\"rss_mb\":{rss},\"peak_mb\":{peak}}}",
+            lib.names().len(), st.cells, st.max_devices, st.max_nets, st.opened, st.unconverged, st.probed, ph.join(",")
+        )
     }
 
     /// Write `--latches` JSON lines for the whole instance tree. Returns the count.

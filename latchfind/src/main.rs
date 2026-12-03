@@ -2,7 +2,7 @@ use latchfind::{analysis, cache::CccCache, cdl, circuit::Circuit, cone, config::
 use std::time::Instant;
 
 const USAGE: &str = "usage: latchfind FILE.cdl... [--top SUBCKT] [--config rules.cfg] --clock CK [--clock WCK]
-                 [--latches OUT.jsonl|-] [--all] [--report] [--timing] [--cache FILE] [--cone]
+                 [--latches OUT.jsonl|-] [--all] [--report] [--timing] [--cache FILE] [--cone] [--hier [--profile FILE]]
   --clock     TOP clock net; CK_t:CK_c declares a differential pair (one root, CK_c inverted)
   --latches   write one JSON line per clocked latch (data / ctrl / storage / out nets)
   --all       also list unclocked bistables (SR latches) in --latches
@@ -15,7 +15,10 @@ const USAGE: &str = "usage: latchfind FILE.cdl... [--top SUBCKT] [--config rules
               config `open = REGEX` always expands matching subckts (PLL/DLL)
   --hier      analyze each subckt once per clock context and reuse it for every
               instance (see src/hier.rs); memory follows the largest level, not
-              the flattened size. --clock names a net of the top cell";
+              the flattened size. --clock names a net of the top cell
+  --profile   with --hier: write per-cell sizes and cost as JSON lines, no
+              names (masters numbered): ports, devices, children, contexts,
+              rounds, time and RSS per level (see Hier::write_profile)";
 
 /// Exit with a message (no panic backtrace for input errors).
 fn fail(e: &str) -> ! {
@@ -32,6 +35,7 @@ fn main() {
     let mut cache_path: Option<String> = None;
     let mut use_cone = false;
     let mut use_hier = false;
+    let mut profile: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -49,6 +53,7 @@ fn main() {
             "--cache" => cache_path = Some(args.next().expect("--cache FILE")),
             "--cone" => use_cone = true,
             "--hier" => use_hier = true,
+            "--profile" => profile = Some(args.next().expect("--profile FILE")),
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return;
@@ -88,6 +93,7 @@ fn main() {
             None => cone::ConeState::default(),
         };
         let want_report = report || latch_out.is_none();
+        hier::PROFILE.store(profile.is_some(), std::sync::atomic::Ordering::Relaxed);
         let h = hier::Hier::run(&lib, top.as_deref(), &cfg, &clocks, &mut cache, &mut state, all, want_report)
             .unwrap_or_else(|e| panic!("{e}"));
         lap("hier", &mut t);
@@ -132,6 +138,11 @@ fn main() {
                 eprintln!("{n} latches -> {p}");
             }
             lap("latches", &mut t);
+        }
+        if let Some(p) = &profile {
+            let mut w = std::io::BufWriter::new(std::fs::File::create(p).unwrap_or_else(|e| fail(&format!("{p}: {e}"))));
+            h.write_profile(&mut w).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
+            eprintln!("profile -> {p}");
         }
         drop(h);
         if let Some(p) = &state_path {
