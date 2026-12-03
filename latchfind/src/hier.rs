@@ -301,7 +301,7 @@ pub struct Hier<'a> {
     chan_ports: FxHashMap<String, Vec<bool>>,
     gate_ports: FxHashMap<String, Vec<bool>>,
     /// Small masters with a channel path between two signal ports (TG, pass gate).
-    pass: std::cell::RefCell<FxHashMap<String, bool>>,
+    pass: std::cell::RefCell<FxHashMap<String, Vec<(u16, u16)>>>,
     /// (master, context, ports that reach a latch control outside) -> result
     memo: FxHashMap<(String, Ctx, Vec<u16>), usize>,
     results: Vec<CellResult>,
@@ -730,22 +730,22 @@ impl<'a> Hier<'a> {
             }
             let b = base(&ckt)?;
             // which closed instances put a value on each net through their box edges
-            let (edges, box_org, unk) = self.box_edges(&ckt);
+            let (sedges, box_org) = self.box_edges(&ckt);
             let nslots = b.roots.len();
             // nets from which a latch control can be reached, here or outside
             let ctrl: Vec<bool> =
                 if self.hook.is_some_and(|h| h.ctrl_only()) { summary::ctrl_reach(&ckt, &self.sums, &ctrl_out) } else { vec![] };
-            // First analysis: clocks cross the closed children through their
-            // summaries in the same traversal (over-approximate: a path that
-            // passes no storage loop), so every child gets its clock context at
-            // once, however often a clock path alternates between devices here
-            // and child cells. Later analyses use the children's exact outputs
-            // (all present together, no alternation left) and settle in a round
-            // or two; the box edges are dropped there so a dynamic latch or a
-            // constant combination inside a child does not stay a clock.
+            // Clocks cross the closed children as signal edges in the same
+            // traversal as the level's devices, so every child gets its clock
+            // context at once, however often a clock path alternates between
+            // devices here and child cells. First analysis: edges from the
+            // summaries (over-approximate: a path that passes no storage loop).
+            // Later ones: a child analyzed in a clock context passes on exactly
+            // what its result says (its clock outputs as edges from the context
+            // ports, with their polarity), and the summary edges only from its
+            // ports that had no clock yet (see `children`).
             let mut lv = LevelSeeds { seeds: b.clone(), nslots };
-            let edges0 = edges.clone();
-            lv.seeds.edges = edges;
+            lv.seeds.edges = summary_edges(&ckt, &sedges, |_| true);
             let mut rounds = 0;
             // which closed instances seeded each net last round
             let mut origin: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
@@ -801,7 +801,7 @@ impl<'a> Hier<'a> {
                 // a value a child put on its own port through a box edge is its
                 // output, not its context (as for values from its last results)
                 let mut og = origin.clone();
-                for (n, v) in box_org.iter().filter(|_| !lv.seeds.edges.is_empty()) {
+                for (n, v) in &box_org {
                     let e = og.entry(*n).or_default();
                     for &i in v {
                         if !e.contains(&i) {
@@ -809,7 +809,7 @@ impl<'a> Hier<'a> {
                         }
                     }
                 }
-                let (next, boxes, org, names) = self.children(&ckt, &rep, &b, &og, &mut data_roots, &own_data, &ctrl)?;
+                let (next, boxes, org, names) = self.children(&ckt, &rep, &b, &og, &sedges, &mut data_roots, &own_data, &ctrl)?;
                 // own time only: the children's levels add theirs themselves
                 ph[4] += tp.elapsed().as_secs_f64() - (self.nested - nested);
                 tp = std::time::Instant::now();
@@ -838,17 +838,8 @@ impl<'a> Hier<'a> {
                     }
                     break (rep, Some(boxes));
                 }
-                let mut next = next;
-                // still moving after two rounds: a clock path through several
-                // larger children, phase settled one child per round; follow
-                // it once more in one traversal, with polarities from the
-                // children (see `probe_edges`)
-                if rounds == 1 && !unk.is_empty() {
-                    // from the base, as the first analysis: the children's
-                    // outputs of last round would pin their stale phases
-                    next = b.clone();
-                    next.edges = self.probe_edges(&ckt, &rep, &edges0, &unk, &ctrl)?;
-                    self.stats.probed += 1;
+                if crate::cone::progress() && (rounds + 1) % 8 == 0 {
+                    round_diag(name, rounds + 1, &ckt, &lv.seeds, &next);
                 }
                 lv.seeds = next;
                 rounds += 1;
@@ -892,115 +883,65 @@ impl<'a> Hier<'a> {
         }
     }
 
-    /// Signal edges through the closed children of a level, from their
-    /// summaries: port pairs joined by a path that passes no storage loop
-    /// (`comb_reach`), with the path polarity where the summary has it (small
-    /// cells), unknown otherwise. Clock propagation follows them in the same
-    /// traversal as the level's own devices, so a clock path that alternates
-    /// between devices here and child cells needs no fixpoint round per step.
-    /// The children are then analyzed in the context this traversal settles.
+    /// Signal edges through each closed child of a level (index into
+    /// `flat.closed`), from its summary: port pairs joined by a path that
+    /// passes no storage loop (`comb_reach`), with the path polarity where the
+    /// summary has it (small cells), unknown otherwise. Clock propagation
+    /// follows them in the same traversal as the level's own devices, so a
+    /// clock path that alternates between devices here and child cells needs no
+    /// fixpoint round per step; once a child is analyzed in a clock context its
+    /// exact outputs replace them (see `children`). Also: which closed
+    /// instances put a value on each net through them.
     #[allow(clippy::type_complexity)]
-    fn box_edges(
-        &self,
-        ckt: &Circuit,
-    ) -> (Vec<(u32, u32, crate::circuit::Pol)>, FxHashMap<u32, Vec<usize>>, Vec<(usize, u16, u16)>) {
+    fn box_edges(&self, ckt: &Circuit) -> (Vec<Vec<(u16, u16, crate::circuit::Pol)>>, FxHashMap<u32, Vec<usize>>) {
         use crate::circuit::Pol;
         let f = &ckt.flat;
-        let mut out = vec![];
-        // edges of unknown polarity: (instance, from port, to port)
-        let mut unk = vec![];
+        let mut out = vec![vec![]; f.closed.len()];
         let mut org: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
-        for &i in &f.closed {
+        for (bi, &i) in f.closed.iter().enumerate() {
             let inst = &f.instances[i];
             if !self.lib.has(&inst.master) || self.cfg.is_blackbox(&inst.master) {
                 continue;
             }
             let Some(s) = self.sums.get(&inst.master) else { continue };
-            let small = self.sizes.get(&inst.master).is_some_and(|&n| n <= crate::cone::SMALL_SUBTREE);
-            for &(a, bp) in &s.comb_reach {
+            // a small pass-through cell (TG) is expanded once a clock reaches
+            // it: carry the clock across in the meantime, so every one on the
+            // path is expanded together
+            let pass = if self.sizes.get(&inst.master).is_some_and(|&n| n <= OPEN_LIMIT) { self.pass_pairs(&inst.master) } else { vec![] };
+            for &(a, bp) in s.comb_reach.iter().chain(&pass) {
                 let (Some(pa), Some(pb)) = (inst.ports.get(a as usize), inst.ports.get(bp as usize)) else { continue };
                 if f.is_supply[pa.1 as usize] || f.is_supply[pb.1 as usize] || pa.1 == pb.1 {
                     continue;
                 }
-                // small cells have signed logic paths (no analog / opaque
-                // influence, as a flat clock propagation): only those count;
-                // larger ones only the unsigned summary
                 let pol = match s.paths.iter().find(|p| p.0 == a && p.1 == bp).map(|p| p.2) {
                     Some(1) => Pol::Pos,
                     Some(2) => Pol::Neg,
                     Some(3) => Pol::Bin,
-                    _ if small => continue,
-                    _ => {
-                        unk.push((i, a as u16, bp as u16));
-                        Pol::Unk
-                    }
+                    _ => Pol::Unk,
                 };
-                out.push((pa.1, pb.1, pol));
+                out[bi].push((a, bp, pol));
                 let v = org.entry(pb.1).or_default();
                 if !v.contains(&i) {
                     v.push(i);
                 }
             }
         }
-        out.sort_unstable_by_key(|e| (e.0, e.1));
-        out.dedup_by_key(|e| (e.0, e.1));
-        (out, org, unk)
+        (out, org)
     }
 
-    /// Box edges again, with the polarity of each unknown one (larger
-    /// children) taken from the child's own analysis of a clock on that one
-    /// input: phase of the output relative to it, or no edge if the clock
-    /// does not come out there. Only for inputs that carry a clock in `rep`.
-    /// Used when a level does not settle in a couple of rounds: without
-    /// polarity a clock path through several large children gets its phase
-    /// one child per round.
-    fn probe_edges(
-        &mut self,
-        ckt: &Circuit,
-        rep: &Report,
-        edges: &[(u32, u32, crate::circuit::Pol)],
-        unk: &[(usize, u16, u16)],
-        ctrl: &[bool],
-    ) -> Result<Vec<(u32, u32, crate::circuit::Pol)>, String> {
+    /// Polarity from port `a` to port `b` of a child: its own analysis with a
+    /// clock (phase +) on `a` alone; `Unk` if the clock does not come out at
+    /// `b` that way, or without a phase.
+    fn probe_pol(&mut self, master: &str, co: Vec<u16>, a: u16, b: u16) -> Result<crate::circuit::Pol, String> {
         use crate::circuit::Pol;
-        let f = &ckt.flat;
-        let mut pol: FxHashMap<(u32, u32), Option<Pol>> = FxHashMap::default();
-        for &(i, a, b) in unk {
-            let inst = &f.instances[i];
-            let (na, nb) = (inst.ports[a as usize].1, inst.ports[b as usize].1);
-            if !rep.clocks.get(&na).is_some_and(|c| c.root != MULTI) {
-                continue;
-            }
-            let master = inst.master.clone();
-            let co: Vec<u16> = if ctrl.is_empty() {
-                vec![]
-            } else {
-                inst.ports.iter().enumerate().filter(|&(_, &(_, p))| !f.is_supply[p as usize] && ctrl[p as usize]).map(|(k, _)| k as u16).collect()
-            };
-            let ctx: Ctx = vec![(a, PortCtx::Clock { slot: 0, phase: Some(true), dynamic: false, from_data: false })];
-            let r = self.child(&master, &ctx, co)?;
-            let p = self.results[r].outputs.iter().find(|o| o.0 == b).and_then(|o| match o.1 {
-                PortOut::Clock { root: RootRef::Ctx(0), phase: Some(true), .. } => Some(Pol::Pos),
-                PortOut::Clock { root: RootRef::Ctx(0), phase: Some(false), .. } => Some(Pol::Neg),
-                PortOut::Clock { root: RootRef::Ctx(0), phase: None, .. } => Some(Pol::Unk),
-                _ => None,
-            });
-            // several instances on the same nets: keep what they agree on
-            let e = pol.entry((na, nb)).or_insert(p);
-            if *e != p {
-                *e = match (*e, p) {
-                    (None, x) | (x, None) => x,
-                    _ => Some(Pol::Unk),
-                };
-            }
-        }
-        Ok(edges
-            .iter()
-            .filter_map(|&(a, b, p)| match pol.get(&(a, b)) {
-                Some(&q) if p == Pol::Unk => q.map(|q| (a, b, q)),
-                _ => Some((a, b, p)),
-            })
-            .collect())
+        let ctx: Ctx = vec![(a, PortCtx::Clock { slot: 0, phase: Some(true), dynamic: false, from_data: false })];
+        let r = self.child(master, &ctx, co)?;
+        self.stats.probed += 1;
+        Ok(match self.results[r].outputs.iter().find(|o| o.0 == b).map(|o| &o.1) {
+            Some(PortOut::Clock { root: RootRef::Ctx(0), phase: Some(true), .. }) => Pol::Pos,
+            Some(PortOut::Clock { root: RootRef::Ctx(0), phase: Some(false), .. }) => Pol::Neg,
+            _ => Pol::Unk,
+        })
     }
 
     /// Closed children to expand into this level: small ones that a clocked
@@ -1262,38 +1203,54 @@ impl<'a> Hier<'a> {
     }
 
     fn pass_through(&self, master: &str) -> bool {
-        if let Some(&b) = self.pass.borrow().get(master) {
-            return b;
+        !self.pass_pairs(master).is_empty()
+    }
+
+    /// Signal port pairs of a master joined by a channel path inside (a TG,
+    /// a pass gate): both directions.
+    fn pass_pairs(&self, master: &str) -> Vec<(u16, u16)> {
+        if let Some(v) = self.pass.borrow().get(master) {
+            return v.clone();
         }
-        let b = self.lib.flatten(Some(master), self.cfg).is_ok_and(|f| {
-            let n = f.net_names.len();
-            let mut uf: Vec<usize> = (0..n).collect();
-            fn root(u: &mut [usize], mut x: usize) -> usize {
-                while u[x] != x {
-                    u[x] = u[u[x]];
-                    x = u[x];
+        let v = self
+            .lib
+            .flatten(Some(master), self.cfg)
+            .map(|f| {
+                let n = f.net_names.len();
+                let mut uf: Vec<usize> = (0..n).collect();
+                fn root(u: &mut [usize], mut x: usize) -> usize {
+                    while u[x] != x {
+                        u[x] = u[u[x]];
+                        x = u[x];
+                    }
+                    x
                 }
-                x
-            }
-            for d in &f.devices {
-                let (a, b) = match d.kind {
-                    DevKind::Mos => (d.pins[0], d.pins[2]),
-                    DevKind::Res => (d.pins[0], d.pins[1]),
-                    DevKind::Cap => continue,
-                };
-                if !f.is_supply[a as usize] && !f.is_supply[b as usize] {
-                    let (ra, rb) = (root(&mut uf, a as usize), root(&mut uf, b as usize));
-                    uf[ra] = rb;
+                for d in &f.devices {
+                    let (a, b) = match d.kind {
+                        DevKind::Mos => (d.pins[0], d.pins[2]),
+                        DevKind::Res => (d.pins[0], d.pins[1]),
+                        DevKind::Cap => continue,
+                    };
+                    if !f.is_supply[a as usize] && !f.is_supply[b as usize] {
+                        let (ra, rb) = (root(&mut uf, a as usize), root(&mut uf, b as usize));
+                        uf[ra] = rb;
+                    }
                 }
-            }
-            let mut seen = FxHashSet::default();
-            let mut ports: Vec<u32> = f.top_ports.iter().copied().filter(|&p| !f.is_supply[p as usize]).collect();
-            ports.sort();
-            ports.dedup();
-            ports.iter().any(|&p| !seen.insert(root(&mut uf, p as usize)))
-        });
-        self.pass.borrow_mut().insert(master.to_string(), b);
-        b
+                let ports: Vec<(u16, u32)> =
+                    f.top_ports.iter().enumerate().filter(|&(_, &p)| !f.is_supply[p as usize]).map(|(k, &p)| (k as u16, p)).collect();
+                let mut v = vec![];
+                for &(a, pa) in &ports {
+                    for &(b, pb) in &ports {
+                        if a != b && pa != pb && root(&mut uf, pa as usize) == root(&mut uf, pb as usize) {
+                            v.push((a, b));
+                        }
+                    }
+                }
+                v
+            })
+            .unwrap_or_default();
+        self.pass.borrow_mut().insert(master.to_string(), v.clone());
+        v
     }
 
     /// Analyze the closed children a clock reaches; return the next seeds of
@@ -1313,6 +1270,7 @@ impl<'a> Hier<'a> {
         rep: &Report,
         base: &Seeds,
         origin: &FxHashMap<u32, Vec<usize>>,
+        sedges: &[Vec<(u16, u16, crate::circuit::Pol)>],
         data_roots: &mut FxHashSet<String>,
         own_data: &FxHashSet<String>,
         ctrl: &[bool],
@@ -1373,7 +1331,6 @@ impl<'a> Hier<'a> {
                 // a value only this child put on the net (its own output) is not its context
                 if rc.is_some() || rep.reach_top[p as usize] {
                     if !in_base.contains(&p)
-                        && ckt.ccc_of[p as usize].is_none()
                         && origin.get(&p).is_some_and(|v| v.iter().all(|&j| j == i))
                     {
                         continue;
@@ -1530,8 +1487,80 @@ impl<'a> Hier<'a> {
             }
             outs[bi] = new_outs;
         }
+        // a child analyzed in a clock context: its clock outputs of a context
+        // root as edges from the context ports of that root (so a later
+        // analysis carries the phase the inputs have then, not the one they had
+        // when the child was analyzed); summary edges from its other ports and
+        // for children not analyzed
+        use crate::circuit::Pol;
+        let mut edges: Vec<(u32, u32, Pol)> = vec![];
+        let mut conv: Vec<FxHashSet<u32>> = vec![FxHashSet::default(); nb];
+        for bi in 0..nb {
+            let inst = &f.instances[f.closed[bi]];
+            let se = &sedges[bi];
+            let (Some((r, _)), Some((ctx, _, _))) = (&result[bi], &last_ctx[bi]) else {
+                for &(a, b, p) in se {
+                    edges.push((inst.ports[a as usize].1, inst.ports[b as usize].1, p));
+                }
+                continue;
+            };
+            let r = *r;
+            let cin: Vec<(u16, u16, Option<bool>)> = ctx
+                .iter()
+                .filter_map(|&(k, c)| if let PortCtx::Clock { slot, phase, .. } = c { Some((k, slot, phase)) } else { None })
+                .collect();
+            let outs_r: Vec<(u16, u16, Option<bool>)> = self.results[r]
+                .outputs
+                .iter()
+                .filter_map(|(k, po)| match po {
+                    PortOut::Clock { root: RootRef::Ctx(s), phase, .. } if !ctx.iter().any(|c| c.0 == *k) => Some((*k, *s, *phase)),
+                    _ => None,
+                })
+                .collect();
+            let master = inst.master.clone();
+            let se_pol: FxHashMap<(u16, u16), Pol> = if outs_r.is_empty() { FxHashMap::default() } else { se.iter().map(|e| ((e.0, e.1), e.2)).collect() };
+            for (k, s, pk) in outs_r {
+                let nk = inst.ports[k as usize].1;
+                for &(j, sj, pj) in &cin {
+                    if sj != s {
+                        continue;
+                    }
+                    let Some(&sp) = se_pol.get(&(j, k)) else { continue };
+                    let nj = inst.ports[j as usize].1;
+                    let pol = match (pj, pk) {
+                        (Some(a), Some(b)) => {
+                            if a == b {
+                                Pol::Pos
+                            } else {
+                                Pol::Neg
+                            }
+                        }
+                        (Some(_), None) => Pol::Unk,
+                        (None, _) if sp != Pol::Unk => sp,
+                        (None, _) => {
+                            let co: Vec<u16> = if ctrl.is_empty() {
+                                vec![]
+                            } else {
+                                inst.ports.iter().enumerate().filter(|&(_, &(_, p))| !sup[p as usize] && ctrl[p as usize]).map(|(x, _)| x as u16).collect()
+                            };
+                            self.probe_pol(&master, co, j, k)?
+                        }
+                    };
+                    edges.push((nj, nk, pol));
+                    conv[bi].insert(nk);
+                }
+            }
+            let f = &ckt.flat;
+            let inst = &f.instances[f.closed[bi]];
+            for &(a, b, p) in se {
+                if !ctx.iter().any(|&(k, c)| k == a && !matches!(c, PortCtx::Reached)) {
+                    edges.push((inst.ports[a as usize].1, inst.ports[b as usize].1, p));
+                }
+            }
+        }
         // next seeds from each child's final outputs, in instance order
         let mut next = base.clone();
+        next.edges = merge_edges(edges);
         let mut org: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
         let mut reach_set: FxHashSet<u32> = next.reach.iter().copied().collect();
         let mut dyn_set: FxHashSet<u32> = next.dynamic.iter().copied().collect();
@@ -1560,7 +1589,9 @@ impl<'a> Hier<'a> {
                                 }
                             }
                         };
-                        next.clocks.push((p, Clk { root: ri, phase }));
+                        if !conv[bi].contains(&p) {
+                            next.clocks.push((p, Clk { root: ri, phase }));
+                        }
                     }
                     Out::Multi => next.clocks.push((p, Clk { root: MULTI, phase: None })),
                     Out::Reached => {
@@ -2118,4 +2149,87 @@ impl<'a> Hier<'a> {
         }
         s
     }
+}
+
+/// Edges of several children on the same pair of nets: one, with the
+/// polarity they agree on (unknown if not).
+fn merge_edges(mut e: Vec<(u32, u32, crate::circuit::Pol)>) -> Vec<(u32, u32, crate::circuit::Pol)> {
+    use crate::circuit::Pol;
+    e.sort_unstable_by_key(|x| (x.0, x.1));
+    let mut out: Vec<(u32, u32, Pol)> = Vec::with_capacity(e.len());
+    for x in e {
+        match out.last_mut() {
+            Some(l) if l.0 == x.0 && l.1 == x.1 => {
+                if l.2 != x.2 {
+                    l.2 = Pol::Unk;
+                }
+            }
+            _ => out.push(x),
+        }
+    }
+    out
+}
+
+/// The summary edges of the closed children `keep` selects, on nets.
+fn summary_edges(
+    ckt: &Circuit,
+    sedges: &[Vec<(u16, u16, crate::circuit::Pol)>],
+    keep: impl Fn(usize) -> bool,
+) -> Vec<(u32, u32, crate::circuit::Pol)> {
+    let f = &ckt.flat;
+    let mut e = vec![];
+    for (bi, se) in sedges.iter().enumerate().filter(|x| keep(x.0)) {
+        let inst = &f.instances[f.closed[bi]];
+        for &(a, b, p) in se {
+            e.push((inst.ports[a as usize].1, inst.ports[b as usize].1, p));
+        }
+    }
+    merge_edges(e)
+}
+
+/// `--timing`: what still changes in a level that has not settled after
+/// `round` rounds (paste-able for a report).
+fn round_diag(name: &str, round: usize, ckt: &Circuit, old: &Seeds, new: &Seeds) {
+    let nm = |n: u32| ckt.flat.net_names[n as usize].to_string();
+    let fmt = |s: &Seeds, c: &Clk| {
+        let r = if c.root == MULTI { "MULTI".to_string() } else { s.roots.get(c.root).cloned().unwrap_or_default() };
+        format!("{r}{}", match c.phase { Some(true) => "+", Some(false) => "-", None => "?" })
+    };
+    let oc: FxHashMap<u32, Vec<String>> = old.clocks.iter().fold(FxHashMap::default(), |mut m, (n, c)| {
+        m.entry(*n).or_insert_with(Vec::new).push(fmt(old, c));
+        m
+    });
+    let nc: FxHashMap<u32, Vec<String>> = new.clocks.iter().fold(FxHashMap::default(), |mut m, (n, c)| {
+        m.entry(*n).or_insert_with(Vec::new).push(fmt(new, c));
+        m
+    });
+    let mut ch: Vec<String> = vec![];
+    let mut nets: Vec<u32> = oc.keys().chain(nc.keys()).copied().collect();
+    nets.sort_unstable();
+    nets.dedup();
+    let mut n_ch = 0;
+    for n in nets {
+        let (a, b) = (oc.get(&n), nc.get(&n));
+        if a != b {
+            n_ch += 1;
+            if ch.len() < 8 {
+                ch.push(format!("{} {:?}->{:?}", nm(n), a.cloned().unwrap_or_default(), b.cloned().unwrap_or_default()));
+            }
+        }
+    }
+    let ed: Vec<String> = new
+        .edges
+        .iter()
+        .filter(|e| !old.edges.contains(e))
+        .take(6)
+        .map(|e| format!("{}->{} {:?}", nm(e.0), nm(e.1), e.2))
+        .collect();
+    let n_ed = new.edges.iter().filter(|e| !old.edges.contains(e)).count() + old.edges.iter().filter(|e| !new.edges.contains(e)).count();
+    let rd: usize = new.reach.iter().filter(|n| !old.reach.contains(n)).count() + old.reach.iter().filter(|n| !new.reach.contains(n)).count();
+    let dd: usize = new.dynamic.iter().filter(|n| !old.dynamic.contains(n)).count() + old.dynamic.iter().filter(|n| !new.dynamic.contains(n)).count();
+    eprintln!(
+        "[hier] {name} round {round} not settled: {n_ch} clock nets, {n_ed} child edges, {rd} reached, {dd} dynamic changed; e.g. {} | edges {}",
+        ch.join(", "),
+        ed.join(", ")
+    );
 }
