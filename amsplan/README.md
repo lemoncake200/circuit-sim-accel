@@ -51,7 +51,7 @@ analyze + partition + generate가 약 6초이며, 거의 전부 latchfind 분석
 ## mlsweb (브라우저 모드)
 
 `mlsgui`와 같은 화면(`../gui/ui/`)과 같은 명령을 일반 브라우저로 씁니다. Tauri 창을 띄울 수 없는 RHEL 7
-(WebKitGTK 2.20)용이고, std만 쓰므로 glibc 외에 시스템 라이브러리가 필요 없습니다.
+(WebKitGTK 2.20)용 **임시 방편**이고(RHEL 8.1 이주 후 삭제 예정, 주 GUI는 `mlsgui`), std만 쓰므로 glibc 외에 시스템 라이브러리가 필요 없습니다.
 
 ```
 cargo +1.88.0 build --locked --release      # target/release/mlsweb도 같이 생김

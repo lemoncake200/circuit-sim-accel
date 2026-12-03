@@ -47,6 +47,11 @@ ci/crates.sh backend                                        # 저장소 루트�
 
 #### RHEL 7.6에서 쓰기
 
+> **임시 지원**입니다. 사내는 RHEL 8.1로 완전히 옮길 예정이므로 주 GUI는 Tauri 창(`mlsgui`)이고,
+> 아래의 `mlsweb`과 CI `el7` job은 그때까지만 둡니다. 7.6 전용 기능은 더 늘리지 않습니다.
+> 이주가 끝나면 `amsplan/src/bin/mlsweb.rs`, `amsplan/tests/mlsweb.rs`, `ci/el7.sh`, CI `el7` job,
+> `ci/env.sh`의 `EL7_*`, 이 절을 지우면 됩니다 (`amsplan::app`과 `ui/`는 Tauri가 계속 씀).
+
 | 구성 요소 | RHEL 7.6 | 근거 |
 | --- | --- | --- |
 | `latchfind`, `pulsefind`, `amsplan`, `skillview` (CLI) | 가능. 단, **glibc 2.17에서 빌드한 바이너리**만 | CI `el7` job: CentOS 7.6.1810 (glibc 2.17, gcc 4.8.5)에서 rustc 1.88.0으로 build + test, release 바이너리의 glibc symbol 버전 검사 |

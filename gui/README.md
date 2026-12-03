@@ -36,7 +36,7 @@ RHEL 7.6의 WebKitGTK는 `webkitgtk4-2.20.5`입니다. wry 0.24가 `webkit2gtk` 
 멈추고, 다른 곳에서 빌드한 바이너리도 실행되지 않습니다 (RHEL 7.7은 2.22.7이라 역시 불가, 7.9는 2.28.2).
 Tauri v1의 더 옛 버전으로 내리는 것은 유지보수가 끝난 webkit 바인딩에 묶이는 일이라 하지 않았습니다.
 
-대신 같은 `ui/`를 `mlsweb`(`../amsplan`의 바이너리)이 127.0.0.1의 HTTP로 서비스하고, RHEL 7.6의
+RHEL 8.1로 완전히 옮길 때까지의 **임시 방편**으로, 같은 `ui/`를 `mlsweb`(`../amsplan`의 바이너리)이 127.0.0.1의 HTTP로 서비스하고, RHEL 7.6의
 Firefox ESR로 엽니다. `ui/app.js`는 `window.__TAURI__`가 없으면 자동으로 HTTP로 호출합니다.
 사용법: [../amsplan/README.md](../amsplan/README.md#mlsweb-브라우저-모드).
 
