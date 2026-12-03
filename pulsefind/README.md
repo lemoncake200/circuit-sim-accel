@@ -58,7 +58,7 @@ cargo test
 ## `--hier`: full chip (subckt별 분석, instance마다 재사용)
 
 기본(flat) 실행은 netlist 전체를 펼치므로 메모리가 MOS 수에 비례합니다 (아래 측정에서 MOS 1개당
-약 1 KB, 사내 칩 MOS 2.25억 개면 약 230 GB로 추정). 또 같은 pulse generator가 instance마다 따로
+약 1 KB, MOS 2억 개 규모면 200 GB 이상으로 추정). 또 같은 pulse generator가 instance마다 따로
 검출됩니다. Full chip은 `--hier`로 돌립니다:
 
 ```

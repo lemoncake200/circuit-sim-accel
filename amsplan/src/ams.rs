@@ -4,7 +4,7 @@
 //! - Environment-neutral output, always written: `plan.json` (the choice),
 //!   `partition.json` (analog instances, boundary, supplies), `setup.json` (all
 //!   values the templates see) and the analog netlist (`analog.cdl`).
-//! - Everything simulator/company specific (PrimeSim AMS, FAS cosim, VCS elab
+//! - Everything simulator/site specific (PrimeSim AMS, FAS cosim, VCS elab
 //!   options, tool paths, Verilog naming of the MLS models, supply voltages)
 //!   lives in an *environment directory*: `env.json` + templates. Swapping that
 //!   directory is the only change needed to adapt the output to a site. See
@@ -118,7 +118,7 @@ impl VerilogNaming {
 /// `env.json` in an environment directory.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EnvConfig {
-    /// Free text shown in the GUI, e.g. "example (generic)" or "company PrimeSim 2024".
+    /// Free text shown in the GUI, e.g. "example (generic)" or "site PrimeSim flow".
     pub name: String,
     /// Site variables available to templates: tool paths, options, engine lines.
     #[serde(default)]

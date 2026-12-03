@@ -19,9 +19,9 @@ MLS(CDL을 Verilog 모델로 변환한 것) 기반 분할로 DRAM full-chip 아�
 
 **무엇을 찾지 않거나 찾을 수 없는지**는 [탐지 범위와 한계](#탐지-범위와-한계)에 회로 종류별로 정리했습니다.
 
-사내 적용: 사내 LLM용 작업 가이드는 [docs/inhouse-llm-guide.md](docs/inhouse-llm-guide.md), 문제 보고는
-[docs/issue-guide.md](docs/issue-guide.md)를 보세요. 사내에는 GitHub 접근이 없으므로 이슈는 손으로 옮겨 적을 수
-있는 20줄 이하의 짧은 형식입니다 (GitHub 이슈 양식도 같은 형식).
+사용 환경에 맞추기: 로컬 LLM용 작업 가이드는 [docs/llm-guide.md](docs/llm-guide.md), 문제 보고는
+[docs/issue-guide.md](docs/issue-guide.md)를 보세요. GitHub에 접근할 수 없는 환경에서도 손으로 옮겨 적을 수
+있도록 이슈는 20줄 이하의 짧은 형식입니다 (GitHub 이슈 양식도 같은 형식).
 
 ## 사용법
 
@@ -56,9 +56,9 @@ ci/crates.sh backend release                                # 같은 일을 --re
 
 #### RHEL 7.6에서 쓰기
 
-> **임시 지원**입니다. 사내는 RHEL 8.1로 완전히 옮길 예정이므로 주 GUI는 Tauri 창(`mlsgui`)이고,
-> 아래의 `mlsweb`과 CI `el7` job은 그때까지만 둡니다. 7.6 전용 기능은 더 늘리지 않습니다.
-> 이주가 끝나면 `amsplan/src/bin/mlsweb.rs`, `amsplan/tests/mlsweb.rs`, `ci/el7.sh`, CI `el7` job,
+> **임시 지원**입니다. 주 대상은 RHEL 8이므로 주 GUI는 Tauri 창(`mlsgui`)이고,
+> 아래의 `mlsweb`과 CI `el7` job은 RHEL 7 지원이 필요 없어질 때까지만 둡니다. 7.6 전용 기능은 더 늘리지 않습니다.
+> 그때 `amsplan/src/bin/mlsweb.rs`, `amsplan/tests/mlsweb.rs`, `ci/el7.sh`, CI `el7` job,
 > `ci/env.sh`의 `EL7_*`, 이 절을 지우면 됩니다 (`amsplan::app`과 `ui/`는 Tauri가 계속 씀).
 
 | 구성 요소 | RHEL 7.6 | 근거 |
@@ -67,7 +67,7 @@ ci/crates.sh backend release                                # 같은 일을 --re
 | `mlsweb` (GUI 화면을 브라우저로) | 가능 | 같은 `el7` job에서 build + HTTP 테스트. 화면은 Chromium으로만 확인했고 RHEL 7.6의 Firefox ESR에서는 아직 확인 안 함 |
 | `mlsgui` (Tauri 창) | **불가** | Tauri v1.8이 WebKitGTK(`javascriptcoregtk-4.0`) 2.24 이상을 요구하는데 RHEL 7.6은 `webkitgtk4-2.20.5` (7.7은 2.22.7, 7.9는 2.28.2) |
 | SKILL 패키지 (`skillview/skill`) | 영향 없음 | Virtuoso 안에서 실행. Virtuoso IC23.1 자체의 RHEL 7 지원 여부는 Cadence 지원 표 기준 |
-| Python 스크립트 (`*/benches/gen_*.py`) | Python 3.6 이상 필요 | RHEL 7.6 기본 `python`은 2.7. 사내 Python 3.11로 실행. 정적 분석(vermin)으로만 확인 |
+| Python 스크립트 (`*/benches/gen_*.py`) | Python 3.6 이상 필요 | RHEL 7.6 기본 `python`은 2.7. 따로 설치한 Python 3으로 실행. 정적 분석(vermin)으로만 확인 |
 
 - **RHEL 8에서 빌드한 바이너리(`mls-rhel8-x86_64`)는 RHEL 7에서 실행되지 않습니다** (`GLIBC_2.18 not found` 같은
   오류). GitHub Actions의 `mls-rhel7-x86_64` artifact를 쓰거나 RHEL 7.6에서 직접 빌드합니다.
@@ -75,7 +75,7 @@ ci/crates.sh backend release                                # 같은 일을 --re
 - RHEL 7.6에서 직접 빌드: rustup + rustc 1.88.0은 glibc 2.17에서 동작하고(CI에서 7.6 컨테이너 안에서 실행),
   링커로 `gcc`만 있으면 됩니다 (`yum install gcc`). 저장소 루트에서 `ci/crates.sh backend` 후
   crate마다 `cargo +1.88.0 build --locked --release`. GUI 대신 `amsplan` crate의 `mlsweb`을 씁니다.
-- RHEL 7.6의 오래된 CA 목록 때문에 rustup / crates.io 프록시의 HTTPS가 실패하면 사내 프록시 CA를
+- RHEL 7.6의 오래된 CA 목록 때문에 rustup / crates.io 프록시의 HTTPS가 실패하면 그 프록시의 CA를
   `/etc/pki/ca-trust/source/anchors/`에 넣고 `update-ca-trust`를 실행합니다 (CI에서는 crate를 밖에서 받고
   컨테이너 안에서 offline으로 빌드해서 이 문제를 피했습니다).
 - docker가 있는 머신에서 같은 검사를 그대로 돌리려면 `ci/el7.sh` (CentOS 7.6.1810 이미지, `ci/env.sh`의 `EL7_*`).
@@ -121,7 +121,7 @@ latchfind $N --clock CK --latches latches.jsonl --hier --cache chip.cache --timi
 | `--all` | `--latches`에 clock 없는 bistable(SR latch)도 포함 |
 | `--report` | loop / clock 리포트 출력 (`--latches`가 없으면 기본). `(mode: ...)` 표시는 정적 입력(POL/mode pin)에 따라 one-shot과 latch가 바뀌는 loop |
 | `--hier` | subckt마다 자기 층만 만들어 clock 문맥별로 한 번 분석하고 instance마다 재사용 (펼치지 않음, port를 통해 clock / latch graph는 이어짐). **full chip은 이 모드를 권장**. `--clock`은 top cell의 net. 시험 netlist와 red-team 사례 전부에서 full flatten과 같은 결과 |
-| `--cone` | clock이 닿는 instance만 펼침. 반복 블록 안까지 clock이 들어가면 거의 전부 펼쳐 메모리가 큼 (사내 칩 약 100 GB); `--hier` 사용 |
+| `--cone` | clock이 닿는 instance만 펼침. 반복 블록 안까지 clock이 들어가면 거의 전부 펼쳐 메모리가 큼 (MOS 수억 개 규모에서 수십~100 GB 이상); `--hier` 사용 |
 | `--cache FILE` | CCC 진리표 cache. 다음 실행에 같은 FILE을 주면 바뀐 cell만 다시 계산 (증분 갱신). `--hier` / `--cone`과 함께면 `FILE.cone`에 cell 요약도 저장 |
 | (경고) | `[warn] N oscillating loop(s) not reached from --clock`: 주어진 clock에서 닿지 않는 발진 loop(링 발진기, 다른 핀 기준의 PLL VCO 등) 목록. clock root로 쓰지 않으므로, clock 원천이면 그 net 하나를 `--clock`에 추가. `--hier`에서는 clock이 닿지 않는 cell 안은 분석하지 않아 그 안의 발진기는 목록에 없음 |
 | `--timing` | 단계별 시간, RSS(현재/peak, MB), `[summary]` / `[hier]` 진행 줄(10초마다 현재 cell, 2초 넘는 cell 요약과 5초 넘는 cell 분석은 따로 한 줄, 소자 20만 개 이상이거나 닫힌 child가 2만 개 이상인 계층은 패스마다 분석 시작 전에 이름·크기 한 줄) 또는 `[cone]` 라운드별 진행(메모리 부족으로 죽어도 직전 라운드까지 남음), `[cache]` 줄을 stderr에 출력. `--hier`는 끝에 `[hier] steps:`(flatten / build / analyze / opens / children / finish 단계별 합계 시간)와 자기 시간이 가장 긴 계층 12개(`[hier] own time`: 소자, net, 닫힌 child, flatten 횟수, 라운드)를 출력 (이슈에 첨부) |
@@ -184,7 +184,7 @@ csaForm()           ; 목록 + 버튼 form
 
 storage / ctrl / data / out net과 clock tree가 역할별 색으로 표시됩니다. lib/view 이름, CDL과 회로도의
 이름 차이(`XI0` ↔ `I0`, `A<3>` ↔ `A[3]`), 하이라이트 layer는 `skillview/skill/csaConfig.il`에서만 바꿉니다.
-SKILL 쪽은 Virtuoso 없이 작성되어 사내 확인이 필요합니다 ([skillview/README.md](skillview/README.md)).
+SKILL 쪽은 Virtuoso 없이 작성되어 실제 Virtuoso에서의 확인이 필요합니다 ([skillview/README.md](skillview/README.md)).
 
 ### 6. amsplan: target cell → analog 영역 → AMS setup
 
@@ -224,10 +224,10 @@ mlsweb --env /path/to/site_env      # 출력된 http://127.0.0.1:PORT/#t=... 를
 
 ### 8. 문제 보고 (이슈)
 
-사내에서는 GitHub에 접근할 수 없으므로, 이슈는 손으로 옮겨 적을 수 있게 **20줄 이하**의 한 글자 키 형식
+GitHub에 접근할 수 없는 환경에서도 손으로 옮겨 적을 수 있게, 이슈는 **20줄 이하**의 한 글자 키 형식
 (`T` 도구와 증상, `C` 명령, `G` 실제 결과, `W` 기대 결과, `N` 합성 netlist ...)으로 씁니다.
 형식과 예: [docs/issue-guide.md](docs/issue-guide.md). 밖에서 GitHub "New issue" → "문제 보고"에 옮겨 적습니다.
-사내 LLM도 같은 형식으로 만듭니다 ([docs/inhouse-llm-guide.md](docs/inhouse-llm-guide.md)).
+로컬 LLM도 같은 형식으로 만듭니다 ([docs/llm-guide.md](docs/llm-guide.md)).
 
 ## 탐지 범위와 한계
 
@@ -316,7 +316,7 @@ ctrl의 `inverted: null`로만, pulse 조건과 폭은 pulsefind의 `root` recor
 - 같은 master가 instance마다 다른 clock 문맥을 받으면 문맥 수만큼 분석합니다 (stress의 decoder master 하나가 200 instance에 432 문맥).
 - 층 하나는 펼칠 자식이 생길 때마다 통째로 다시 flatten / build합니다.
 - pulsefind `--data-budget`(기본 20000)에 닿은 층은 data pulse가 빠질 수 있습니다 (`[pulsefind] warning:`에 층 이름).
-- 실칩 시간 / RSS는 합성 netlist 측정에서 추정한 것입니다. 자세히: [latchfind/README.md](latchfind/README.md).
+- 실제 full chip의 시간 / RSS는 합성 netlist 측정에서 추정한 것입니다. 자세히: [latchfind/README.md](latchfind/README.md).
 
 ## CI
 
@@ -338,5 +338,5 @@ ctrl의 `inverted: null`로만, pulse 조건과 폭은 pulsefind의 `root` recor
 
 `dnf`/`yum` 설치는 미러 오류에 대비해 3번까지 다시 시도합니다. Rocky 8 job은 mirrorlist 대신 Rocky CDN(`dl.rockylinux.org`)을 씁니다 (mirrorlist가 느린 미러를 주면 3분 넘게 걸렸음). 같은 branch에 새 commit이 올라오면 이전 실행은 취소됩니다.
 
-같은 스크립트를 회사 머신에서 직접 실행할 수 있습니다: `ci/crates.sh all`, `ci/gui-smoke.sh gui/target/release/mlsgui`.
+같은 스크립트를 대상 머신에서 직접 실행할 수 있습니다: `ci/crates.sh all`, `ci/gui-smoke.sh gui/target/release/mlsgui`.
 툴체인 버전과 패키지 이름: `ci/env.sh`.

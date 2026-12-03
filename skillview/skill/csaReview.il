@@ -21,7 +21,7 @@
 ;; without the IC23.1 SKILL references (they are behind Cadence Support login).
 ;; Plain SKILL (lists, tables, strings, file I/O) is standard. Virtuoso calls
 ;; were checked against public Cadence forum examples (mostly IC6.1.x) and the
-;; in-house IC23.1 report in issue #29; calls marked [unverified in IC23.1]
+;; IC23.1 report in issue #29; calls marked [unverified in IC23.1]
 ;; still need a check in the local documentation (cdnshelp). Each Virtuoso call
 ;; is wrapped in errset() so a mismatch prints a message instead of aborting.
 ;; The list of what to check is in ../README.md.

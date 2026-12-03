@@ -146,7 +146,7 @@ window 검사는 입력 <= 12개 / loop net <= 10개. MSRV 1.88; 의존성 하�
 
 `--cone`은 clock이 닿는 instance를 결국 펼칩니다. DRAM full chip은 같은 블록(mat, sense amp 열,
 decoder)이 수없이 반복되고 clock(SAE 등)이 그 안까지 들어가므로, cone이 거의 전부를 펼쳐
-flatten 크기만큼 메모리를 씁니다 (사내 칩: MOS 2.25억 개, 약 100 GB). `--hier`(`src/hier.rs`)는
+flatten 크기만큼 메모리를 씁니다 (MOS 수억 개 규모에서 수십~100 GB 이상). `--hier`(`src/hier.rs`)는
 펼치지 않습니다.
 
 - 각 master를 **자기 층만** 만들고(자식은 닫힌 상자), 부모가 그 port에서 보는 clock(root, 위상,
@@ -232,7 +232,7 @@ flatten 16.5 s, build 3.8 s, analyze 9.6 s, opens 16.1 s, children 12.0 s, finis
 `[hier]` 줄(분석한 (master, 문맥) 수, 가장 큰 층의 소자 / net 수, 펼친 작은 자식 수)을 출력합니다.
 `--cache FILE`을 주면 cell 요약을 `FILE.cone`에 저장해 다음 실행에 재사용합니다.
 
-### `--profile FILE`: 실칩 모양을 숫자로 받아오기
+### `--profile FILE`: 실제 netlist 모양을 숫자로 받아오기
 
 `--hier`와 함께 쓰면 cell별 크기와 비용을 JSON 줄로 씁니다 (pulsefind `--hier`에도 같은 옵션).
 **이름은 없습니다**: master는 정의 순서의 번호로만 나옵니다.
@@ -249,13 +249,13 @@ latchfind chip.cdl --config chip.rules --clock CK --hier --latches out.jsonl --t
 python3 benches/profile_report.py chip.profile        # 시간 / RSS가 몰린 층, 문맥이 많은 master, 크기 분포
 ```
 
-사내 결과를 그대로 받을 수 없으므로, 이 파일(또는 `profile_report.py` 출력)을 받으면 같은 분포의
-합성 netlist를 만들어 재현합니다. 계층 모양(자식 수, port 수)은 이름 없이도 드러나므로 반출 규정에
-맞는지 먼저 확인해 주십시오.
+실제 netlist 결과를 그대로 받을 수 없으므로, 이 파일(또는 `profile_report.py` 출력)을 받으면 같은 분포의
+합성 netlist를 만들어 재현합니다. 계층 모양(자식 수, port 수)은 이름 없이도 드러나므로 공개해도 되는지
+먼저 확인해 주십시오.
 
-### 실칩 모양 stress (`benches/gen_stress.py`)
+### 대형 peri 모양 stress (`benches/gen_stress.py`)
 
-실칩에서 보고된 구조를 한 peri 층에 모은 생성기입니다: 직접 소자 2만 5천, 닫힌 자식 5,800개, 모든
+DRAM peri에서 흔한 구조를 한 층에 모은 생성기입니다: 직접 소자 2만 5천, 닫힌 자식 5,800개, 모든
 입력이 모든 출력에 닿는 decoder 자식, 넓은 bus repeater, 분주 카운터(자식 cell 안 / 층에 직접 쓴 DFF +
 INV), enable ring oscillator, TG clock mux, ICG, 여러 clock에 물린 같은 master(문맥 다수), 자기 자식을
 가진 sub-block(8bit bus 40개 = 320 bit가 지나가는 DQ 블록 모양, `--mesh`면 parity tree로 모든 bit가
@@ -301,7 +301,7 @@ INV), enable ring oscillator, TG clock mux, ICG, 여러 clock에 물린 같은 m
   거쳐야 하기 때문입니다 (확인: 12단에서 11 round).
 - 같은 master가 instance마다 다른 문맥을 받으면 문맥 수만큼 분석합니다. 기본 stress에서 decoder
   master 하나가 200 instance에 432 문맥(round 사이의 중간 문맥 포함)입니다. 작은 cell이면 문제가
-  안 되지만 큰 cell이면 문맥 수 x 크기입니다. `--profile`의 master별 `contexts`로 실칩에서 확인합니다.
+  안 되지만 큰 cell이면 문맥 수 x 크기입니다. `--profile`의 master별 `contexts`로 실제 netlist에서 확인합니다.
 - 층 하나는 펼칠 자식이 생길 때마다 통째로 다시 flatten / build합니다 (펼침 단계 수 x 층 크기).
 
 ## 성능 (flat, release 빌드, 이 컨테이너)

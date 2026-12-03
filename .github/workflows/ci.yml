@@ -1,8 +1,8 @@
-# Build + test with the company toolchain (rustc 1.88.0) on an RHEL 8
+# Build + test with the target toolchain (rustc 1.88.0) on an RHEL 8
 # compatible system (Rocky Linux 8, glibc 2.28, WebKitGTK 4.0) and an RHEL 7.6
 # compatible one (CentOS 7.6.1810, glibc 2.17; backend + mlsweb, no Tauri GUI).
 # Versions and package names live in ci/env.sh; the steps are plain scripts in ci/
-# so the same commands can be run by hand on a company machine.
+# so the same commands can be run by hand on a target machine.
 #
 # Speed: the Rocky 8 and CentOS 7.6 jobs test in the release profile, so one
 # optimized build serves both the tests and the packaged binaries; the Ubuntu
@@ -150,7 +150,7 @@ jobs:
           retention-days: 30
 
   # GitHub Releases, so the two packages can be downloaded from one page
-  # (the company copies files by hand; Actions artifacts expire and need a login).
+  # (Actions artifacts expire and need a login).
   #   push to main -> release "latest" is replaced (tag `latest` moves to the commit)
   #   push a tag v* -> a permanent release with that name
   # Not run on pull requests (PRs only need the build/test jobs).

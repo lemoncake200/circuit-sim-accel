@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Stress netlist for `--hier` performance: the structures seen on the real chip.
+"""Stress netlist for `--hier` performance: structures common in large DRAM peripherals.
 
-Built from what in-house runs reported (2026-12-02/03), to find time and RSS
-problems before they show up there:
+Built to find time and RSS problems before they show up on real netlists:
 
 - a peripheral top cell with many devices of its own (`--direct`) and thousands
   of closed child instances (`--children`) of a few hundred masters
