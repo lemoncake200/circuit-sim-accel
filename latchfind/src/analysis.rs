@@ -96,7 +96,7 @@ impl Loop {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Clk {
     pub root: usize, // usize::MAX = several roots
     pub phase: Option<bool>,
@@ -221,7 +221,7 @@ pub fn analyze_with(ckt: &Circuit, top_clocks: &[String], derived: &[Derived]) -
 /// nets only known to be reached from a clock (for oscillator detection).
 /// `--clock` specs give one root per spec; hierarchical analysis (`hier.rs`)
 /// seeds a cell's ports with the clocks its parent sees there.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Seeds {
     pub roots: Vec<String>,
     pub clocks: Vec<(u32, Clk)>,
@@ -268,57 +268,82 @@ fn root_index(roots: &mut Vec<String>, name: String) -> usize {
 }
 
 /// `analyze_with` from explicit seeds.
-pub fn analyze_seeded(ckt: &Circuit, seeds: &Seeds, derived: &[Derived]) -> Report {
-    let nn = ckt.flat.net_names.len();
-    // ------------------------------------------------ 1. coarse SCCs
-    // Loop structure is computed on *logic* edges only: edges leaving an analog
-    // node (RC / loop-filter node, opaque or diode-connected CCC) are cut. They
-    // still count for clock-influence reachability (PLL detection).
-    let analog = ckt.analog_nets();
-    let adj: Vec<Vec<u32>> = (0..nn)
-        .map(|n| {
-            if analog[n] {
-                return vec![];
+/// What does not depend on the seeds: the loops (SCCs of the logic graph) and
+/// each one's window check. A `--hier` level is analyzed again for each round
+/// of its children's outputs; this is computed once per level.
+pub struct Structure {
+    loops: Vec<Loop>,
+    loop_of: Vec<Option<usize>>,
+    #[allow(clippy::type_complexity)]
+    window: Vec<(Verdict, Vec<u32>, Vec<(u32, u32, Pol)>, bool, bool, Vec<u8>)>,
+}
+
+impl Structure {
+    pub fn new(ckt: &Circuit) -> Structure {
+        let nn = ckt.flat.net_names.len();
+        // ------------------------------------------------ 1. coarse SCCs
+        // Loop structure is computed on *logic* edges only: edges leaving an analog
+        // node (RC / loop-filter node, opaque or diode-connected CCC) are cut. They
+        // still count for clock-influence reachability (PLL detection).
+        let analog = ckt.analog_nets();
+        let adj: Vec<Vec<u32>> = (0..nn)
+            .map(|n| {
+                if analog[n] {
+                    return vec![];
+                }
+                let mut v: Vec<u32> =
+                    ckt.out_adj[n].iter().filter(|&&e| !ckt.influence_only[e]).map(|&e| ckt.edges[e].to).collect();
+                v.sort();
+                v.dedup();
+                v
+            })
+            .collect();
+        let mut loops = vec![];
+        let mut loop_of = vec![None; nn];
+        for comp in tarjan(&adj) {
+            if comp.len() < 2 {
+                continue; // self loops are handled as diode/analog hints
             }
-            let mut v: Vec<u32> =
-                ckt.out_adj[n].iter().filter(|&&e| !ckt.influence_only[e]).map(|&e| ckt.edges[e].to).collect();
-            v.sort();
-            v.dedup();
-            v
-        })
-        .collect();
-    let mut loops = vec![];
-    let mut loop_of = vec![None; nn];
-    for comp in tarjan(&adj) {
-        if comp.len() < 2 {
-            continue; // self loops are handled as diode/analog hints
+            let mut nets = comp;
+            nets.sort();
+            for &n in &nets {
+                loop_of[n as usize] = Some(loops.len());
+            }
+            loops.push(Loop {
+                parity: parity(ckt, &nets),
+                nets,
+                verdict: Verdict::Undetermined,
+                window_inputs: vec![],
+                synth: vec![],
+                oscillator: false,
+                osc_from_top: false,
+                divider: false,
+                counter: false,
+                cores: vec![],
+                sampled: false,
+                config_osc: false,
+            });
         }
-        let mut nets = comp;
-        nets.sort();
-        for &n in &nets {
-            loop_of[n as usize] = Some(loops.len());
-        }
-        loops.push(Loop {
-            parity: parity(ckt, &nets),
-            nets,
-            verdict: Verdict::Undetermined,
-            window_inputs: vec![],
-            synth: vec![],
-            oscillator: false,
-            osc_from_top: false,
-            divider: false,
-            counter: false,
-            cores: vec![],
-            sampled: false,
-            config_osc: false,
-        });
+        // identical loops (same window shape) share one simulation
+        let mut memo: crate::fx::FxHashMap<Vec<u8>, WindowResult> = Default::default();
+        let window = (0..loops.len()).map(|li| window_check(ckt, &loops[li].nets, &loop_of, li, &analog, &mut memo)).collect();
+        Structure { loops, loop_of, window }
     }
-    // ------------------------------------------------ 2. window check
-    // identical loops (same window shape) share one simulation
-    let mut memo: crate::fx::FxHashMap<Vec<u8>, WindowResult> = Default::default();
+}
+
+pub fn analyze_seeded(ckt: &Circuit, seeds: &Seeds, derived: &[Derived]) -> Report {
+    analyze_structured(ckt, &Structure::new(ckt), seeds, derived)
+}
+
+/// `analyze_seeded` on a level whose `Structure` is already computed.
+pub fn analyze_structured(ckt: &Circuit, st: &Structure, seeds: &Seeds, derived: &[Derived]) -> Report {
+    let nn = ckt.flat.net_names.len();
+    let mut loops = st.loops.clone();
+    let loop_of = st.loop_of.clone();
+    // ------------------------------------------------ 2. window check (seed-dependent part)
     let reach0 = clock_reach(ckt, seeds);
     for li in 0..loops.len() {
-        let (mut v, ins, synth, sampled, also_osc, by_vec) = window_check(ckt, &loops[li].nets, &loop_of, li, &analog, &mut memo);
+        let (mut v, ins, synth, sampled, also_osc, by_vec) = st.window[li].clone();
         let l = &mut loops[li];
         // memory under one setting of a static (unclocked) input, no settling under
         // another, on a loop that is not plainly even: a mode-dependent ring /

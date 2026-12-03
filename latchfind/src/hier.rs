@@ -36,7 +36,7 @@
 //! not by the flattened size. Output (`--latches`) has the same fields and
 //! flat net names as a flat run; it is written by walking the instance tree.
 
-use crate::analysis::{analyze_seeded, Clk, Derived, Report, Seeds, MULTI};
+use crate::analysis::{analyze_structured, Clk, Derived, Report, Seeds, Structure, MULTI};
 use crate::cache::CccCache;
 use crate::cdl::{DevKind, Library, Name, Open};
 use crate::circuit::Circuit;
@@ -528,6 +528,7 @@ fn hook_derive(
     h: &dyn LevelHook,
     master: Option<&str>,
     ckt: &Circuit,
+    st: &Structure,
     seeds: &Seeds,
     derived: &[Derived],
     rep: &Report,
@@ -538,7 +539,7 @@ fn hook_derive(
     let search = if derived.is_empty() {
         rep
     } else {
-        rep0 = analyze_seeded(ckt, seeds, &[]);
+        rep0 = analyze_structured(ckt, st, seeds, &[]);
         &rep0
     };
     let fd: Vec<bool> = search.roots.iter().map(|r| data_roots.contains(r)).collect();
@@ -729,6 +730,8 @@ impl<'a> Hier<'a> {
                 );
             }
             let b = base(&ckt)?;
+            // loops and their window checks: the same for every round
+            let st = Structure::new(&ckt);
             // which closed instances put a value on each net through their box edges
             let (sedges, box_org) = self.box_edges(&ckt);
             let nslots = b.roots.len();
@@ -757,8 +760,11 @@ impl<'a> Hier<'a> {
             let mut root_names: Vec<String> = vec![];
             // per closed instance (index into flat.closed): analyzed child result and its slot map
             let mut last_opens: Option<u64> = None;
+            // hashes of the seeds of each round: a state seen before (not the
+            // last one) is a cycle, which more rounds only repeat
+            let mut seen_states: Vec<u64> = vec![];
             let (rep, boxes) = loop {
-                let rep = analyze_seeded(&ckt, &lv.seeds, &derived);
+                let rep = analyze_structured(&ckt, &st, &lv.seeds, &derived);
                 lap(&mut ph, 2, &mut tp);
                 // the expansions wanted depend only on which nets are clocked or
                 // reached (not on phases or roots): a round that changed neither
@@ -785,7 +791,7 @@ impl<'a> Hier<'a> {
                 // contexts are still moving and finds what the settled one does.
                 let mut hooked = false;
                 if let (Some(h), 0) = (self.hook, rounds) {
-                    let d = hook_derive(h, master, &ckt, &lv.seeds, &derived, &rep, &data_roots, &ctrl);
+                    let d = hook_derive(h, master, &ckt, &st, &lv.seeds, &derived, &rep, &data_roots, &ctrl);
                     lap(&mut ph, 6, &mut tp);
                     hooked = true;
                     if !same_roots(&d, &derived) {
@@ -815,9 +821,21 @@ impl<'a> Hier<'a> {
                 tp = std::time::Instant::now();
                 origin = org;
                 root_names = names;
-                if next == lv.seeds || rounds >= MAX_ROUNDS {
+                let h = {
+                    use std::hash::{Hash, Hasher};
+                    let mut x = crate::fx::FxHasher::default();
+                    next.hash(&mut x);
+                    x.finish()
+                };
+                let cycle = next != lv.seeds && seen_states.contains(&h);
+                seen_states.push(h);
+                if cycle && crate::cone::progress() {
+                    eprintln!("[hier] {name}: round {} repeats an earlier state (a cycle), stopping there", rounds + 1);
+                    round_diag(name, rounds + 1, &ckt, &lv.seeds, &next);
+                }
+                if next == lv.seeds || rounds >= MAX_ROUNDS || cycle {
                     if let (Some(h), false) = (self.hook, hooked) {
-                        let d = hook_derive(h, master, &ckt, &lv.seeds, &derived, &rep, &data_roots, &ctrl);
+                        let d = hook_derive(h, master, &ckt, &st, &lv.seeds, &derived, &rep, &data_roots, &ctrl);
                         lap(&mut ph, 6, &mut tp);
                         let same = same_roots(&d, &derived);
                         lvd = d;
@@ -830,7 +848,7 @@ impl<'a> Hier<'a> {
                             continue;
                         }
                     }
-                    if rounds >= MAX_ROUNDS {
+                    if rounds >= MAX_ROUNDS || cycle {
                         self.stats.unconverged += 1;
                         if self.stats.unconverged_cells.len() < 20 {
                             self.stats.unconverged_cells.push(name.to_string());
