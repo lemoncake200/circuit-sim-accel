@@ -261,7 +261,7 @@ pulse로 열리고 닫히면 그 root의 latch로 찾습니다 (테스트 `gated
 | clock이 없는 bistable: NAND / NOR SR latch, cross-coupled inverter, clock이 안 걸린 level shifter | latch로 찾지 않음. latchfind `--all`일 때만 `UnclockedBistable`로 나옴. `--hier --all`은 flat `--all`보다 적게 나옴 (clock이 닿지 않는 cell은 분석하지 않고, clock이 닿지 않는 loop가 지나는 자식 cell은 펼치지 않음) | 테스트 `sr_latch_unclocked`, 합성 |
 | clock이 저장 loop의 **읽는 쪽에만** 있는 keeper / bistable (예: loop 출력 Q가 `NAND(Q, CK)`로 들어가고, 쓰기는 clock 없이 data로) | latch로 찾지 않음 (`--all`이면 `UnclockedBistable`). 분할 기준이 "analog 입력을 구동하는 latch"이므로 쓰기가 clock / pulse로 제어되지 않는 loop는 경계가 아님 | 합성 |
 | 약한 keeper loop (domino keeper, precharge phase에 loop가 끊기는 half latch; clock이든 pulse든) | `Keeper`로 분류하고 `--all`이어도 출력하지 않음 | 테스트 `domino_keeper_is_not_a_latch` |
-| level shifter와 latch의 구별 | 구조로는 구별할 수 없음. clock / pulse가 안 걸린 LS는 위의 clock 없는 bistable로 빠짐. clock이 걸린 LS는 두 입력(IN / INB)의 상관을 window 안에서 보면 Comb(clock 통과), 못 보면 아래 **놓침** 항목 | 테스트 `level_shifter_is_transparent_for_clock` |
+| level shifter와 latch의 구별 | 구조로는 구별할 수 없음. clock / pulse가 안 걸린 LS는 위의 clock 없는 bistable로 빠짐. clock이 걸린 LS는 IN / INB가 같은 root의 clock이고(게이트 없이 seed에서 입력 1개짜리 단만 거침) 전파된 위상대로 묶었을 때 상태를 갖는 입력 조합이 없으면 Comb로 보고 clock이 통과함 (차동 TOP clock 쌍, 따로 버퍼링한 IN / INB, LS가 별도 cell, clock gate 뒤 LS; flat / `--hier` 같음). gated clock 입력은 상수로 머물 수 있어 묶지 않으므로, 두 입력이 각각 따로 gate되면 LS가 storage로 남아 clock이 멈출 수 있음 | 테스트 `level_shifter_is_transparent_for_clock`, `level_shifter_passes_clock`, 합성 |
 | clock / pulse가 아닌 신호(정적 enable, mode pin, 레지스터 출력)로만 열리고 닫히는 latch | latch로 찾지 않음 (clock tree에 연결되지 않음) | 코드 |
 | 다른 storage를 지난 신호로 제어되는 latch (StrongARM 출력 뒤의 SR latch, latch 출력으로 만든 enable) | clock 성격이 storage에서 멈추므로 clock 없는 latch가 되어 찾지 않음. pulsefind가 그 data net에서 pulse generator를 찾으면 그 root(`from_data_net`)로 찾음 | redteam `saff_strongarm_sr` (Known), 테스트 `pulse_from_data_net_clocks_a_latch` |
 | latch의 D 입력에만 닿는 pulse (glitch, ATD가 data로만 쓰이는 경우) | pulsefind 기본 출력에 없음 (latch 제어 입력으로 이어지는 pulse만). `--all-findings`로 전부 봄 | 코드 (`summary::ctrl_reach`) |
@@ -285,10 +285,7 @@ pulse로 열리고 닫히면 그 root의 latch로 찾습니다 (테스트 `gated
 
 ### 놓침 (확인된 버그, 수정 예정)
 
-| 회로 | 결과 | 근거 |
-| --- | --- | --- |
-| clock이 걸린 level shifter인데 두 입력(IN / INB)의 상관을 window에서 못 보는 경우 | LS loop를 storage(`Keeper`)로 판정해 **clock이 LS에서 멈추고, 그 LS 뒤의 latch를 모두 놓침** (LS 자신도 보고하지 않음). 확인한 경우: (a) LS 입력이 차동 TOP clock 쌍 그대로(`--clock CK_t:CK_c`) - flat, `--hier` 모두. (b) IN과 INB가 LS 입력에서 거슬러 CCC 2단 안에서 같은 net으로 만나지 않음(CK에서 따로 3~4단 버퍼링) - flat, `--hier` 모두. (c) LS가 따로 된 cell이고 부모에서 IN / INB를 만듦 - flat은 찾고 `--hier`는 놓침. data용 LS라도 입력이 clock gate를 거치면(`IN = NAND(CK, D)`, `INB = !IN`) 출력이 gated clock이므로 같은 문제가 생김: LS를 그 층에 직접 쓰면 flat / `--hier` 모두 Comb로 보고 clock이 통과하지만, LS가 따로 된 cell이면 `--hier`에서 clock이 멈춤 | 합성 |
-| `--hier`: clock gate된 write(NMOS 직렬 CK + D)가 그 층의 소자이고 저장 loop는 닫힌 작은 cell(INV 두 개)로만 된 jam latch | flat은 `TransparentLatch`로 찾고 `--hier`는 놓침. 같은 cell을 트랜지스터 inverter로 쓰면 `--hier`도 찾음 | 합성 |
+현재 열린 항목 없음 (`--hier` jam latch 누락, clock 경로 level shifter에서 clock이 멈추는 문제는 수정됨).
 
 ### 찾지만 불확실
 
@@ -298,8 +295,8 @@ pulse로 열리고 닫히면 그 root의 latch로 찾습니다 (테스트 `gated
 | ctrl net에 root가 여러 개 (CK / WCK mux) | `ClockedOther`, `root: null`, `inverted: null` | 테스트 `latch_on_multi_root_ctrl` (latchfind, pulsefind) |
 | 위 두 경우(root가 여럿이거나 phase를 모름)의 precharge / tri-state 노드 | dynamic 노드 판정을 하지 않아 ctrl에 `dynamic_ctrl`이 붙지 않고, 동적 latch(`DynamicLatch`)도 찾지 않음. dynamic 판정은 root 하나, phase를 아는 clock에서만 함 | 코드 (`analysis.rs`) |
 | set / reset이 clock이나 pulse로 gate된 NAND / NOR SR latch | `ClockedRegenerative`로 찾음. ctrl은 gate된 `SN` / `RN` net(그 root), input은 gate NAND의 data 입력. latchfind와 pulsefind `--hier`의 record `root`는 null, pulsefind flat은 ctrl의 root 이름 | 합성, 테스트 `pulse_gated_set_reset` |
-| cross-coupled PMOS의 W/L이 입력 NMOS의 W/L보다 큰 level shifter (switch-level 강도 비교는 W/L만 봄) | 입력이 clock 성격이고 window에서 입력 상관을 못 보면 LS를 latch(`ClockedOther`, data는 비거나 gate의 data 입력)로 **잘못 보고**하고 clock은 거기서 멈춤. 입력 상관을 보면 Comb. 실제 LS처럼 NMOS가 더 강하면 `Keeper`로 분류되어 보고하지 않음 (위 놓침 항목) | 합성 |
-| clock gate된 write로 쓰는 jam latch (NMOS 직렬 CK + D → cross-coupled inverter) | flat은 `TransparentLatch`로 찾음 (`--hier`는 위 버그) | 합성 |
+| cross-coupled PMOS의 W/L이 입력 NMOS의 W/L보다 2배 이상 큰 level shifter (switch-level 강도 비교는 W/L만 보고 이동도는 보지 않음) | 쓰기가 keeper를 못 이기는 것으로 계산되어 입력이 clock이어도 LS를 latch(`ClockedOther`, data는 비거나 gate의 data 입력)로 **잘못 보고**하고 clock은 거기서 멈춤. NMOS가 더 강한 보통의 LS는 위 규칙으로 Comb가 되어 clock이 통과 | 합성 |
+| clock gate된 write로 쓰는 jam latch (NMOS 직렬 CK + D → cross-coupled inverter; inverter가 자식 cell이어도) | flat / `--hier` 모두 `TransparentLatch`로 찾음 | 테스트 `jam_latch_on_cell_keeper` (형제 형태 5종 포함) |
 | 분주기 flop (D가 자기 QB) | 찾음. `divider: true`, data / input은 비어 있음 (data가 자기 loop에서 옴) | 합성 (`t_divider`) |
 | clock 경로에서 pulse 아닌 발진(TOP clock이 닿는 ring)이 clock하는 latch | `OSCk` root로 찾음. ring에 XOR가 있어도 flat / `--hier` 모두 찾음 (`--cone`은 XOR나 opaque CCC로만 닫히는 ring을 못 봄) | 합성 |
 | `--hier`: clock이 닿는 loop가 소자 65,536개를 넘는 cell을 지남 | 그 cell을 펼치지 않고 stderr에 `boundary_loop` 메모. 발진기면 뒤 latch의 root가 OSC 대신 TOP clock, 저장 loop면 그 latch를 놓칠 수 있음 | 코드 (`LOOP_OPEN_LIMIT`) |

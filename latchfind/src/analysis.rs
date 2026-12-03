@@ -303,7 +303,7 @@ pub struct Structure {
     loops: Vec<Loop>,
     loop_of: Vec<Option<usize>>,
     #[allow(clippy::type_complexity)]
-    window: Vec<(Verdict, Vec<u32>, Vec<(u32, u32, Pol)>, bool, bool, Vec<u8>)>,
+    window: Vec<(Verdict, Vec<u32>, Vec<(u32, u32, Pol)>, bool, bool, Vec<u8>, Vec<u16>)>,
 }
 
 impl Structure {
@@ -371,7 +371,7 @@ pub fn analyze_structured(ckt: &Circuit, st: &Structure, seeds: &Seeds, derived:
     // ------------------------------------------------ 2. window check (seed-dependent part)
     let reach0 = clock_reach(ckt, seeds);
     for li in 0..loops.len() {
-        let (mut v, ins, synth, sampled, also_osc, by_vec) = st.window[li].clone();
+        let (mut v, ins, synth, sampled, also_osc, by_vec, _) = st.window[li].clone();
         let l = &mut loops[li];
         // memory under one setting of a static (unclocked) input, no settling under
         // another, on a loop that is not plainly even: a mode-dependent ring /
@@ -488,10 +488,16 @@ pub fn analyze_structured(ckt: &Circuit, st: &Structure, seeds: &Seeds, derived:
         box_groups: seeds.groups.clone(),
         group_of: seeds.group_index(),
     };
+    let seed_nets: HashSet<u32> = seeds.clocks.iter().map(|x| x.0).collect();
     // ------------------------------------------------ 4-7. propagate / classify / dividers
     // one pass per generation of dividers (a ripple counter: one per stage)
     for _iter in 0..64 {
         propagate(ckt, &mut rep);
+        // storage loops that hold no state once their clock inputs move together
+        // (a level shifter / SR stage driven by in / inb of one clock) pass it on
+        while clock_driven_loops(ckt, st, &seed_nets, &mut rep) {
+            propagate(ckt, &mut rep);
+        }
         let mut reverted = false;
         for li in std::mem::take(&mut pending) {
             if !clocked_even(ckt, &rep, li) {
@@ -992,8 +998,8 @@ fn window_check(
     me: usize,
     analog: &[bool],
     memo: &mut crate::fx::FxHashMap<Vec<u8>, WindowResult>,
-) -> (Verdict, Vec<u32>, Vec<(u32, u32, Pol)>, bool, bool, Vec<u8>) {
-    let und = (Verdict::Undetermined, vec![], vec![], false, false, vec![]);
+) -> (Verdict, Vec<u32>, Vec<(u32, u32, Pol)>, bool, bool, Vec<u8>, Vec<u16>) {
+    let und = (Verdict::Undetermined, vec![], vec![], false, false, vec![], vec![]);
     if nets.len() > MAX_LOOP_STATE || nets.iter().any(|&n| ckt.ccc_of[n as usize].is_none()) {
         return und;
     }
@@ -1080,9 +1086,9 @@ fn window_check(
         push32(&mut key, slot[n] as u32);
     }
     let loop_slots: Vec<usize> = nets.iter().map(|n| slot[n]).collect();
-    let to_nets = |r: &WindowResult| -> (Verdict, Vec<u32>, Vec<(u32, u32, Pol)>, bool, bool, Vec<u8>) {
+    let to_nets = |r: &WindowResult| -> (Verdict, Vec<u32>, Vec<(u32, u32, Pol)>, bool, bool, Vec<u8>, Vec<u16>) {
         let synth = r.synth.iter().map(|&(b, j, p)| (inputs[b], nets[j], p)).collect();
-        (r.verdict, inputs.clone(), synth, r.sampled, r.also_osc, r.by_vec.clone())
+        (r.verdict, inputs.clone(), synth, r.sampled, r.also_osc, r.by_vec.clone(), r.fin.clone())
     };
     if let Some(r) = memo.get(&key) {
         return to_nets(r);
@@ -1105,6 +1111,9 @@ pub struct WindowResult {
     /// Per input vector (exhaustive windows only): 0 = settles to one state,
     /// 1 = holds two or more states, 2 = never settles or ends unresolved.
     by_vec: Vec<u8>,
+    /// Memory verdict, exhaustive window: per input vector the settled loop
+    /// state (bit j = loop net j) when `by_vec` is 0, else `u16::MAX`.
+    fin: Vec<u16>,
 }
 
 fn simulate_window(
@@ -1295,7 +1304,174 @@ fn simulate_window(
             }
         }
     }
-    WindowResult { sampled: sampled && verdict == Verdict::Undetermined, also_osc: osc && mem, verdict, synth, by_vec }
+    let fin = if verdict == Verdict::Memory && !sampled && m <= 15 {
+        finals
+            .iter()
+            .map(|f| f.as_ref().map_or(u16::MAX, |f| f.iter().enumerate().fold(0u16, |a, (j, &b)| a | (b as u16) << j)))
+            .collect()
+    } else {
+        vec![]
+    };
+    WindowResult { sampled: sampled && verdict == Verdict::Undetermined, also_osc: osc && mem, verdict, synth, by_vec, fin }
+}
+
+/// Memory loops (exhaustive window) whose clocked window inputs, taken with the
+/// phases propagation gave them, leave no input vector that holds state: under
+/// the clock the loop is a function of it (level shifter fed by a clock and its
+/// complement, an SR stage set and reset by opposite clock phases). They are
+/// re-marked Comb and their nets get the root, with the phase read off the
+/// settled states for root 0 and 1. Any vector consistent with the clock that
+/// holds state or does not settle keeps the loop as storage. True if any changed.
+///
+/// Only inputs that are the clock itself count (`pure_clock`): a seed, a loop
+/// root, or reached from one through single-input stages. A gated clock can sit
+/// at a constant instead of following the root, so tying it to the root would
+/// drop real hold vectors (a latch whose enable is NAND(gated CK, CK)).
+fn clock_driven_loops(ckt: &Circuit, st: &Structure, seed_nets: &HashSet<u32>, rep: &mut Report) -> bool {
+    let mut changed = false;
+    let mut rev: Option<HashMap<u32, Vec<u32>>> = None;
+    for li in 0..rep.loops.len() {
+        let l = &rep.loops[li];
+        if l.verdict != Verdict::Memory || l.counter || l.divider || l.oscillator {
+            continue;
+        }
+        let (by_vec, fin) = (&st.window[li].5, &st.window[li].6);
+        if fin.is_empty() || by_vec.len() != fin.len() {
+            continue;
+        }
+        let ins = &l.window_inputs;
+        let k = ins.len();
+        // candidate roots: two or more ungated window inputs with a known phase
+        let mut clk: Vec<Option<Clk>> = ins.iter().map(|i| rep.clocks.get(i).copied()).collect();
+        if clk.iter().flatten().filter(|c| c.root != MULTI && c.phase.is_some()).count() < 2 {
+            continue;
+        }
+        let rev = rev.get_or_insert_with(|| box_sources(rep));
+        for (b, c) in clk.iter_mut().enumerate() {
+            if c.is_some() && !pure_clock(ckt, st, seed_nets, rep, rev, ins[b]) {
+                *c = None;
+            }
+        }
+        let l = &rep.loops[li];
+        let mut roots: Vec<usize> = clk.iter().flatten().filter(|c| c.root != MULTI && c.phase.is_some()).map(|c| c.root).collect();
+        roots.sort_unstable();
+        roots.dedup();
+        for r in roots {
+            let (mut mask, mut inv) = (0usize, 0usize);
+            for (b, c) in clk.iter().enumerate() {
+                if let Some(Clk { root, phase: Some(p) }) = c {
+                    if *root == r {
+                        mask |= 1 << b;
+                        if *p {
+                            inv |= 1 << b;
+                        }
+                    }
+                }
+            }
+            if mask.count_ones() < 2 {
+                continue;
+            }
+            // every vector consistent with the clock must settle to one state
+            let ok = (0..1usize << k).all(|v| {
+                let c = v & mask;
+                (c != inv & mask && c != !inv & mask) || by_vec[v] == 0
+            });
+            if !ok {
+                continue;
+            }
+            let m = l.nets.len();
+            let mut ph: Vec<Option<Option<bool>>> = vec![None; m];
+            for v in 0..1usize << k {
+                if v & mask != 0 {
+                    continue;
+                }
+                let (f0, f1) = (fin[v | (inv & mask)], fin[v | (!inv & mask)]);
+                for (j, p) in ph.iter_mut().enumerate() {
+                    let (a, b) = (f0 >> j & 1 == 1, f1 >> j & 1 == 1);
+                    if a != b {
+                        // high while the root is low: inverted
+                        *p = Some(match *p {
+                            None => Some(a),
+                            Some(x) if x == Some(a) => x,
+                            _ => None,
+                        });
+                    }
+                }
+            }
+            let nets = l.nets.clone();
+            rep.loops[li].verdict = Verdict::Comb;
+            for (j, p) in ph.into_iter().enumerate() {
+                let (Some(phase), n) = (p, nets[j]) else { continue };
+                if rep.pinned.contains(&n) {
+                    continue;
+                }
+                let nc = Clk { root: r, phase };
+                let merged = match rep.clocks.get(&n) {
+                    None => nc,
+                    Some(old) if old.root != nc.root => Clk { root: MULTI, phase: None },
+                    Some(old) if old.phase != nc.phase => Clk { root: old.root, phase: None },
+                    Some(old) => *old,
+                };
+                rep.clocks.insert(n, merged);
+            }
+            changed = true;
+            break;
+        }
+    }
+    changed
+}
+
+/// Closed-child (`--hier`) sources of each net: the ports with an edge into it.
+fn box_sources(rep: &Report) -> HashMap<u32, Vec<u32>> {
+    let mut rev: HashMap<u32, Vec<u32>> = HashMap::default();
+    for (&i, outs) in &rep.box_edges {
+        for &(o, _) in outs {
+            rev.entry(o).or_default().push(i);
+        }
+    }
+    for g in &rep.box_groups {
+        for &o in &g.outs {
+            rev.entry(o).or_default().extend(g.ins.iter().copied());
+        }
+    }
+    for v in rev.values_mut() {
+        v.sort_unstable();
+        v.dedup();
+    }
+    rev
+}
+
+/// Net `n` carries its root ungated: back through single-input stages (in this
+/// level or closed children) it reaches a seed clock, an oscillator / divider
+/// root loop, or a loop that `clock_driven_loops` already re-marked.
+fn pure_clock(
+    ckt: &Circuit,
+    st: &Structure,
+    seed_nets: &HashSet<u32>,
+    rep: &Report,
+    rev: &HashMap<u32, Vec<u32>>,
+    mut n: u32,
+) -> bool {
+    for _ in 0..256 {
+        if seed_nets.contains(&n) {
+            return true;
+        }
+        if let Some(li) = rep.loop_of[n as usize] {
+            let l = &rep.loops[li];
+            return l.divider || l.osc_from_top || (l.verdict == Verdict::Comb && st.window[li].0 == Verdict::Memory);
+        }
+        let srcs: Vec<u32> = match ckt.ccc_of[n as usize] {
+            Some(c) if ckt.cccs[c].outputs.contains(&n) => {
+                ckt.cccs[c].inputs.iter().copied().filter(|&i| !ckt.flat.is_supply[i as usize]).collect()
+            }
+            _ => rev.get(&n).cloned().unwrap_or_default(),
+        };
+        match srcs[..] {
+            [x] => n = x,
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// Give every net of a loop the root, with phases from a BFS over unate edges.

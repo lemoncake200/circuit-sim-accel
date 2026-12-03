@@ -552,6 +552,32 @@ impl Circuit {
                 read[p as usize] = true;
             }
         }
+        // `y` is an internal node of a series stack from `x` to a rail (the
+        // write stack of a jam latch: storage -[CK]- y -[D]- VSS): the devices
+        // drive `x`, they do not pass a value on from it
+        let stack_to_rail = |x: u32, y: u32| -> bool {
+            let mut seen: Vec<u32> = vec![x, y];
+            let mut st = vec![y];
+            while let Some(n) = st.pop() {
+                if !stack(n) {
+                    continue;
+                }
+                for &d in &ch_adj[n as usize] {
+                    if devs[d].kind != DevKind::Mos {
+                        continue;
+                    }
+                    let z = other(d, n);
+                    if sup[z as usize] {
+                        return true;
+                    }
+                    if !seen.contains(&z) && seen.len() < 16 {
+                        seen.push(z);
+                        st.push(z);
+                    }
+                }
+            }
+            false
+        };
         let mut src_cand: Vec<u32> = flat.top_ports.iter().copied().chain(hints.driven.iter().copied()).collect();
         src_cand.sort();
         src_cand.dedup();
@@ -572,7 +598,11 @@ impl Circuit {
                             && !sup[y as usize]
                             // a closed child's port: driven inside it (a TG
                             // chain here may pass on without any gate reading it)
-                            && (read[y as usize] || (hints.box_src.contains(&x) && !driver[y as usize] && !flat.top_ports.contains(&x)))
+                            && (read[y as usize]
+                                || (hints.box_src.contains(&x)
+                                    && !driver[y as usize]
+                                    && !flat.top_ports.contains(&x)
+                                    && !stack_to_rail(x, y)))
                     })
             })
             .collect();
