@@ -1,7 +1,7 @@
 # Environment-specific values for CI and local builds, in one place.
-# Company adaptation: change these (or export them before calling the scripts).
+# Site adaptation: change these (or export them before calling the scripts).
 
-# Rust toolchain used everywhere (company: rustc 1.88.0). Keep in sync with
+# Rust toolchain used everywhere (target: rustc 1.88.0). Keep in sync with
 # `rust-version` in each Cargo.toml.
 : "${RUST_VERSION:=1.88.0}"
 

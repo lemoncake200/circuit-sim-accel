@@ -1,13 +1,13 @@
 # 환경 디렉터리 (AMS setup용 사이트 어댑터)
 
-시뮬레이터 설치나 회사 흐름에 따라 달라지는 것은 모두 Rust 코드가 아니라 환경 디렉터리에
+시뮬레이터 설치나 사이트 흐름에 따라 달라지는 것은 모두 Rust 코드가 아니라 환경 디렉터리에
 있습니다. 출력을 사이트에 맞추려면:
 
-1. `example/`을 새 디렉터리(예: `company/`)로 복사합니다. 내부 경로나 옵션이 들어가면
+1. `example/`을 새 디렉터리(예: `site/`)로 복사합니다. 내부 경로나 옵션이 들어가면
    이 저장소 밖에 두세요.
 2. `env.json`과 템플릿을 고칩니다 (아래 체크리스트).
-3. 사용: `amsplan generate ... --env company/`, 또는 GUI를 `mlsgui --env company/`로
-   시작합니다 (또는 `MLSGUI_ENV=company/`, 또는 `mlsgui` 바이너리 옆에 `env/`로 둡니다).
+3. 사용: `amsplan generate ... --env site/`, 또는 GUI를 `mlsgui --env site/`로
+   시작합니다 (또는 `MLSGUI_ENV=site/`, 또는 `mlsgui` 바이너리 옆에 `env/`로 둡니다).
 
 아래 항목은 모두 Rust 수정 없이 바꿀 수 있습니다.
 
@@ -81,12 +81,12 @@ a2d) 또는 `inout`입니다. 포트의 `dir`은 그 instance 기준(`input`, `o
 `supply_high`, `supply_low`, `supply`)이고, `crossing`은 포트 net이 MLS로 넘어가는지(`d2a`,
 `a2d`, `bidir`) analog 안에 머무는지(``)를 나타냅니다.
 
-## 회사 어댑터 체크리스트
+## 사이트 어댑터 체크리스트
 
 각 항목은 예제 템플릿에 `VERIFY`로 표시되어 있습니다.
 
 1. `vcsAD.init.tmpl`
-   - analog engine 줄 (`vars`의 `AMS_CHOOSE`): 회사에서 쓰는 방식의 PrimeSim + FAS cosim;
+   - analog engine 줄 (`vars`의 `AMS_CHOOSE`): 사이트에서 쓰는 방식의 analog engine (예: PrimeSim + FAS cosim);
    - instance를 SPICE로 바꾸는 방법 (예제는 `use_spice -inst ...`);
    - `port_dir` 문법, 또는 흐름이 다른 곳에서 방향을 가져오면 제거;
    - interface element (`d2a` / `a2d`): 키워드, threshold, rise/fall time; 필요하면 supply

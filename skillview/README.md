@@ -14,7 +14,7 @@ latchfind와 pulsefind가 CDL에서 찾은 latch, clock tree, pulse를 Virtuoso 
 **기준 버전: Virtuoso IC23.1.** 다만 IC23.1 SKILL reference는 Cadence Support 로그인 뒤에만 있어서
 직접 보지 못했습니다. 아래 근거는 세 가지입니다.
 
-- **사내 실측 (IC23.1, 이슈 #29)**: 이것으로 확정한 부분만 "확인됨"으로 적었습니다.
+- **실제 Virtuoso 확인 (IC23.1, 이슈 #29)**: 이것으로 확정한 부분만 "확인됨"으로 적었습니다.
 - **공개 Cadence 포럼 예제**: 대부분 IC6.1.x 시절입니다. 이름과 인자 형식의 근거로 썼고, IC23.1에서도
   같다는 보장은 없습니다.
 - **Rust 쪽**은 합성 계층 netlist로 테스트했습니다 (`cargo test`).
@@ -25,7 +25,7 @@ table, 문자열, 파일 I/O 같은 기본 SKILL은 표준 함수입니다. Virt
 
 ### Virtuoso 함수별 상태
 
-| 함수 | 쓰는 곳 | 상태 | 사내에서 확인할 점 |
+| 함수 | 쓰는 곳 | 상태 | 확인할 점 |
 | --- | --- | --- | --- |
 | `geCreateHilightSet(cv lpp)` | 하이라이트 | 확인됨 (IC23.1, #29) | 첫 인자는 cellview (window를 주면 nil) |
 | `geAddHilightFig(set fig)` | 하이라이트 | 확인됨 (IC23.1, #29) | `geAddHilightObject`는 IC23.1에 없음. instance, 도형이 없는 net도 받는지 |
@@ -42,7 +42,7 @@ table, 문자열, 파일 I/O 같은 기본 SKILL은 표준 함수입니다. Virt
 | `hiCreateCyclicField(?callback)`, `hiCreateBooleanButton(?callback)`, `hiCreateButton`, `hiCreateAppForm(?buttonLayout 'Close)`, `hiDisplayForm` | form | 근거 없음 | keyword 이름. form이 안 떠도 CIW 명령은 모두 동작함 |
 | `dbOpenCellViewByType`, `dbFindAnyInstByName`, `dbFindNetByName`, `~>figs`, `~>pins`, `~>bBox`, `~>objType` | DB 조회 | 흔히 쓰는 DB 함수 | |
 
-확인 방법 (사내 IC23.1):
+확인 방법 (IC23.1):
 
 - CIW에서 `isCallable('geGetTopLevelCellView)`처럼 함수마다 `isCallable`로 존재 여부를 봅니다.
 - 인자 형식은 `cdnshelp`(Cadence Help)에서 함수 이름으로 찾습니다. 하이라이트 함수는
@@ -113,7 +113,7 @@ latch cell에 들어오지 않는 net은 그 net이 원래 있는 cell에 따로
 
 ## 사이트별 설정 (`skill/csaConfig.il`)
 
-사내 환경에 맞춰 바꿀 부분은 모두 이 파일에 있습니다. `csaReview.il`은 바꾸지 않는 것을 목표로 합니다.
+사용 환경에 맞춰 바꿀 부분은 모두 이 파일에 있습니다. `csaReview.il`은 바꾸지 않는 것을 목표로 합니다.
 
 - `csaTopLib`, `csaTopCell`, `csaTopView`: CDL top subckt에 해당하는 회로도. `nil`이면 `csaLoad` 때 현재
   창의 cellview를 씁니다. review 파일 머리에 CDL top 이름이 있어 다르면 경고합니다.

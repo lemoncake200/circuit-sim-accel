@@ -44,14 +44,14 @@ analyze + partition + generate가 약 6초이며, 거의 전부 latchfind 분석
 ## 출력
 
 `generate`는 `plan.json`, `partition.json`, `setup.json`, `analog.cdl`(analog master와 그 하위
-계층을 그대로 복사)과 환경 디렉터리의 모든 템플릿을 씁니다. 템플릿 데이터와, 예제를 회사 흐름
-(PrimeSim AMS, FAS cosim, VCS elab)에 맞추는 체크리스트는 [env/README.md](env/README.md)를
+계층을 그대로 복사)과 환경 디렉터리의 모든 템플릿을 씁니다. 템플릿 데이터와, 예제를 실제 흐름
+(예: PrimeSim AMS, FAS cosim, VCS elab)에 맞추는 체크리스트는 [env/README.md](env/README.md)를
 보세요. 예제 템플릿은 `VERIFY` 표시가 된 자리표시자입니다.
 
 ## mlsweb (브라우저 모드)
 
 `mlsgui`와 같은 화면(`../gui/ui/`)과 같은 명령을 일반 브라우저로 씁니다. Tauri 창을 띄울 수 없는 RHEL 7
-(WebKitGTK 2.20)용 **임시 방편**이고(RHEL 8.1 이주 후 삭제 예정, 주 GUI는 `mlsgui`), std만 쓰므로 glibc 외에 시스템 라이브러리가 필요 없습니다.
+(WebKitGTK 2.20)용 **임시 방편**이고(RHEL 7 지원이 필요 없어지면 삭제 예정, 주 GUI는 `mlsgui`), std만 쓰므로 glibc 외에 시스템 라이브러리가 필요 없습니다.
 
 ```
 cargo +1.88.0 build --locked --release      # target/release/mlsweb도 같이 생김

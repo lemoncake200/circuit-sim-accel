@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Full-chip-shaped stress netlist for `--hier` (latchfind / pulsefind).
 
-Mimics the shape of the real DRAM netlist reported in-house (2026-12-02): a
+Mimics the typical shape of a large DRAM netlist: a
 deep, nearly binary hierarchy whose flattened size (hundreds of millions of
 MOS) is dominated by repeated array mats, a text made almost entirely of `X`
 lines, thousands of distinct masters, and peripheral levels that are flat

@@ -20,7 +20,7 @@ gui/
 
 ## Tauri v1을 고른 이유 (gpui, Tauri v2가 아닌)
 
-대상: RHEL 8.1 (glibc 2.28, GTK 3.22.30, `webkit2gtk3`인 WebKitGTK 2.24),
+대상: RHEL 8 (8.1 기준: glibc 2.28, GTK 3.22.30, `webkit2gtk3`인 WebKitGTK 2.24),
 rustc 1.88.0, 주로 GPU 없이 remote X / VNC로 사용.
 
 | 선택지 | Linux에서 필요한 것 | RHEL 8.1에서 |
@@ -36,12 +36,12 @@ RHEL 7.6의 WebKitGTK는 `webkitgtk4-2.20.5`입니다. wry 0.24가 `webkit2gtk` 
 멈추고, 다른 곳에서 빌드한 바이너리도 실행되지 않습니다 (RHEL 7.7은 2.22.7이라 역시 불가, 7.9는 2.28.2).
 Tauri v1의 더 옛 버전으로 내리는 것은 유지보수가 끝난 webkit 바인딩에 묶이는 일이라 하지 않았습니다.
 
-RHEL 8.1로 완전히 옮길 때까지의 **임시 방편**으로, 같은 `ui/`를 `mlsweb`(`../amsplan`의 바이너리)이 127.0.0.1의 HTTP로 서비스하고, RHEL 7.6의
+RHEL 7 지원이 필요한 동안의 **임시 방편**으로, 같은 `ui/`를 `mlsweb`(`../amsplan`의 바이너리)이 127.0.0.1의 HTTP로 서비스하고, RHEL 7.6의
 Firefox ESR로 엽니다. `ui/app.js`는 `window.__TAURI__`가 없으면 자동으로 HTTP로 호출합니다.
 사용법: [../amsplan/README.md](../amsplan/README.md#mlsweb-브라우저-모드).
 
-Tauri v1은 upstream에서 유지보수 수정만 받습니다. 회사가 RHEL 9(`webkit2gtk4.1` 있음)로
-옮기면 Tauri v2로의 전환은 범위가 정해진 작업입니다: `Cargo.toml`, `tauri.conf.json` 형식,
+Tauri v1은 upstream에서 유지보수 수정만 받습니다. 대상이 RHEL 9(`webkit2gtk4.1` 있음)로
+바뀌면 Tauri v2로의 전환은 범위가 정해진 작업입니다: `Cargo.toml`, `tauri.conf.json` 형식,
 `ui/app.js`의 `invoke` import. `amsplan`은 바뀌지 않습니다.
 
 ## 빌드와 실행
@@ -59,7 +59,7 @@ dnf install gcc gcc-c++ make pkgconf-pkg-config webkit2gtk3-devel
 cd gui
 cargo +1.88.0 build --locked --release
 ./target/release/mlsgui                 # 바이너리 옆의 env/를 쓰고, 없으면 ../amsplan/env/example
-./target/release/mlsgui --env /path/to/company_env
+./target/release/mlsgui --env /path/to/site_env
 ```
 
 로직 테스트는 `../amsplan`에 있습니다 (headless).
@@ -70,17 +70,17 @@ Node/npm과 `tauri-cli`가 필요 없습니다: 기본으로 켜진 `custom-prot
 Remote X / VNC: 창이 비어 있거나 느리면 `WEBKIT_DISABLE_COMPOSITING_MODE=1`로
 실행합니다 (소프트웨어 compositing 강제).
 
-## 오프라인 / 프록시 빌드 (회사)
+## 오프라인 / 프록시 빌드
 
 - `Cargo.lock`은 커밋되어 있고 rustc 1.88 기준으로 resolve되었습니다
   (`CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo +1.88.0 generate-lockfile`).
   항상 `--locked`로 빌드합니다.
 - 프록시를 통한 crates.io: `~/.cargo/config.toml`에 설정합니다
-  (`[source.crates-io] replace-with = "company"`와 `[source.company] registry = "sparse+https://..."`),
+  (`[source.crates-io] replace-with = "mirror"`와 `[source.mirror] registry = "sparse+https://..."`),
   또는 접근 가능한 머신에서 `cargo vendor`로 한 번 vendor한 뒤 `vendor/`를 복사합니다.
   이 저장소에는 registry가 하드코딩되어 있지 않습니다.
 
-## 회사별 부분의 위치
+## 사이트별 부분의 위치
 
 | 부분 | 위치 | 바꿀 것 |
 | --- | --- | --- |

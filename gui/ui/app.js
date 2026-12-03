@@ -1,4 +1,4 @@
-// Plain JS, no build step (no Node/npm needed on the company machine).
+// Plain JS, no build step (no Node/npm needed on the target machine).
 // Backend calls go through Tauri v1's global API (tauri.conf.json: withGlobalTauri),
 // or, in a plain browser, to `mlsweb` (amsplan/src/bin/mlsweb.rs) over HTTP.
 // Every command maps 1:1 to a method of amsplan::app::App (amsplan/src/app.rs).
