@@ -126,6 +126,8 @@ pub struct Report {
     /// Dynamic (charge-storage) latches: nets that float in one clock phase and
     /// follow their data in the other (dynamic TG / C2MOS latch, TSPC stage).
     pub dyn_latches: Vec<DynLatch>,
+    /// [`Seeds::edges`] by source net.
+    pub box_edges: HashMap<u32, Vec<(u32, Pol)>>,
 }
 
 /// A latch with no feedback loop: its output net holds charge while its clock
@@ -226,6 +228,10 @@ pub struct Seeds {
     pub reach: Vec<u32>,
     /// Seeded clocks that can float (see `Report::dynamic`).
     pub dynamic: Vec<u32>,
+    /// Extra signal edges (from, to, polarity) followed like device edges by
+    /// clock propagation and reachability: `--hier` crosses closed children
+    /// through their summaries this way, in the same traversal.
+    pub edges: Vec<(u32, u32, Pol)>,
 }
 
 impl Seeds {
@@ -365,9 +371,13 @@ pub fn analyze_seeded(ckt: &Circuit, seeds: &Seeds, derived: &[Derived]) -> Repo
             q.push_back(n);
         }
     }
+    let mut extra: HashMap<u32, Vec<u32>> = HashMap::default();
+    for &(a, b, _) in &seeds.edges {
+        extra.entry(a).or_default().push(b);
+    }
     while let Some(n) = q.pop_front() {
-        for &e in &ckt.out_adj[n as usize] {
-            let t = ckt.edges[e].to as usize;
+        let via_box = extra.get(&n).into_iter().flatten().map(|&t| t as usize);
+        for t in ckt.out_adj[n as usize].iter().map(|&e| ckt.edges[e].to as usize).chain(via_box) {
             if !reach[t] {
                 reach[t] = true;
                 q.push_back(t as u32);
@@ -400,7 +410,11 @@ pub fn analyze_seeded(ckt: &Circuit, seeds: &Seeds, derived: &[Derived]) -> Repo
         pinned.insert(d.net);
     }
     let dynamic: HashSet<u32> = seeds.dynamic.iter().copied().collect();
-    let mut rep = Report { pinned, loops, loop_of, roots, clocks, reach_top: reach, dynamic, dyn_latches: vec![] };
+    let mut box_edges: HashMap<u32, Vec<(u32, Pol)>> = HashMap::default();
+    for &(a, b, p) in &seeds.edges {
+        box_edges.entry(a).or_default().push((b, p));
+    }
+    let mut rep = Report { pinned, loops, loop_of, roots, clocks, reach_top: reach, dynamic, dyn_latches: vec![], box_edges };
     // ------------------------------------------------ 4-7. propagate / classify / dividers
     for _iter in 0..8 {
         propagate(ckt, &mut rep);
@@ -852,9 +866,13 @@ fn clock_reach(ckt: &Circuit, seeds: &Seeds) -> Vec<bool> {
     for &n in &q {
         reach[n as usize] = true;
     }
+    let mut extra: HashMap<u32, Vec<u32>> = HashMap::default();
+    for &(a, b, _) in &seeds.edges {
+        extra.entry(a).or_default().push(b);
+    }
     while let Some(n) = q.pop() {
-        for &e in &ckt.out_adj[n as usize] {
-            let t = ckt.edges[e].to;
+        let via_box = extra.get(&n).into_iter().flatten().copied();
+        for t in ckt.out_adj[n as usize].iter().map(|&e| ckt.edges[e].to).chain(via_box) {
             if !reach[t as usize] {
                 reach[t as usize] = true;
                 q.push(t);
@@ -1268,6 +1286,10 @@ fn propagate(ckt: &Circuit, rep: &mut Report) {
             outs.push((ed.to, ed.pol));
         }
         if let Some(s) = synth.get(&i) {
+            outs.extend(s.iter().copied());
+        }
+        // through closed children (`--hier`), by their port-to-port summaries
+        if let Some(s) = rep.box_edges.get(&i) {
             outs.extend(s.iter().copied());
         }
         if ci.root != MULTI && ci.phase.is_some() {

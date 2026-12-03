@@ -172,3 +172,25 @@ fn hier_matches_full_flatten_on_chip_shape() {
     // no level is a flattened copy of the std-cell levels: flops stay closed
     assert!(h.stats.max_devices < 5_000, "largest level {} devices", h.stats.max_devices);
 }
+
+/// A clock path through many larger cells (no signed paths in their
+/// summaries) and level devices in turn settles in a few rounds, not one per
+/// cell (the real-chip `64 rounds` report).
+#[test]
+fn big_cell_chain_settles_in_few_rounds() {
+    let (full, h) = both("t_bigchain", &Config::default());
+    assert_eq!(full, h);
+    assert_eq!(full.len(), 1);
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
+    let texts = vec![
+        std::fs::read_to_string(format!("{dir}cells.cdl")).unwrap(),
+        std::fs::read_to_string(format!("{dir}t_bigchain.cdl")).unwrap(),
+    ];
+    let lib = cdl::parse_all(&texts).unwrap();
+    let cfg = Config::default();
+    let mut cache = CccCache::default();
+    let hh = Hier::run(&lib, Some("TOP"), &cfg, &["CK".to_string()], &mut cache, &mut ConeState::default(), false, false).unwrap();
+    assert_eq!(hh.stats.unconverged, 0);
+    let rounds = hh.stats.slowest.iter().map(|s| s.6).max().unwrap();
+    assert!(rounds <= 4, "{rounds} rounds");
+}
