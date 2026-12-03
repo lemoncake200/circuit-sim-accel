@@ -1816,7 +1816,6 @@ name = "mlsgui"
 version = "0.1.0"
 dependencies = [
  "amsplan",
- "serde",
  "tauri",
  "tauri-build",
 ]

@@ -1,9 +1,27 @@
 // Plain JS, no build step (no Node/npm needed on the company machine).
-// Backend calls go through Tauri v1's global API (tauri.conf.json: withGlobalTauri).
-// Every command maps 1:1 to a function of the amsplan crate (see src/main.rs).
+// Backend calls go through Tauri v1's global API (tauri.conf.json: withGlobalTauri),
+// or, in a plain browser, to `mlsweb` (amsplan/src/bin/mlsweb.rs) over HTTP.
+// Every command maps 1:1 to a method of amsplan::app::App (amsplan/src/app.rs).
+// Keep it to what Firefox 60 ESR (RHEL 7.6) understands: no `?.`, no `??`.
 "use strict";
 
-const invoke = (cmd, args) => window.__TAURI__.tauri.invoke(cmd, args);
+// mlsweb prints the URL with its token in the fragment (#t=...), which the
+// browser never sends anywhere; every command carries it in a header.
+const WEB_TOKEN = new URLSearchParams(location.hash.slice(1)).get("t") || "";
+
+async function webInvoke(cmd, args) {
+  const r = await fetch(`/api/${cmd}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Mlsweb-Token": WEB_TOKEN },
+    body: JSON.stringify(args || {}),
+  });
+  if (!r.ok) throw `mlsweb: ${r.status} ${await r.text()} (open the URL mlsweb printed, with its #t=...)`;
+  const j = await r.json();
+  if ("err" in j) throw j.err;
+  return j.ok;
+}
+
+const invoke = window.__TAURI__ ? (cmd, args) => window.__TAURI__.tauri.invoke(cmd, args) : webInvoke;
 const $ = (id) => document.getElementById(id);
 const MAX_ROWS = 2000; // keep the DOM small on big chips; filter to narrow down
 const DIR_LABEL = { to_analog: "MLS → analog (d2a)", from_analog: "analog → MLS (a2d)", bidir: "both", undriven: "no driver" };

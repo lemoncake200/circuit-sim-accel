@@ -8,8 +8,8 @@ MLS(CDL을 Verilog 모델로 변환한 것) 기반 분할로 DRAM full-chip 아�
 | --- | --- |
 | `latchfind/` | 백엔드: 토폴로지만으로 latch / clock tree 인식 (std + regex) |
 | `pulsefind/` | latchfind 위에서 pulse generator와 clock/pulse로 제어되는 latch의 입력/제어 net 추출 |
-| `amsplan/` | target cell + 경계 latch로부터 analog 영역, 경계, AMS setup 파일 생성 (라이브러리 + CLI) |
-| `gui/` | amsplan 위의 데스크톱 GUI (Tauri v1) |
+| `amsplan/` | target cell + 경계 latch로부터 analog 영역, 경계, AMS setup 파일 생성 (라이브러리 + CLI + 브라우저 모드 `mlsweb`) |
+| `gui/` | amsplan 위의 데스크톱 GUI (Tauri v1, RHEL 8 이상). RHEL 7에서는 같은 화면을 `mlsweb`으로 브라우저에서 씀 |
 | `skillview/` | latchfind / pulsefind 결과를 Virtuoso에서 검토: review 파일 생성(Rust) + 회로도를 열고 하이라이트하는 SKILL 패키지 |
 | `ci/` | GitHub Actions가 쓰는 build/test 스크립트; 환경에 따라 달라지는 값은 모두 `ci/env.sh`에 있음 |
 
@@ -44,6 +44,32 @@ ci/crates.sh backend                                        # 저장소 루트�
 - rustup이 없고 rustc 1.88만 있으면 `+1.88.0`을 빼고 실행합니다. 항상 `--locked`를 씁니다.
 - crates.io는 `~/.cargo/config.toml`의 프록시로 받거나, 인터넷 되는 곳에서 crate마다 `cargo vendor`한
   `vendor/`를 복사합니다 (자세히: [gui/README.md](gui/README.md)). `latchfind`는 의존성이 `regex` 하나입니다.
+
+#### RHEL 7.6에서 쓰기
+
+> **임시 지원**입니다. 사내는 RHEL 8.1로 완전히 옮길 예정이므로 주 GUI는 Tauri 창(`mlsgui`)이고,
+> 아래의 `mlsweb`과 CI `el7` job은 그때까지만 둡니다. 7.6 전용 기능은 더 늘리지 않습니다.
+> 이주가 끝나면 `amsplan/src/bin/mlsweb.rs`, `amsplan/tests/mlsweb.rs`, `ci/el7.sh`, CI `el7` job,
+> `ci/env.sh`의 `EL7_*`, 이 절을 지우면 됩니다 (`amsplan::app`과 `ui/`는 Tauri가 계속 씀).
+
+| 구성 요소 | RHEL 7.6 | 근거 |
+| --- | --- | --- |
+| `latchfind`, `pulsefind`, `amsplan`, `skillview` (CLI) | 가능. 단, **glibc 2.17에서 빌드한 바이너리**만 | CI `el7` job: CentOS 7.6.1810 (glibc 2.17, gcc 4.8.5)에서 rustc 1.88.0으로 build + test, release 바이너리의 glibc symbol 버전 검사 |
+| `mlsweb` (GUI 화면을 브라우저로) | 가능 | 같은 `el7` job에서 build + HTTP 테스트. 화면은 Chromium으로만 확인했고 RHEL 7.6의 Firefox ESR에서는 아직 확인 안 함 |
+| `mlsgui` (Tauri 창) | **불가** | Tauri v1.8이 WebKitGTK(`javascriptcoregtk-4.0`) 2.24 이상을 요구하는데 RHEL 7.6은 `webkitgtk4-2.20.5` (7.7은 2.22.7, 7.9는 2.28.2) |
+| SKILL 패키지 (`skillview/skill`) | 영향 없음 | Virtuoso 안에서 실행. Virtuoso IC23.1 자체의 RHEL 7 지원 여부는 Cadence 지원 표 기준 |
+| Python 스크립트 (`*/benches/gen_*.py`) | Python 3.6 이상 필요 | RHEL 7.6 기본 `python`은 2.7. 사내 Python 3.11로 실행. 정적 분석(vermin)으로만 확인 |
+
+- **RHEL 8에서 빌드한 바이너리(`mlsgui-el8-x86_64`)는 RHEL 7에서 실행되지 않습니다** (`GLIBC_2.18 not found` 같은
+  오류). GitHub Actions의 `mls-el7-x86_64` artifact를 쓰거나 RHEL 7.6에서 직접 빌드합니다.
+  glibc는 하위 호환이므로 el7 빌드는 RHEL 8에서도 돌아갈 것입니다 (원칙상 그렇고, CI에서 RHEL 8로 돌려 보지는 않았습니다).
+- RHEL 7.6에서 직접 빌드: rustup + rustc 1.88.0은 glibc 2.17에서 동작하고(CI에서 7.6 컨테이너 안에서 실행),
+  링커로 `gcc`만 있으면 됩니다 (`yum install gcc`). 저장소 루트에서 `ci/crates.sh backend` 후
+  crate마다 `cargo +1.88.0 build --locked --release`. GUI 대신 `amsplan` crate의 `mlsweb`을 씁니다.
+- RHEL 7.6의 오래된 CA 목록 때문에 rustup / crates.io 프록시의 HTTPS가 실패하면 사내 프록시 CA를
+  `/etc/pki/ca-trust/source/anchors/`에 넣고 `update-ca-trust`를 실행합니다 (CI에서는 crate를 밖에서 받고
+  컨테이너 안에서 offline으로 빌드해서 이 문제를 피했습니다).
+- docker가 있는 머신에서 같은 검사를 그대로 돌리려면 `ci/el7.sh` (CentOS 7.6.1810 이미지, `ci/env.sh`의 `EL7_*`).
 
 아래 예제에서 `$N`은 netlist와 공통 옵션입니다. 같은 netlist, `--top`, `--config`를 모든 도구에 똑같이
 줍니다. CDL 파일은 여러 개를 줄 수 있습니다 (cell library + top).
@@ -175,6 +201,15 @@ mlsgui --env /path/to/site_env      # 또는 MLSGUI_ENV=..., 또는 바이너리
 → 3) analog 영역과 경계 net이 바로 갱신 → 4) 출력 디렉터리를 넣고 Generate. remote X / VNC에서 창이
 비면 `WEBKIT_DISABLE_COMPOSITING_MODE=1 mlsgui`. 자세히: [gui/README.md](gui/README.md).
 
+RHEL 7 (Tauri 창 불가) 또는 WebKitGTK가 없는 머신에서는 같은 화면을 브라우저로 씁니다:
+
+```
+mlsweb --env /path/to/site_env      # 출력된 http://127.0.0.1:PORT/#t=... 를 같은 머신의 Firefox에서 엶
+```
+
+`mlsweb`은 127.0.0.1에서만 받고, 터미널에만 출력되는 token(`#t=...`)이 없으면 명령을 거부합니다
+(공유 서버의 다른 사용자가 대신 파일을 쓰지 못하게). 자세히: [amsplan/README.md](amsplan/README.md#mlsweb-브라우저-모드).
+
 ### 8. 문제 보고 (이슈)
 
 사내에서는 GitHub에 접근할 수 없으므로, 이슈는 손으로 옮겨 적을 수 있게 **20줄 이하**의 한 글자 키 형식
@@ -190,7 +225,11 @@ mlsgui --env /path/to/site_env      # 또는 MLSGUI_ENV=..., 또는 바이너리
   새 crate는 `Cargo.toml`이 있으면 자동으로 포함됩니다.
 - **el8**: `rockylinux:8` 컨테이너(RHEL 8과 같은 glibc 2.28)에서 모든 crate 빌드 + 테스트,
   `gui/` fmt + clippy, release 빌드, Xvfb에서 headless GUI smoke test를 하고, 패키징한
-  `mlsgui`, `amsplan`, `skillview` 바이너리와 SKILL 패키지(`skill/`)를 `mlsgui-el8-x86_64` artifact로 올립니다 (Actions 실행 페이지, 30일 보관).
+  `mlsgui`, `amsplan`, `mlsweb`, `skillview` 바이너리와 SKILL 패키지(`skill/`)를 `mlsgui-el8-x86_64` artifact로 올립니다 (Actions 실행 페이지, 30일 보관).
+- **el7**: CentOS 7.6.1810 컨테이너(RHEL 7.6과 같은 glibc 2.17, gcc 4.8.5; 패키지는 vault.centos.org의 7.6 저장소만)에서
+  `gui/`를 뺀 모든 crate 빌드 + 테스트, release 바이너리가 `GLIBC_2.17`보다 새로운 symbol을 요구하지 않는지 검사,
+  `latchfind`, `pulsefind`, `amsplan`, `mlsweb`, `skillview`와 SKILL 패키지를 `mls-el7-x86_64` artifact로 올립니다.
+  GitHub의 JavaScript action은 CentOS 7 컨테이너 안에서 돌지 않으므로 host에서 `ci/el7.sh`가 `docker run`을 합니다.
 
 같은 스크립트를 회사 머신에서 직접 실행할 수 있습니다: `ci/crates.sh all`, `ci/gui-smoke.sh gui/target/release/mlsgui`.
 툴체인 버전과 패키지 이름: `ci/env.sh`.
