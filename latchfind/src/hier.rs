@@ -200,6 +200,10 @@ struct HLatch {
     samples_clock: bool,
     divider: bool,
     review: Vec<String>,
+    /// No data found here and a ctrl net is a port driven from outside: data
+    /// is the non-clock inputs of the gate that drives it (pulse-gated SR set /
+    /// reset made in the parent), resolved per instance.
+    data_ctrl: Vec<Name>,
 }
 
 /// An analyzed child instance inside a cell.
@@ -214,6 +218,9 @@ struct BoxUse {
     result: usize,
     /// Child storage ports: readers' output nets in the cell (latch `out`).
     port_out: Vec<(u16, Vec<Name>)>,
+    /// Ctrl ports of a latch without data inside: non-clock inputs of the gate
+    /// driving the port net here (empty when it is a port of this cell too).
+    port_drv: Vec<(u16, Vec<Name>)>,
     /// Child ports whose net nothing reads here (no gate, no channel, no other
     /// child, not a port of this cell): not a latch `out` (as in a flat run).
     unread: Vec<u16>,
@@ -237,6 +244,9 @@ struct CellResult {
     outputs: Vec<(u16, PortOut)>,
     /// Ports that are storage nets of a latch inside (directly or below).
     storage_ports: Vec<u16>,
+    /// Ports that are the ctrl of a latch inside whose data is the driving
+    /// gate's inputs (directly or below).
+    ctrl_ports: Vec<u16>,
     /// Boundary notes: (instance path relative to the cell, code).
     boundary: Vec<(String, &'static str)>,
     report: Option<String>,
@@ -1882,10 +1892,17 @@ impl<'a> Hier<'a> {
             ctrl_review.entry(*n).or_default().push(t);
         }
         let mut storage_ports: Vec<u16> = vec![];
+        let mut ctrl_ports: Vec<u16> = vec![];
         let latches: Vec<HLatch> = recs
             .iter()
             .map(|r| {
                 storage_ports.extend(r.storage.iter().filter_map(|n| port_of.get(n).copied()));
+                let data_ctrl: Vec<u32> = if r.data.is_empty() {
+                    r.ctrl.iter().map(|c| c.net).filter(|n| port_of.contains_key(n) && ckt.ccc_of[*n as usize].is_none()).collect()
+                } else {
+                    vec![]
+                };
+                ctrl_ports.extend(data_ctrl.iter().filter_map(|n| port_of.get(n).copied()));
                 HLatch {
                     class: { let c: &str = &r.class; pool_class.borrow_mut().entry(c.to_string()).or_insert_with(|| Name::from(c)).clone() },
                     root: rref_opt(r.root),
@@ -1905,6 +1922,7 @@ impl<'a> Hier<'a> {
                     },
                     samples_clock: r.samples_clock,
                     divider: r.divider,
+                    data_ctrl: data_ctrl.iter().map(|&n| nm(n)).collect(),
                     review: {
                         let mut v = r.review.clone();
                         for c in &r.ctrl {
@@ -1961,6 +1979,26 @@ impl<'a> Hier<'a> {
         for (i, r, slot_of) in boxes {
             let inst = &f.instances[i];
             let child = &self.results[r];
+            let mut port_drv = vec![];
+            for &k in &child.ctrl_ports {
+                if let Some(&(_, p)) = inst.ports.get(k as usize) {
+                    let ins: Vec<Name> = match ckt.ccc_of[p as usize] {
+                        Some(c) => ckt.cccs[c]
+                            .inputs
+                            .iter()
+                            .filter(|&&i| !f.is_supply[i as usize] && !rep.clocks.contains_key(&i))
+                            .map(|&i| nm(i))
+                            .collect(),
+                        None => {
+                            if let Some(&pk) = port_of.get(&p) {
+                                ctrl_ports.push(pk);
+                            }
+                            vec![]
+                        }
+                    };
+                    port_drv.push((k, ins));
+                }
+            }
             let mut port_out = vec![];
             for &k in &child.storage_ports {
                 if let Some(&(_, p)) = inst.ports.get(k as usize) {
@@ -1976,11 +2014,14 @@ impl<'a> Hier<'a> {
                 roots: slot_of.iter().map(|&x| rref(x)).collect(),
                 result: r,
                 port_out,
+                port_drv,
                 unread: inst.ports.iter().enumerate().filter(|&(_, &(_, p))| !f.is_supply[p as usize] && unread_net(p)).map(|(k, _)| k as u16).collect(),
             });
         }
         storage_ports.sort();
         storage_ports.dedup();
+        ctrl_ports.sort();
+        ctrl_ports.dedup();
         // what this cell drives / sees on its ports
         let mut outputs = vec![];
         for (k, &n) in f.top_ports.iter().enumerate() {
@@ -2067,6 +2108,7 @@ impl<'a> Hier<'a> {
             boxes: out_boxes,
             outputs,
             storage_ports,
+            ctrl_ports,
             boundary,
             report,
             any_latch,
@@ -2216,7 +2258,7 @@ impl<'a> Hier<'a> {
         root_review: &FxHashMap<String, Vec<String>>,
         used: &mut FxHashSet<String>,
     ) -> std::io::Result<usize> {
-        let ports: FxHashMap<String, (String, Vec<String>, bool)> = FxHashMap::default();
+        let ports: FxHashMap<String, (String, Vec<String>, bool, Vec<String>)> = FxHashMap::default();
         let mut n = 0;
         let mut sink = Sink::Latches { w, count: &mut n, root_review, used };
         self.emit(self.top, "", &ports, &self.top_roots, &mut sink)?;
@@ -2226,7 +2268,7 @@ impl<'a> Hier<'a> {
     /// Every root a [`LevelHook`] derived, per instance: (full root name, JSON
     /// record line, review tags). Net names are flat, as in the latch records.
     pub fn derived_roots(&self) -> Vec<(String, String, Vec<String>)> {
-        let ports: FxHashMap<String, (String, Vec<String>, bool)> = FxHashMap::default();
+        let ports: FxHashMap<String, (String, Vec<String>, bool, Vec<String>)> = FxHashMap::default();
         let mut out = vec![];
         let mut sink = Sink::Roots { out: &mut out };
         let _ = self.emit(self.top, "", &ports, &self.top_roots, &mut sink);
@@ -2237,13 +2279,13 @@ impl<'a> Hier<'a> {
         &self,
         rid: usize,
         prefix: &str,
-        ports: &FxHashMap<String, (String, Vec<String>, bool)>,
+        ports: &FxHashMap<String, (String, Vec<String>, bool, Vec<String>)>,
         roots: &[String],
         sink: &mut Sink,
     ) -> std::io::Result<()> {
         let r = &self.results[rid];
         let map = |n: &str| -> String {
-            if let Some((g, _, _)) = ports.get(n) {
+            if let Some((g, _, _, _)) = ports.get(n) {
                 g.clone()
             } else if self.lib.is_global(n) {
                 n.to_string()
@@ -2294,13 +2336,21 @@ impl<'a> Hier<'a> {
                 .join(",");
             let mut out: Vec<String> = l.out.iter().filter(|x| !ports.get(&***x).is_some_and(|p| p.2)).map(|x| map(x)).collect();
             for s in &l.storage {
-                if let Some((_, extra, _)) = ports.get(&**s) {
+                if let Some((_, extra, _, _)) = ports.get(&**s) {
                     out.extend(extra.iter().cloned());
                 }
             }
             let mut storage: Vec<String> = l.storage.iter().map(|x| map(x)).collect();
             storage.sort();
             let mut data: Vec<String> = l.data.iter().map(|x| map(x)).collect();
+            if data.is_empty() {
+                for c in &l.data_ctrl {
+                    if let Some((_, _, _, drv)) = ports.get(&**c) {
+                        data.extend(drv.iter().cloned());
+                    }
+                }
+                data.dedup();
+            }
             data.sort();
             out.retain(|x| !storage.contains(x));
             out.sort();
@@ -2341,7 +2391,7 @@ impl<'a> Hier<'a> {
                 continue;
             }
             let cprefix = format!("{prefix}{}/", b.path);
-            let mut cports: FxHashMap<String, (String, Vec<String>, bool)> = FxHashMap::default();
+            let mut cports: FxHashMap<String, (String, Vec<String>, bool, Vec<String>)> = FxHashMap::default();
             for (k, net) in &b.ports {
                 let Some(local) = child.port_names.get(*k as usize) else {
                     continue;
@@ -2351,11 +2401,18 @@ impl<'a> Hier<'a> {
                     extra.extend(v.iter().map(|x| map(x)));
                 }
                 let mut unread = b.unread.contains(k);
-                if let Some((_, up, u)) = ports.get(&**net) {
+                let mut drv: Vec<String> = vec![];
+                if let Some((_, v)) = b.port_drv.iter().find(|(pk, _)| pk == k) {
+                    drv.extend(v.iter().map(|x| map(x)));
+                }
+                if let Some((_, up, u, ud)) = ports.get(&**net) {
                     extra.extend(up.iter().cloned());
                     unread |= *u;
+                    if drv.is_empty() {
+                        drv.extend(ud.iter().cloned());
+                    }
                 }
-                cports.insert(local.to_string(), (map(net), extra, unread));
+                cports.insert(local.to_string(), (map(net), extra, unread, drv));
             }
             let croots: Vec<String> = b.roots.iter().map(root).collect();
             self.emit(b.result, &cprefix, &cports, &croots, sink)?;
