@@ -124,6 +124,7 @@ root를 찾습니다 (`tests/hier.rs`; ATD는 `--hier-open-all`에서).
 | `gen_chip.py --flat-cells 8000 --variants 400` (X 줄 90만, MOS 2억 3천만, latch 56만) | (돌리지 않음) | 78 s, 471 MB (이 변경 전: 6분 넘게 돌다 중단, 층 하나 소자 42만 개로 펼침) |
 | `gen_chip.py --flat-cells 400000 --peri 20000 --variants 400` (logic 한 층 셀 5만 개, flop 2만 개 한 층, latch 29만) | (돌리지 않음) | 29 s, 240 MB |
 | clock 체인 `gen_chain.py 100 10 cells.cdl 0 100000` (버퍼 cell과 인라인 인버터가 번갈아 100단, 10단마다 chop + latch, 같은 층에 data 소자 20만) | 1.0 s, 209 MB | 3.6 s, 204 MB (2026-12-03 이전: 24 s, 층을 11번 다시 펼침) |
+| 같은 체인, 버퍼 cell에 곁가지 인버터 200개 (`gen_chain.py 100 10 cells.cdl 200 100000`, 극성 요약이 없는 큰 cell) | 1.1 s | 3.3 s, 209 MB (2026-12-03 이전: 24 s, 64 rounds 미수렴) |
 
 `gen_dram.py`의 SUB에는 1T1C 배열 4개, sense amp 32개(SAE), chop pulse generator, pulse로 clock되는
 TG latch 8개가 있습니다. flat 실행은 bit line이 배열의 access transistor 64개와 한 CCC로 묶여
