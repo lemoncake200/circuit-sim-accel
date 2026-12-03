@@ -76,7 +76,7 @@ pub fn latches(ckt: &Circuit, rep: &Report, include_unclocked: bool) -> Vec<Latc
         for core in &l.cores {
             let (class, root, tw) = match &core.class {
                 CoreClass::TransparentLatch { root, transparent_when } => {
-                    ("TransparentLatch".to_string(), Some(*root), Some(*transparent_when))
+                    ("TransparentLatch".to_string(), (*root != MULTI).then_some(*root), Some(*transparent_when))
                 }
                 CoreClass::Keeper { .. } => continue, // dynamic node keeper, not a latch
                 CoreClass::UnclockedBistable if !include_unclocked => continue,
@@ -179,7 +179,7 @@ pub fn latches(ckt: &Circuit, rep: &Report, include_unclocked: bool) -> Vec<Latc
                 .iter()
                 .map(|&n| {
                     let c: Clk = rep.clocks[&n];
-                    CtrlNet { net: n, root: Some(c.root), inverted: c.phase }
+                    CtrlNet { net: n, root: (c.root != MULTI).then_some(c.root), inverted: c.phase }
                 })
                 .collect(),
             data: d.data.clone(),
@@ -238,7 +238,7 @@ pub fn js(s: &str) -> String {
 pub fn to_jsonl(ckt: &Circuit, rep: &Report, recs: &[LatchRecord]) -> String {
     let nm = |n: &u32| js(ckt.flat.name(*n));
     let list = |v: &[u32]| format!("[{}]", v.iter().map(nm).collect::<Vec<_>>().join(","));
-    let root = |r: Option<usize>| r.map(|r| js(&rep.roots[r])).unwrap_or_else(|| "null".into());
+    let root = |r: Option<usize>| r.and_then(|r| rep.roots.get(r)).map(|n| js(n)).unwrap_or_else(|| "null".into());
     let opt = |b: Option<bool>| b.map(|b| (b as u8).to_string()).unwrap_or_else(|| "null".into());
     let mut s = String::new();
     for r in recs {

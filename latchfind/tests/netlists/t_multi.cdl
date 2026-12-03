@@ -1,0 +1,20 @@
+* A latch clocked through a mux of two clock roots (CK or WCK, selected by the
+* data net SEL): its one ctrl net carries several roots (MULTI), so no single
+* root conditions the core. Regression: --latches / --hier / the report indexed
+* rep.roots with MULTI (usize::MAX) and panicked.
+.SUBCKT TOP CK WCK SEL DIN Q VDD VSS
+XS SEL selb VDD VSS INV
+MN1 CK SEL m VSS nch W=1u L=0.1u
+MP1 CK selb m VDD pch W=2u L=0.1u
+MN2 WCK selb m VSS nch W=1u L=0.1u
+MP2 WCK SEL m VDD pch W=2u L=0.1u
+XB1 m mb VDD VSS INV
+XB2 mb mbuf VDD VSS INV
+XD DIN dd VDD VSS INV
+* NMOS pass gate + weak feedback inverter (jam latch), one ctrl net
+MNP dd mbuf n1 VSS nch W=2u L=0.1u
+XI1 n1 n2 VDD VSS INV
+MPF n1 n2 VDD VDD pch W=0.2u L=1u
+MNF n1 n2 VSS VSS nch W=0.1u L=1u
+XO n2 Q VDD VSS INV
+.ENDS

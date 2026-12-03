@@ -94,3 +94,26 @@ fn hier_matches_flat() {
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+/// A latch whose one ctrl net carries two roots (CK / WCK mux): both runs list it
+/// with no root. Regression: `--hier` indexed the roots with MULTI and panicked.
+#[test]
+fn latch_on_multi_root_ctrl() {
+    let texts = vec![
+        include_str!("../../latchfind/tests/netlists/cells.cdl").to_string(),
+        include_str!("../../latchfind/tests/netlists/t_multi.cdl").to_string(),
+    ];
+    let clocks = vec!["CK".to_string(), "WCK".to_string()];
+    let cfg = Config::default();
+    let ckt = Circuit::build(cdl::load(&texts, Some("TOP"), &cfg).unwrap(), &cfg);
+    let o = pulsefind::run(&ckt, &clocks, Options::default()).unwrap();
+    assert_eq!(o.latches.len(), 1);
+    assert_eq!(o.latches[0].class, "ClockedOther");
+    let lib = cdl::parse_all(&texts).unwrap();
+    let mut out = vec![];
+    pulsefind::hier::run(&lib, Some("TOP"), &cfg, &clocks, Options::default(), false, false, &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let latches: Vec<&str> = text.lines().filter(|l| l.contains("\"type\":\"latch\"")).collect();
+    assert_eq!(latches.len(), 1, "{text}");
+    assert!(latches[0].contains("\"class\":\"ClockedOther\",\"root\":null"), "{}", latches[0]);
+}

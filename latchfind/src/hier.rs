@@ -1395,6 +1395,8 @@ impl<'a> Hier<'a> {
         let nm_s = |n: u32| f.name(n).to_string();
         let pool_class: std::cell::RefCell<FxHashMap<String, Name>> = Default::default();
         let rref = |r: usize| -> RootRef { if r < nslots { RootRef::Ctx(r as u16) } else { RootRef::Local(names.get(r).unwrap_or(&rep.roots[r]).clone()) } };
+        // a root index as recorded on a latch: MULTI (several roots) is no root
+        let rref_opt = |r: Option<usize>| r.filter(|&r| r != MULTI && (r < nslots || r < rep.roots.len())).map(rref);
         let port_of: FxHashMap<u32, u16> = f.top_ports.iter().enumerate().map(|(k, &n)| (n, k as u16)).collect();
         // readers of a net at this level: outputs of CCCs here, reach pairs of closed children
         // (a net nobody reads is no output, as in a flat run)
@@ -1435,9 +1437,9 @@ impl<'a> Hier<'a> {
                 storage_ports.extend(r.storage.iter().filter_map(|n| port_of.get(n).copied()));
                 HLatch {
                     class: { let c: &str = &r.class; pool_class.borrow_mut().entry(c.to_string()).or_insert_with(|| Name::from(c)).clone() },
-                    root: r.root.map(rref),
+                    root: rref_opt(r.root),
                     transparent_when: r.transparent_when,
-                    ctrl: r.ctrl.iter().map(|c| HCtrl { net: nm(c.net), root: c.root.map(rref), inverted: c.inverted }).collect(),
+                    ctrl: r.ctrl.iter().map(|c| HCtrl { net: nm(c.net), root: rref_opt(c.root), inverted: c.inverted }).collect(),
                     data: r.data.iter().map(|&n| nm(n)).collect(),
                     storage: r.storage.iter().map(|&n| nm(n)).collect(),
                     out: {
