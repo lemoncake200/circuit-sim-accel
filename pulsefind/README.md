@@ -44,7 +44,7 @@ cargo test
 5. **review 태그**: pulse는 latch에 닿을 때만 의미가 있으므로, 애매한 경우는 따로 보고하지 않고
    해당 latch 레코드의 `review` 목록에 붙입니다 (비어 있으면 깨끗한 latch):
    - `dynamic_ctrl`: ctrl이 precharge/tri-state 노드.
-   - `sampled_loop`: latch loop가 커서 전수 검사 대신 샘플링으로 판정함.
+   - `sampled_loop`: latch loop가 커서 샘플링했고 기억 증거는 못 찾았지만 카운터로 본 loop (샘플링에서 기억 증거를 찾은 latch에는 붙지 않음).
    - `from_data_net`: data net에서 만든 pulse.
    - pulse가 특정 side 입력 조건에서만 생기는 것(gated)과 폭(단 수)은 latch 검토 사유가 아니라
      root record의 정보로만 둡니다 (목표는 어느 latch가 clock / pulse로 제어되는가이고, 언제

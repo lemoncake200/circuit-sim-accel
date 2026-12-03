@@ -98,7 +98,7 @@ Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집�
   inverted), `data`, `storage`, `out`, `class`, `transparent_when`, `samples_clock`, `divider`,
   `review`.
 - `review`: 검토가 필요한 이유 코드 목록 (비어 있으면 확신). `dynamic_ctrl` (ctrl이 floating 가능: precharge 노드 /
-  tri-state clock driver), `sampled_loop` (loop가 커서 샘플링으로 판정), `undetermined_loop`,
+  tri-state clock driver), `sampled_loop` (window가 커서 샘플링했고 기억 증거는 못 찾았지만 TOP clock이 닿는 카운터로 본 loop; 샘플링에서 기억 증거를 찾은 latch에는 붙지 않음), `undetermined_loop`,
   `dynamic_storage` (feedback 없는 charge 저장), `samples_clock`. pulsefind와 같은 코드를 씁니다.
 
 ## `--cone`: clock cone만 flatten
