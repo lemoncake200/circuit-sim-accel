@@ -94,8 +94,8 @@ fn main() {
         let st = h.stats.clone();
         if timing {
             eprintln!(
-                "[hier] {} cells analyzed, largest level {} devices / {} nets, {} children expanded, {} unconverged; {} cell summaries rebuilt",
-                st.cells, st.max_devices, st.max_nets, st.opened, st.unconverged, st.summaries_built
+                "[hier] {} cells analyzed, largest level {} devices / {} nets, {} children expanded, {} unconverged, {} probed; {} cell summaries rebuilt",
+                st.cells, st.max_devices, st.max_nets, st.opened, st.unconverged, st.probed, st.summaries_built
             );
         }
         warn_free_osc(h.free_oscillators_all().into_iter().map(|(_, l)| l).collect());

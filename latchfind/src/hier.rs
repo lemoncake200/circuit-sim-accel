@@ -263,6 +263,8 @@ pub struct HierStats {
     pub opened: usize,
     /// Levels whose fixpoint hit `MAX_ROUNDS`.
     pub unconverged: usize,
+    /// Levels that probed their larger children for path polarity (see `probe_edges`).
+    pub probed: usize,
     pub summaries_built: usize,
     /// Slowest levels by own time (children excluded), longest first:
     /// (seconds, master, devices, nets, closed children, flattens, rounds).
@@ -687,7 +689,7 @@ impl<'a> Hier<'a> {
             }
             let b = base(&ckt)?;
             // which closed instances put a value on each net through their box edges
-            let (edges, box_org) = self.box_edges(&ckt);
+            let (edges, box_org, unk) = self.box_edges(&ckt);
             let nslots = b.roots.len();
             // nets from which a latch control can be reached, here or outside
             let ctrl: Vec<bool> =
@@ -701,6 +703,7 @@ impl<'a> Hier<'a> {
             // or two; the box edges are dropped there so a dynamic latch or a
             // constant combination inside a child does not stay a clock.
             let mut lv = LevelSeeds { seeds: b.clone(), nslots };
+            let edges0 = edges.clone();
             lv.seeds.edges = edges;
             let mut rounds = 0;
             // which closed instances seeded each net last round
@@ -778,6 +781,18 @@ impl<'a> Hier<'a> {
                     }
                     break (rep, Some(boxes));
                 }
+                let mut next = next;
+                // still moving after two rounds: a clock path through several
+                // larger children, phase settled one child per round; follow
+                // it once more in one traversal, with polarities from the
+                // children (see `probe_edges`)
+                if rounds == 1 && !unk.is_empty() {
+                    // from the base, as the first analysis: the children's
+                    // outputs of last round would pin their stale phases
+                    next = b.clone();
+                    next.edges = self.probe_edges(&ckt, &rep, &edges0, &unk, &ctrl)?;
+                    self.stats.probed += 1;
+                }
                 lv.seeds = next;
                 rounds += 1;
             };
@@ -827,10 +842,16 @@ impl<'a> Hier<'a> {
     /// traversal as the level's own devices, so a clock path that alternates
     /// between devices here and child cells needs no fixpoint round per step.
     /// The children are then analyzed in the context this traversal settles.
-    fn box_edges(&self, ckt: &Circuit) -> (Vec<(u32, u32, crate::circuit::Pol)>, FxHashMap<u32, Vec<usize>>) {
+    #[allow(clippy::type_complexity)]
+    fn box_edges(
+        &self,
+        ckt: &Circuit,
+    ) -> (Vec<(u32, u32, crate::circuit::Pol)>, FxHashMap<u32, Vec<usize>>, Vec<(usize, u16, u16)>) {
         use crate::circuit::Pol;
         let f = &ckt.flat;
         let mut out = vec![];
+        // edges of unknown polarity: (instance, from port, to port)
+        let mut unk = vec![];
         let mut org: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
         for &i in &f.closed {
             let inst = &f.instances[i];
@@ -852,7 +873,10 @@ impl<'a> Hier<'a> {
                     Some(2) => Pol::Neg,
                     Some(3) => Pol::Bin,
                     _ if small => continue,
-                    _ => Pol::Unk,
+                    _ => {
+                        unk.push((i, a as u16, bp as u16));
+                        Pol::Unk
+                    }
                 };
                 out.push((pa.1, pb.1, pol));
                 let v = org.entry(pb.1).or_default();
@@ -863,7 +887,63 @@ impl<'a> Hier<'a> {
         }
         out.sort_unstable_by_key(|e| (e.0, e.1));
         out.dedup_by_key(|e| (e.0, e.1));
-        (out, org)
+        (out, org, unk)
+    }
+
+    /// Box edges again, with the polarity of each unknown one (larger
+    /// children) taken from the child's own analysis of a clock on that one
+    /// input: phase of the output relative to it, or no edge if the clock
+    /// does not come out there. Only for inputs that carry a clock in `rep`.
+    /// Used when a level does not settle in a couple of rounds: without
+    /// polarity a clock path through several large children gets its phase
+    /// one child per round.
+    fn probe_edges(
+        &mut self,
+        ckt: &Circuit,
+        rep: &Report,
+        edges: &[(u32, u32, crate::circuit::Pol)],
+        unk: &[(usize, u16, u16)],
+        ctrl: &[bool],
+    ) -> Result<Vec<(u32, u32, crate::circuit::Pol)>, String> {
+        use crate::circuit::Pol;
+        let f = &ckt.flat;
+        let mut pol: FxHashMap<(u32, u32), Option<Pol>> = FxHashMap::default();
+        for &(i, a, b) in unk {
+            let inst = &f.instances[i];
+            let (na, nb) = (inst.ports[a as usize].1, inst.ports[b as usize].1);
+            if !rep.clocks.get(&na).is_some_and(|c| c.root != MULTI) {
+                continue;
+            }
+            let master = inst.master.clone();
+            let co: Vec<u16> = if ctrl.is_empty() {
+                vec![]
+            } else {
+                inst.ports.iter().enumerate().filter(|&(_, &(_, p))| !f.is_supply[p as usize] && ctrl[p as usize]).map(|(k, _)| k as u16).collect()
+            };
+            let ctx: Ctx = vec![(a, PortCtx::Clock { slot: 0, phase: Some(true), dynamic: false, from_data: false })];
+            let r = self.child(&master, &ctx, co)?;
+            let p = self.results[r].outputs.iter().find(|o| o.0 == b).and_then(|o| match o.1 {
+                PortOut::Clock { root: RootRef::Ctx(0), phase: Some(true), .. } => Some(Pol::Pos),
+                PortOut::Clock { root: RootRef::Ctx(0), phase: Some(false), .. } => Some(Pol::Neg),
+                PortOut::Clock { root: RootRef::Ctx(0), phase: None, .. } => Some(Pol::Unk),
+                _ => None,
+            });
+            // several instances on the same nets: keep what they agree on
+            let e = pol.entry((na, nb)).or_insert(p);
+            if *e != p {
+                *e = match (*e, p) {
+                    (None, x) | (x, None) => x,
+                    _ => Some(Pol::Unk),
+                };
+            }
+        }
+        Ok(edges
+            .iter()
+            .filter_map(|&(a, b, p)| match pol.get(&(a, b)) {
+                Some(&q) if p == Pol::Unk => q.map(|q| (a, b, q)),
+                _ => Some((a, b, p)),
+            })
+            .collect())
     }
 
     /// Closed children to expand into this level: small ones that a clocked
