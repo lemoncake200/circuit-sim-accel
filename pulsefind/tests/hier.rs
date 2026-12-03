@@ -42,7 +42,7 @@ fn list(line: &str, key: &str) -> Vec<String> {
 
 fn hier(extra: &str, top: &str, clocks: &[String], open_all: bool) -> BTreeSet<Key> {
     let texts = vec![CELLS.to_string(), extra.to_string()];
-    let lib = cdl::parse_all(&texts).unwrap();
+    let lib = cdl::parse_all(&texts, &Config::default()).unwrap();
     let mut out = vec![];
     pulsefind::hier::run(&lib, Some(top), &Config::default(), clocks, Options::default(), open_all, false, &mut out).unwrap();
     let text = String::from_utf8(out).unwrap();
@@ -109,7 +109,7 @@ fn latch_on_multi_root_ctrl() {
     let o = pulsefind::run(&ckt, &clocks, Options::default()).unwrap();
     assert_eq!(o.latches.len(), 1);
     assert_eq!(o.latches[0].class, "ClockedOther");
-    let lib = cdl::parse_all(&texts).unwrap();
+    let lib = cdl::parse_all(&texts, &Config::default()).unwrap();
     let mut out = vec![];
     pulsefind::hier::run(&lib, Some("TOP"), &cfg, &clocks, Options::default(), false, false, &mut out).unwrap();
     let text = String::from_utf8(out).unwrap();
@@ -147,7 +147,7 @@ fn long_cell_chain() {
     assert_eq!(f.len(), 4, "{f:?}");
     assert!(f.iter().all(|k| k.3), "{f:?}");
     let texts = vec![CELLS.to_string(), t.clone()];
-    let lib = cdl::parse_all(&texts).unwrap();
+    let lib = cdl::parse_all(&texts, &Config::default()).unwrap();
     let mut out = vec![];
     let st = pulsefind::hier::run(&lib, Some("TOP"), &Config::default(), &clocks, Options::default(), false, false, &mut out).unwrap();
     assert_eq!(st.hier.unconverged, 0);

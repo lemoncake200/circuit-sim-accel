@@ -92,7 +92,7 @@ N="cells.cdl pipeline.cdl --top TOP --config rules.cfg"
 
 ```
 supply   = V.*                     # supply net (생략하면 V.*)
-nmos     = nch_.*                  # MOS model 이름 -> N / P (없으면 구조로 추론)
+nmos     = nch_.*                  # MOS model 이름 -> N / P (없으면 구조로 추론). X 줄 MOS에도 쓰임 (아래)
 pmos     = pch_.*
 std_cell.INV = SG_INV.*|C_INV.*    # 종류별 standard gate (subckt 이름)
 blackbox = ARRAY_.*|ANA_.*         # flatten하지 않음: cell array, analog macro
@@ -127,7 +127,10 @@ netlist는 여러 파일로 줄 수 있고 `.INCLUDE` / `.INC`는 읽는 파일 
 `PARAM:` 뒤 parameter, MOS `M=`(W에 곱함)을 처리합니다. 다음은 멈추지 않고 `[netlist] warning:` 한 줄(개수와 예 하나)을 남깁니다:
 정의되지 않은 subckt, port 수가 다른 instance(위치 순서로 연결), 같은 이름의 subckt 중복(뒤의 정의 사용), 대소문자만 다른
 subckt 이름(이름이 하나뿐이면 그것으로 연결), 자기 자신을 포함하는 재귀 instance(제거), `.ENDS` 누락. 정의가 없는 instance는
-`blackbox` 규칙에 맞으면 black box, 아니면 비어 있는 것으로 봅니다. `--hier`가 라운드 한도(64)에 닿은 계층이 있으면 이름과 함께
+`blackbox` 규칙에 맞으면 black box, 아니면 비어 있는 것으로 봅니다. 정의되지 않은 master가 있으면 경고 목록 맨 앞에 개수와 instance가
+많은 master 5개를 한 줄로 요약합니다(경고가 40줄을 넘어도 보이도록).
+`XM1 d g s b pmos_model l=..`처럼 `X`로 시작하는 MOS 줄(nettran 형식)은 노드가 4개이고 master가 정의된 subckt가 아니며
+`nmos` / `pmos` 규칙 중 하나에만 맞으면 MOS로 읽고, 몇 개를 그렇게 읽었는지 경고 한 줄로 알립니다. `--hier`가 라운드 한도(64)에 닿은 계층이 있으면 이름과 함께
 항상 경고합니다.
 
 출력 예 (`--latches`, 한 줄):

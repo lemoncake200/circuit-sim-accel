@@ -291,7 +291,7 @@ pub fn cone_misses(top: &str, clocks: &[&str], rules: Option<&str>) -> Result<Ve
     let texts: Vec<String> =
         FILES.iter().map(|f| std::fs::read_to_string(format!("{DIR}{f}")).map_err(|e| format!("{f}: {e}"))).collect::<Result<_, _>>()?;
     let clocks: Vec<String> = clocks.iter().map(|s| s.to_string()).collect();
-    let lib = cdl::parse_all(&texts)?;
+    let lib = cdl::parse_all(&texts, &cfg)?;
     let names = |ckt: &Circuit, recs: &[latches::LatchRecord]| -> Vec<Vec<String>> {
         recs.iter()
             .map(|r| {
@@ -321,7 +321,7 @@ pub fn cone_stats(top: &str, clocks: &[&str]) -> Result<(usize, usize), String> 
     let texts: Vec<String> =
         FILES.iter().map(|f| std::fs::read_to_string(format!("{DIR}{f}")).map_err(|e| format!("{f}: {e}"))).collect::<Result<_, _>>()?;
     let clocks: Vec<String> = clocks.iter().map(|s| s.to_string()).collect();
-    let lib = cdl::parse_all(&texts)?;
+    let lib = cdl::parse_all(&texts, &cfg)?;
     let mut cache = latchfind::cache::CccCache::default();
     let (_, _, st) = latchfind::cone::run(&lib, Some(top), &cfg, &clocks, &mut cache)?;
     Ok((st.opened, st.closed))
@@ -339,7 +339,7 @@ pub fn hier_diff(top: &str, clocks: &[&str], rules: Option<&str>) -> Result<(Vec
     let texts: Vec<String> =
         FILES.iter().map(|f| std::fs::read_to_string(format!("{DIR}{f}")).map_err(|e| format!("{f}: {e}"))).collect::<Result<_, _>>()?;
     let clocks: Vec<String> = clocks.iter().map(|s| s.to_string()).collect();
-    let lib = cdl::parse_all(&texts)?;
+    let lib = cdl::parse_all(&texts, &cfg)?;
     let full_ckt = Circuit::build(lib.flatten(Some(top), &cfg)?, &cfg);
     let full_rep = latchfind::analysis::analyze(&full_ckt, &clocks)?;
     let recs = latches::latches(&full_ckt, &full_rep, false);

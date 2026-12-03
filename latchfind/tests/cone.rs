@@ -16,7 +16,7 @@ fn both(case: &str, cfg: &Config) -> (Vec<String>, Vec<String>, cone::ConeStats)
         std::fs::read_to_string(format!("{dir}{case}.cdl")).unwrap(),
     ];
     let clocks = vec!["CK".to_string()];
-    let lib = cdl::parse_all(&texts).unwrap();
+    let lib = cdl::parse_all(&texts, cfg).unwrap();
     let flat = lib.flatten(Some("TOP"), cfg).unwrap();
     let ckt = Circuit::build(flat, cfg);
     let rep = analyze(&ckt, &clocks).unwrap();
@@ -67,7 +67,7 @@ fn cone_state_reuses_cell_summaries() {
     let path = std::env::temp_dir().join(format!("latchfind_cone_state_{}.bin", std::process::id()));
     let path = path.to_str().unwrap();
     let run = |net: &str, st: &mut cone::ConeState| {
-        let lib = cdl::parse_all(&[cells.clone(), net.to_string()]).unwrap();
+        let lib = cdl::parse_all(&[cells.clone(), net.to_string()], &cfg).unwrap();
         let (c, r, s) = cone::run_with(&lib, Some("TOP"), &cfg, &clocks, &mut CccCache::default(), st).unwrap();
         (latch_lines(&c, &r), s)
     };

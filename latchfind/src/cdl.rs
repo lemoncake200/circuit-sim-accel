@@ -19,6 +19,11 @@
 //!
 //! A MOS with drain == source is a MOS capacitor and is recorded as a `Cap`
 //! between gate and drain.
+//!
+//! An `X` line with exactly four nodes whose master is not a defined subckt but
+//! matches a `nmos` / `pmos` rule (e.g. `XM1 d g s b pmos_model l=..`, the
+//! nettran style) is read as a MOS, like an `M` line. Decided only through
+//! those rules, after all files are read (see [`parse_all`]).
 //! Ignored: `D`, `Q`, `L`, `I`, `V`, other dot-directives.
 
 use crate::config::Config;
@@ -107,7 +112,10 @@ impl Flat {
 #[derive(Debug, Clone)]
 enum Elem {
     Dev { name: Name, kind: DevKind, nodes: Vec<Name>, w: f64, l: f64, model: Name },
-    Inst { name: Name, nodes: Vec<Name>, master: Name },
+    /// `wl`: (w * m, l) from the parameters when the line has exactly four
+    /// nodes, kept so that an `X` MOS (master matching a model rule) can become
+    /// a device in [`Library::resolve_x_mos`].
+    Inst { name: Name, nodes: Vec<Name>, master: Name, wl: Option<(f64, f64)> },
     /// `X` with `Rt=`: a strap, closed (short) when rt < RT_OPEN.
     Strap { a: Name, b: Name, rt: f64 },
 }
@@ -238,6 +246,58 @@ impl Library {
         }
     }
 
+    /// `X` lines that are MOS devices (called by [`parse_all`] before
+    /// [`Library::finish`]): an instance whose master is not a defined subckt
+    /// (in any letter case) and matches exactly one of the `nmos` / `pmos` rules
+    /// becomes a MOS (`d g s b`, model = master), or a MOS capacitor when
+    /// d == s, as an `M` line would. A defined subckt of that name always wins
+    /// (a PDK wrapper cell is flattened as usual). An instance with another
+    /// node count stays an (unresolved) instance, with a warning.
+    pub fn resolve_x_mos(&mut self, cfg: &Config) {
+        if cfg.nmos.is_empty() && cfg.pmos.is_empty() {
+            return;
+        }
+        let defined: crate::fx::FxHashSet<String> = self.order.iter().map(|n| n.to_lowercase()).collect();
+        let mut memo: FxHashMap<Name, bool> = FxHashMap::default();
+        let mut is_model = |m: &Name| *memo.entry(m.clone()).or_insert_with(|| !defined.contains(&m.to_lowercase()) && cfg.model_is_p(m).is_some());
+        let empty: Name = Name::from("");
+        let mut made: std::collections::BTreeMap<String, (usize, String)> = Default::default();
+        let mut bad: std::collections::BTreeMap<(String, usize), (usize, String)> = Default::default();
+        let owners: Vec<Option<String>> = self.order.iter().cloned().map(Some).chain(std::iter::once(None)).collect();
+        for owner in &owners {
+            let elems = match owner {
+                Some(o) => &mut self.subckts.get_mut(o).expect("listed subckt").elems,
+                None => &mut self.top_elems,
+            };
+            for e in elems.iter_mut() {
+                let Elem::Inst { name, nodes, master, wl } = e else { continue };
+                if !is_model(master) {
+                    continue;
+                }
+                let where_ = format!("{}/{}", owner.as_deref().unwrap_or("(top)"), name);
+                let Some((w, l)) = *wl else {
+                    bad.entry((master.to_string(), nodes.len())).or_insert((0, where_)).0 += 1;
+                    continue;
+                };
+                made.entry(master.to_string()).or_insert((0, where_)).0 += 1;
+                let nodes = std::mem::take(nodes);
+                *e = if nodes[0] == nodes[2] {
+                    Elem::Dev { name: name.clone(), kind: DevKind::Cap, nodes: vec![nodes[1].clone(), nodes[0].clone()], w: 1.0, l: 1.0, model: empty.clone() }
+                } else {
+                    Elem::Dev { name: name.clone(), kind: DevKind::Mos, nodes, w, l, model: master.clone() }
+                };
+            }
+        }
+        for (m, (n, w)) in made {
+            self.warnings.push(format!("X instance(s) of {m} read as MOS ({m} matches a nmos/pmos rule and is not a subckt): {n}, e.g. {w}"));
+        }
+        for ((m, pins), (n, w)) in bad {
+            self.warnings.push(format!(
+                "{m} matches a nmos/pmos rule but {n} X instance(s) give {pins} pins (a MOS needs d g s b): left unresolved, e.g. {w}"
+            ));
+        }
+    }
+
     /// Checks after all files are read (called by [`parse_all`]): resolves a
     /// master that is undefined as written but defined in another letter case
     /// (CDL / SPICE names are case-insensitive for most tools), drops recursive
@@ -261,7 +321,7 @@ impl Library {
             };
             let mut elems = elems;
             for e in &mut elems {
-                let Elem::Inst { name, nodes, master } = e else { continue };
+                let Elem::Inst { name, nodes, master, .. } = e else { continue };
                 if !self.subckts.contains_key(&**master) {
                     if let Some(Some(t)) = lower.get(&master.to_lowercase()) {
                         *case_fixed.entry((master.to_string(), t.clone())).or_default() += 1;
@@ -288,6 +348,19 @@ impl Library {
         }
         for ((a, b), n) in case_fixed {
             self.warnings.push(format!("master {a} is not defined; using {b} (same name in another case) for {n} instance(s)"));
+        }
+        // most instances first, and one summary line at the very top so that it
+        // is not lost after the first lines of a long warning list (issue #46)
+        let mut unknown: Vec<(String, (usize, String))> = unknown.into_iter().collect();
+        unknown.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then_with(|| a.0.cmp(&b.0)));
+        if !unknown.is_empty() {
+            let total: usize = unknown.iter().map(|u| u.1 .0).sum();
+            let top: Vec<String> = unknown.iter().take(5).map(|(m, (n, _))| format!("{m} ({n})")).collect();
+            let more = if unknown.len() > 5 { ", ..." } else { "" };
+            self.warnings.insert(
+                0,
+                format!("{} undefined master(s), {total} instance(s) left unresolved: {}{more}", unknown.len(), top.join(", ")),
+            );
         }
         for (m, (n, w)) in unknown {
             self.warnings.push(format!("master {m} is not defined: {n} instance(s) left unresolved (empty, not analyzed, or a black box when a rule names it), e.g. {w}"));
@@ -681,7 +754,7 @@ impl Library {
                         model: model.clone(),
                     });
                 }
-                Elem::Inst { name, nodes, master } => {
+                Elem::Inst { name, nodes, master, .. } => {
                     let m = match self.subckts.get(&**master) {
                         Some(m) if m.ports.len() == nodes.len() => m,
                         _ => {
@@ -834,7 +907,7 @@ fn new_net(f: &mut Flat, names: &mut FxHashMap<String, u32>, full: &str) -> u32 
 }
 
 pub fn load(texts: &[String], top: Option<&str>, cfg: &Config) -> Result<Flat, String> {
-    parse_all(texts)?.flatten(top, cfg)
+    parse_all(texts, cfg)?.flatten(top, cfg)
 }
 
 /// Read netlist files for [`parse_all`]: bytes that are not UTF-8 (a comment in
@@ -910,11 +983,15 @@ pub fn print_warnings(w: &[String], max: usize) {
     }
 }
 
-pub fn parse_all(texts: &[String]) -> Result<Library, String> {
+/// Parse all netlist texts into one library. `cfg` is used only for the
+/// `nmos` / `pmos` model rules: an `X` line whose master is not a defined
+/// subckt but matches one of them is read as a MOS ([`Library::resolve_x_mos`]).
+pub fn parse_all(texts: &[String], cfg: &Config) -> Result<Library, String> {
     let mut lib = Library::default();
     for t in texts {
         lib.parse(t)?;
     }
+    lib.resolve_x_mos(cfg);
     lib.finish();
     Ok(lib)
 }
@@ -1103,11 +1180,9 @@ fn parse_line(line: &str, it: &mut Interner) -> Result<Line, String> {
                     let (m, n) = body.split_last().ok_or("X without master")?;
                     (n.to_vec(), m.to_string())
                 };
-                Some(Elem::Inst {
-                    name: it.get(toks[0]),
-                    nodes: nodes.iter().flat_map(|s| expand_bus(s)).map(|n| it.get(&n)).collect(),
-                    master: it.get(&master),
-                })
+                let nodes: Vec<Name> = nodes.iter().flat_map(|s| expand_bus(s)).map(|n| it.get(&n)).collect();
+                let wl = if nodes.len() == 4 { Some(params(1)) } else { None };
+                Some(Elem::Inst { name: it.get(toks[0]), nodes, master: it.get(&master), wl })
             }
             _ => None,
         };
@@ -1140,6 +1215,8 @@ fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
 
 #[cfg(test)]
 mod tests {
+    use super::DevKind;
+    use crate::config::Config;
     #[test]
     fn chunked_parse_matches_sequential() {
         let mut t = String::from("* head\n.GLOBAL G1\n");
@@ -1165,7 +1242,7 @@ mod tests {
         assert_eq!(seq.globals, par.globals);
         // and through the threaded entry point: the second copy redefines every
         // subckt (one warning each, listed once)
-        let lib = super::parse_all(&[t.clone(), t]).unwrap();
+        let lib = super::parse_all(&[t.clone(), t], &Config::default()).unwrap();
         assert_eq!(lib.order.len(), seq.order.len());
         assert_eq!(lib.warnings.iter().filter(|w| w.contains("defined twice")).count(), seq.order.len());
     }
@@ -1189,7 +1266,7 @@ X3 A VDD VSS INV
 XR A VDD VSS LOOPY
 .ENDS
 ";
-        let lib = super::parse_all(&[t.to_string()]).unwrap();
+        let lib = super::parse_all(&[t.to_string()], &Config::default()).unwrap();
         let w = lib.warnings.join("\n");
         for k in ["no .ENDS", "using INV", "NOSUCH is not defined", "4 ports but 1 instance(s) give 3 pins", "recursive"] {
             assert!(w.contains(k), "missing warning {k:?} in:\n{w}");
@@ -1199,5 +1276,44 @@ XR A VDD VSS LOOPY
         assert_eq!(f.devices.len(), 2);
         assert!((f.devices[0].w - 4e-6).abs() < 1e-12);
         assert_eq!(f.unresolved.len(), 2);
+    }
+
+    /// Issue #46: `XM1 d g s b pmos_model ...` (X prefix, master = model name,
+    /// nettran style) is a MOS when the master matches a nmos/pmos rule and is
+    /// not a subckt; without rules, or with a subckt of that name, it stays an
+    /// instance.
+    #[test]
+    fn x_line_with_model_master_is_mos() {
+        let t = "\
+.SUBCKT T in out vdd vss
+XM1 out in vdd vdd pmos_model l=16e-9 nfin=4 w=2u m=2
+XM2 out in vss vss nmos_model l=p_l nfin=4
+XC1 vss in vss vss nmos_model
+XB out in vss nmos_model
+.ENDS
+";
+        let cfg = Config::parse("nmos = n.*\npmos = p.*\n").unwrap();
+        let lib = super::parse_all(&[t.to_string()], &cfg).unwrap();
+        let w = lib.warnings.join("\n");
+        assert!(!w.contains("pmos_model is not defined"), "{w}");
+        assert!(w.contains("X instance(s) of pmos_model read as MOS"), "{w}");
+        assert!(w.contains("nmos_model matches a nmos/pmos rule but 1 X instance(s) give 3 pins"), "{w}");
+        let f = lib.flatten(Some("T"), &cfg).unwrap();
+        let kinds: Vec<_> = f.devices.iter().map(|d| (d.name.as_str(), d.kind)).collect();
+        assert_eq!(kinds, [("XM1", DevKind::Mos), ("XM2", DevKind::Mos), ("XC1", DevKind::Cap)]);
+        let p = &f.devices[0];
+        assert_eq!(&*p.model, "pmos_model");
+        assert_eq!(cfg.model_is_p(&p.model), Some(true));
+        assert!((p.w - 4e-6).abs() < 1e-12 && (p.l - 16e-9).abs() < 1e-15);
+        assert_eq!(f.name(p.pins[0]), "out");
+        assert_eq!(f.name(p.pins[1]), "in");
+        assert_eq!(f.unresolved.len(), 1); // XB
+        // no model rules: unchanged (undefined master)
+        let lib = super::parse_all(&[t.to_string()], &Config::default()).unwrap();
+        assert!(lib.warnings.join("\n").contains("pmos_model is not defined"));
+        // a subckt of that name wins (flattened as usual)
+        let wrap = format!("{t}.SUBCKT PMOS_MODEL d g s b\nMP d g s b pch\n.ENDS\n");
+        let lib = super::parse_all(&[wrap], &cfg).unwrap();
+        assert!(!lib.warnings.join("\n").contains("pmos_model read as MOS"));
     }
 }
