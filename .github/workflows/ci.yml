@@ -64,12 +64,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: System packages (dnf)
-        # Retried: a mirror can fail now and then. zstd makes the cache step
+        # The mirrorlist sometimes hands out a slow mirror (40 s one run, 3 min
+        # the next), so use Rocky's CDN (dl.rockylinux.org) directly, give up
+        # on a transfer below 100 kB/s, and retry. zstd makes the cache step
         # below use zstd instead of gzip (much faster restore).
         run: |
           . ci/env.sh
+          sed -i -e 's|^mirrorlist=|#mirrorlist=|' -e 's|^#baseurl=http://dl.rockylinux.org|baseurl=https://dl.rockylinux.org|' \
+            /etc/yum.repos.d/Rocky-*.repo
+          grep -h '^baseurl' /etc/yum.repos.d/Rocky-BaseOS.repo /etc/yum.repos.d/Rocky-AppStream.repo
           for i in 1 2 3; do
             dnf -y -q --nodocs --setopt=install_weak_deps=False \
+              --setopt=minrate=100k --setopt=timeout=20 \
               --disablerepo='*' --enablerepo=baseos,appstream \
               install $EL8_BUILD_PACKAGES $EL8_SMOKE_PACKAGES zstd && break
             [ $i = 3 ] && { echo "::error::dnf install failed 3 times"; exit 1; }

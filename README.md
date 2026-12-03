@@ -245,7 +245,7 @@ mlsweb --env /path/to/site_env      # 출력된 http://127.0.0.1:PORT/#t=... 를
   지우고 그 commit으로 다시 만들고, `v*` 태그를 push하면(`git tag v0.2.0 && git push origin v0.2.0`) 그 이름의
   고정 release를 만듭니다. pull request에서는 실행하지 않습니다.
 
-`dnf`/`yum` 설치는 미러 오류에 대비해 3번까지 다시 시도합니다. 같은 branch에 새 commit이 올라오면 이전 실행은 취소됩니다.
+`dnf`/`yum` 설치는 미러 오류에 대비해 3번까지 다시 시도합니다. Rocky 8 job은 mirrorlist 대신 Rocky CDN(`dl.rockylinux.org`)을 씁니다 (mirrorlist가 느린 미러를 주면 3분 넘게 걸렸음). 같은 branch에 새 commit이 올라오면 이전 실행은 취소됩니다.
 
 같은 스크립트를 회사 머신에서 직접 실행할 수 있습니다: `ci/crates.sh all`, `ci/gui-smoke.sh gui/target/release/mlsgui`.
 툴체인 버전과 패키지 이름: `ci/env.sh`.
