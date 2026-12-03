@@ -1,0 +1,74 @@
+* Clock-path family: a clock (differential TOP pair or one TOP clock) through
+* level shifters (inline and as cells), a divider, a phase mux, clock gating
+* and an inverter-delay pulse, with a TG latch after each stage. The hier-split
+* check (`split`) regroups these transistors at every boundary.
+.SUBCKT LSX IN INB OUT VPP VSS
+* cross-coupled PMOS level shifter, NMOS pull-downs on IN / INB, output buffer
+MP1 a b VPP VPP pch W=0.5u L=0.1u
+MP2 b a VPP VPP pch W=0.5u L=0.1u
+MN1 a IN VSS VSS nch W=2u L=0.1u
+MN2 b INB VSS VSS nch W=2u L=0.1u
+MPo OUT b VPP VPP pch W=2u L=0.1u
+MNo OUT b VSS VSS nch W=1u L=0.1u
+.ENDS
+.SUBCKT DIV2C CK Q VDD VSS
+XF D Q CK VDD VSS DFF
+XI Q D VDD VSS INV
+.ENDS
+.SUBCKT PMUX A B S SB Y VDD VSS
+XA A Y S SB VDD VSS TG
+XB B Y SB S VDD VSS TG
+.ENDS
+.SUBCKT PGENX A P VDD VSS
+* inverter delay chain + NAND: low pulse on the rising edge of A, then inverted
+XD1 A d1 VDD VSS INV
+XD2 d1 d2 VDD VSS INV
+XD3 d2 d3 VDD VSS INV
+XN A d3 pb VDD VSS NAND2
+XO pb P VDD VSS INV
+.ENDS
+.SUBCKT CPATH CK CKB EN SEL D Q0 Q1 Q2 Q3 Q4 Q5 VDD VPP VSS
+* 1. differential / complementary pair straight into an LS cell
+XLS1 CK CKB hck VPP VSS LSX
+XB1 hck hckb VDD VSS INV
+XL0 D Q0 hck hckb VDD VSS TGLAT
+* 2. divide by 2, then an LS whose IN / INB are buffered separately (inline)
+XDV hck dv VDD VSS DIV2C
+XA1 dv a1 VDD VSS INV
+XA2 a1 a2 VDD VSS INV
+XC1 dv c1 VDD VSS INV
+MP1 la lb VPP VPP pch W=0.5u L=0.1u
+MP2 lb la VPP VPP pch W=0.5u L=0.1u
+MN1 la a2 VSS VSS nch W=2u L=0.1u
+MN2 lb c1 VSS VSS nch W=2u L=0.1u
+XB2 lb dvh VDD VSS INV
+XB3 dvh dvhb VDD VSS INV
+XL1 D Q1 dvh dvhb VDD VSS TGLAT
+* 3. phase mux: the LS clock or the divided clock, picked by SEL
+XSI SEL SELB VDD VSS INV
+XMX hck dvh SEL SELB mx VDD VSS PMUX
+XB4 mx mxb VDD VSS INV
+XL2 D Q2 mx mxb VDD VSS TGLAT
+* 4. clock gating (ICG: enable latch + NAND)
+XEL EN enl mxb mx VDD VSS TGLAT
+XGN enl mx gb VDD VSS NAND2
+XGI gb gck VDD VSS INV
+XL3 D Q3 gck gb VDD VSS TGLAT
+* 5. inverter-delay pulse from the gated clock
+XPG gck p VDD VSS PGENX
+XPI p pbar VDD VSS INV
+XL4 D Q4 p pbar VDD VSS TGLAT
+* 6. LS behind a clock gate: data LS whose input is NAND(gated clock, D)
+XGD gck D gd VDD VSS NAND2
+XGDI gd gdb VDD VSS INV
+XLS2 gd gdb lso VPP VSS LSX
+XB5 lso lsob VDD VSS INV
+XL5 D Q5 lso lsob VDD VSS TGLAT
+.ENDS
+.SUBCKT CP_DIFF CK_t CK_c EN SEL D Q0 Q1 Q2 Q3 Q4 Q5 VDD VPP VSS
+XP CK_t CK_c EN SEL D Q0 Q1 Q2 Q3 Q4 Q5 VDD VPP VSS CPATH
+.ENDS
+.SUBCKT CP_ONE CK EN SEL D Q0 Q1 Q2 Q3 Q4 Q5 VDD VPP VSS
+XI CK ckb VDD VSS INV
+XP CK ckb EN SEL D Q0 Q1 Q2 Q3 Q4 Q5 VDD VPP VSS CPATH
+.ENDS

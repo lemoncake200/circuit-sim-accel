@@ -307,6 +307,30 @@ pulse로 열리고 닫히면 그 root의 latch로 찾습니다 (테스트 `gated
 review 코드 `phase_unknown`, `mode_dependent`, `narrow_pulse`는 PR #53에서 없앴습니다. phase를 모르는 것은
 ctrl의 `inverted: null`로만, pulse 조건과 폭은 pulsefind의 `root` record로만 나옵니다.
 
+### `--hier` 경계 검사 (분할 변형)
+
+같은 트랜지스터를 다른 cell 경계로 다시 묶은 변형에서 `--hier`가 원래 netlist의 flat 결과와 같은지
+검사합니다 (`redteam/src/split.rs`, `cargo run --release --bin split`). 경계는 8가지입니다. gate(CCC)마다 cell,
+트랜지스터마다 cell, 저장 loop마다 cell, 저장 loop 안의 gate까지 2단 cell, CCC를 반으로 나눔, 무작위 2단 묶음 3종입니다.
+대상은 redteam case, latchfind / pulsefind 테스트 netlist, clock 경로 계열(`clockpath.cdl`)입니다. 차동 / 단일 clock,
+LS cell, 분주, LS inline, phase mux, ICG, 지연 pulse, gate 뒤 LS를 포함합니다.
+
+2026-12-03 결과는 123개 원본 × 8 = 984회입니다. latch / data / ctrl / pulsefind latch가 flat과 다른 것은 21회(원본 10개)입니다. clock이 black box pin인 case 1개는 다시 묶을 수 없어 뺐습니다.
+테스트 `hier_split_matches_full`은 3가지 경계(gate별, loop 2단, 무작위 1)를 매번 돌립니다. 남은 차이는 아래와 같습니다.
+
+| 경우 | 결과 | 근거 |
+| --- | --- | --- |
+| CML 분주기가 cell 안에 있고 그 clock의 보수(CKB)를 cell 밖에서 만듦 | cell 안에서는 clock과 일관된 모든 입력에서 상태를 가짐으로 보여 OSC root를 못 만듦 → 분주 clock 뒤 latch 놓침 | 테스트 (`cml_divider`, 분할 `loop2`) |
+| TSPC flop의 각 단이 따로 cell | 동적 latch(`DynamicLatch`)를 놓침 (precharge 단이 옆 cell) | 테스트 (`tspc_ff`, 분할 `ccc`) |
+| 트랜지스터 하나씩 cell | jam latch의 data가 D 대신 stack 중간 node로 나옴 | 분할 `dev` (테스트 밖) |
+| 비동기 reset 있는 분주기가 혼자 cell | latch는 같고 review에 `undetermined_loop`가 붙음 | 테스트 (`div2_async_reset`, `glitch_free_clock_switch`) |
+| Johnson 분주기 출력 둘로 만든 pulse(`J0 & !J1`), 입력 13개 이상(sampled) window | flat 결과부터 net 순서에 따라 바뀜 (DIV root의 위상 기준 net, sample 순서) | 테스트 (`quadrature_pulse`, `oneshot_xor_13_static`) |
+| clock이 없는 ring이 clock하는 latch (pulsefind) | `--hier --hier-open-all`이 flat보다 하나 많거나 적게 찾음 | 테스트 (`ring11_free`, `ring_big_delay_cell`, `t_cone_loops`) |
+| latch의 `out` | 출력을 읽는 gate가 형제 cell 안이면 `out`이 그 cell의 출력 port net이 됨 (flat은 cell 안의 net). 약 80회 | 분할 (테스트는 `out`을 비교하지 않음) |
+
+이 검사로 고친 것: latch의 ctrl net을 부모 층의 gate가 만들 때(pulse gate된 SR latch가 따로 cell) `--hier`가 data를 비우던 문제.
+이제 부모 gate의 clock 아닌 입력을 data로 넣습니다 (flat과 같은 규칙).
+
 ### 성능 관련 (결과와 별개)
 
 - 분주 cell(`DIV2`처럼 loop가 cell 안)로 이어진 카운터는 단마다 round 한 번입니다 (12단에서 11 round). 합성 확인.

@@ -28,6 +28,46 @@ pub fn all() -> Vec<Case> {
     vec![
         // ------------------------------------------------------------ clocking
         Case {
+            name: "clock_path_family_diff",
+            area: Clock,
+            source: "differential clock -> LS cell -> /2 -> LS inline (IN / INB buffered apart) -> phase mux -> ICG -> delay-chain pulse -> LS behind a clock gate",
+            top: "CP_DIFF",
+            clocks: &["CK_t:CK_c"],
+            rules: None,
+            status: Pass,
+            check: |c| {
+                vec![
+                    c.latch("XP/XL0/N1", Some("CK_t"), None),
+                    c.latch("XP/XL1/N1", Some("DIV"), None),
+                    c.latch("XP/XL2/N1", None, None),
+                    c.latch("XP/XL3/N1", None, None),
+                    c.latch("XP/XL4/N1", None, None),
+                    c.latch("XP/XL5/N1", None, None),
+                    c.latch("XP/XEL/N1", None, None),
+                ]
+            },
+        },
+        Case {
+            name: "clock_path_family_single",
+            area: Clock,
+            source: "same path from one TOP clock and an inverter for the complement",
+            top: "CP_ONE",
+            clocks: &["CK"],
+            rules: None,
+            status: Pass,
+            check: |c| {
+                vec![
+                    c.latch("XP/XL0/N1", Some("CK"), None),
+                    c.latch("XP/XL1/N1", Some("DIV"), None),
+                    c.latch("XP/XL2/N1", None, None),
+                    c.latch("XP/XL3/N1", None, None),
+                    c.latch("XP/XL4/N1", None, None),
+                    c.latch("XP/XL5/N1", None, None),
+                    c.latch("XP/XEL/N1", None, None),
+                ]
+            },
+        },
+        Case {
             name: "diff_clock_pair_direct",
             area: Clock,
             source: "LPDDR5 WCK_t/WCK_c, DQS_t/DQS_c used directly on a TG latch",
