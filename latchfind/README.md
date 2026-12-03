@@ -97,8 +97,7 @@ Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집�
 - 출력: `--latches out.jsonl`은 clock되는 latch마다 레코드 하나를 줍니다: `ctrl` (net, root,
   inverted), `data`, `storage`, `out`, `class`, `transparent_when`, `samples_clock`, `divider`,
   `review`.
-- `review`: 검토가 필요한 이유 코드 목록 (비어 있으면 확신). `phase_unknown` (ctrl phase 모름 /
-  root 여러 개, 예: clock-select mux 뒤), `dynamic_ctrl` (ctrl이 floating 가능: precharge 노드 /
+- `review`: 검토가 필요한 이유 코드 목록 (비어 있으면 확신). `dynamic_ctrl` (ctrl이 floating 가능: precharge 노드 /
   tri-state clock driver), `sampled_loop` (loop가 커서 샘플링으로 판정), `undetermined_loop`,
   `dynamic_storage` (feedback 없는 charge 저장), `samples_clock`. pulsefind와 같은 코드를 씁니다.
 

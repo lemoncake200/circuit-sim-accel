@@ -99,16 +99,9 @@ pub fn select_roots(findings: &[Finding], rep: &Report) -> Vec<(usize, String, b
 pub fn root_tags(f: &Finding, name: Option<&str>, nm: &dyn Fn(u32) -> String) -> Vec<String> {
     let mut t = vec![];
     let who = name.map(|n| format!(" {n}")).unwrap_or_default();
-    if let Some(c) = &f.condition {
-        t.push(match name {
-            Some(n) => format!("mode_dependent: {n} only when {c}"),
-            None => "mode_dependent".into(),
-        });
-    }
-    if f.kind == Kind::PulseGen && f.confidence != "high" {
-        let w = f.pulses.iter().map(|p| p.width).min().unwrap_or(0);
-        t.push(format!("narrow_pulse:{who} min width {w} stage(s)"));
-    }
+    // the side-input condition of a pulse (gated clock) and its width in stages
+    // stay in the root record: they say when / how the pulse fires, not whether
+    // the latch is pulse controlled, so they are not review codes
     if !f.from_clock && f.kind == Kind::PulseGen {
         if let Some(st) = f.stem {
             t.push(match name {
@@ -235,9 +228,6 @@ fn review(ckt: &Circuit, g: &Graph, rep: &Report, findings: &[Finding], derived:
     for (i, l) in latches.iter().enumerate() {
         let t = &mut tags[i];
         for c in &l.ctrl {
-            if c.inverted.is_none() {
-                t.push(format!("phase_unknown: ctrl {}", nm(c.net)));
-            }
             if rep.dynamic.contains(&c.net) {
                 t.push(format!("dynamic_ctrl: {}", nm(c.net)));
             }
