@@ -39,7 +39,7 @@ pub struct CellSummary {
     pub paths: Vec<(u16, u16, u8)>,
     /// Every master: (port a, port b) when some signal path leads from a to b
     /// inside (any polarity, through children by their own `reach`).
-    pub reach: Vec<(u16, u16)>,
+    pub reach: PortRel,
     /// Supply ports whose rail value is known from the devices inside (port,
     /// high): lets a level built alone orient its polarity classes.
     pub rails: Vec<(u16, bool)>,
@@ -56,7 +56,47 @@ pub struct CellSummary {
     pub ctrl_in: Vec<u16>,
     /// Every master: `reach` pairs whose path passes no loop (storage): what a
     /// pulse search, which stops at storage, can follow (see [`comb_graph`]).
-    pub comb_reach: Vec<(u16, u16)>,
+    pub comb_reach: PortRel,
+}
+
+/// A relation between the ports of a master (a -> b), kept as groups
+/// (inputs, outputs): every input reaches every output. Output ports with the
+/// same inputs share a group, so a block whose every input reaches every
+/// output (a datapath with a parity tree, a decoder) is one group of
+/// inputs + outputs ports, not inputs x outputs pairs. Each output port is in
+/// at most one group; both lists sorted; groups sorted (canonical, so equal
+/// relations compare equal).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct PortRel {
+    pub groups: Vec<(Vec<u16>, Vec<u16>)>,
+}
+
+impl PortRel {
+    pub fn from_pairs(pairs: &[(u16, u16)]) -> PortRel {
+        PortRel { groups: rel_groups(pairs) }
+    }
+
+    /// Number of (a, b) pairs it stands for.
+    pub fn pairs_len(&self) -> usize {
+        self.groups.iter().map(|(i, o)| i.len() * o.len()).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.groups.is_empty()
+    }
+
+    /// Every (a, b) pair: inputs x outputs. Only for small relations.
+    pub fn pairs(&self) -> impl Iterator<Item = (u16, u16)> + '_ {
+        self.groups.iter().flat_map(|(i, o)| i.iter().flat_map(move |&a| o.iter().map(move |&b| (a, b))))
+    }
+
+    /// Ports that reach some port.
+    pub fn inputs(&self) -> Vec<u16> {
+        let mut v: Vec<u16> = self.groups.iter().flat_map(|g| g.0.iter().copied()).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
 }
 
 /// Parity of an edge for loop classification. `Bin` (inverting or not depending
@@ -290,7 +330,7 @@ pub fn summarize(
                     "[summary] slow master {name}: {:.1} s, {} ports, {} reach pairs, subtree {} devices",
                     t.elapsed().as_secs_f64(),
                     lib.ports_of(name),
-                    s.reach.len(),
+                    s.reach.pairs_len(),
                     sizes.get(name).copied().unwrap_or(0)
                 );
             }
@@ -459,11 +499,32 @@ pub fn ctrl_reach(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>, out: &[u
                 }
             }
         }
-        for &(a, b) in &s.reach {
-            let (Some(&(_, pa)), Some(&(_, pb))) = (inst.ports.get(a as usize), inst.ports.get(b as usize)) else { continue };
-            let cb = comp[pb as usize];
-            if cb != u32::MAX && comp[pa as usize] != cb && !sup[pa as usize] && !s.pass_in.contains(&a) {
-                target[pa as usize] = true;
+        // an input reaching a port on a loop of another component: the
+        // distinct loop components of a group's outputs decide it (two or more:
+        // every input is outside one of them)
+        for (ins, outs) in &s.reach.groups {
+            let (mut c1, mut many) = (u32::MAX, false);
+            for &b in outs {
+                let Some(&(_, pb)) = inst.ports.get(b as usize) else { continue };
+                let cb = comp[pb as usize];
+                if cb == u32::MAX || cb == c1 {
+                    continue;
+                }
+                if c1 == u32::MAX {
+                    c1 = cb;
+                } else {
+                    many = true;
+                    break;
+                }
+            }
+            if c1 == u32::MAX {
+                continue;
+            }
+            for &a in ins {
+                let Some(&(_, pa)) = inst.ports.get(a as usize) else { continue };
+                if (many || comp[pa as usize] != c1) && !sup[pa as usize] && !s.pass_in.contains(&a) {
+                    target[pa as usize] = true;
+                }
             }
         }
     }
@@ -597,12 +658,11 @@ pub fn reach_graph(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>) -> Vec<
             }
         }
     }
-    let mut groups: FxHashMap<&str, Vec<(Vec<u16>, Vec<u16>)>> = FxHashMap::default();
     for &i in &f.closed {
         let inst = &f.instances[i];
         if let Some(cs) = sums.get(&inst.master) {
-            if cs.reach.len() <= SMALL_REL {
-                for &(a, b) in &cs.reach {
+            if cs.reach.pairs_len() <= SMALL_REL {
+                for (a, b) in cs.reach.pairs() {
                     let (Some(pa), Some(pb)) = (inst.ports.get(a as usize), inst.ports.get(b as usize)) else { continue };
                     if !f.is_supply[pa.1 as usize] && !f.is_supply[pb.1 as usize] {
                         adj[pa.1 as usize].push(pb.1);
@@ -610,8 +670,7 @@ pub fn reach_graph(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>) -> Vec<
                 }
                 continue;
             }
-            let g = groups.entry(inst.master.as_str()).or_insert_with(|| rel_groups(&cs.reach));
-            add_rel(&mut adj, inst, g, |n| !f.is_supply[n as usize]);
+            add_rel(&mut adj, inst, &cs.reach.groups, |n| !f.is_supply[n as usize]);
         }
     }
     adj
@@ -698,7 +757,7 @@ pub fn reachable(adj: &[Vec<u32>], seeds: impl IntoIterator<Item = u32>) -> Vec<
     seen
 }
 
-fn port_reach_pairs(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>) -> Vec<(u16, u16)> {
+fn port_reach_pairs(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>) -> PortRel {
     port_pairs(ckt, &reach_graph(ckt, sums))
 }
 
@@ -735,12 +794,11 @@ pub fn comb_graph(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>) -> Vec<V
             }
         }
     }
-    let mut groups: FxHashMap<&str, Vec<(Vec<u16>, Vec<u16>)>> = FxHashMap::default();
     for &i in &f.closed {
         let inst = &f.instances[i];
         if let Some(cs) = sums.get(&inst.master) {
-            if cs.comb_reach.len() <= SMALL_REL {
-                for &(a, b) in &cs.comb_reach {
+            if cs.comb_reach.pairs_len() <= SMALL_REL {
+                for (a, b) in cs.comb_reach.pairs() {
                     let (Some(pa), Some(pb)) = (inst.ports.get(a as usize), inst.ports.get(b as usize)) else { continue };
                     let (x, y) = (pa.1, pb.1);
                     if x != y && !f.is_supply[x as usize] && !f.is_supply[y as usize] && !on_loop[x as usize] && !on_loop[y as usize] {
@@ -749,8 +807,7 @@ pub fn comb_graph(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>) -> Vec<V
                 }
                 continue;
             }
-            let g = groups.entry(inst.master.as_str()).or_insert_with(|| rel_groups(&cs.comb_reach));
-            add_rel(&mut adj, inst, g, |n| !f.is_supply[n as usize] && !on_loop[n as usize]);
+            add_rel(&mut adj, inst, &cs.comb_reach.groups, |n| !f.is_supply[n as usize] && !on_loop[n as usize]);
         }
     }
     for v in &mut adj {
@@ -761,40 +818,101 @@ pub fn comb_graph(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>) -> Vec<V
 }
 
 /// (port a, port b) pairs with a path from a to b in `adj`.
-fn port_pairs(ckt: &Circuit, adj: &[Vec<u32>]) -> Vec<(u16, u16)> {
+///
+/// Bit-parallel over the condensation (strongly connected components in
+/// topological order): 64 source ports per sweep, so a master with thousands
+/// of ports over a large level costs ports/64 passes over the graph, not one
+/// search per port (which grew as ports x reachable nets).
+fn port_pairs(ckt: &Circuit, adj: &[Vec<u32>]) -> PortRel {
     let f = &ckt.flat;
     let ports: Vec<(u16, u32)> =
         f.top_ports.iter().enumerate().filter(|(_, &n)| !f.is_supply[n as usize]).map(|(k, &n)| (k as u16, n)).collect();
-    let mut port_at: FxHashMap<u32, Vec<u16>> = FxHashMap::default();
-    for &(k, n) in &ports {
-        port_at.entry(n).or_default().push(k);
+    let srcs: Vec<(u16, u32)> = ports.iter().copied().filter(|&(_, n)| !adj[n as usize].is_empty()).collect();
+    if srcs.is_empty() {
+        return PortRel::default();
     }
-    // one visited array for all searches (stamped), and only the nets a search
-    // reaches are looked at: a master with thousands of ports over a large level
-    // costs the sum of the searches, not ports x nets
-    let mut mark = vec![0u32; adj.len()];
-    let mut out = vec![];
-    let mut st: Vec<u32> = vec![];
-    for (stamp, &(a, na)) in (1u32..).zip(&ports) {
-        if adj[na as usize].is_empty() {
-            continue;
+    // components in reverse topological order (sinks first)
+    let comps = crate::analysis::tarjan(adj);
+    let nc = comps.len();
+    let mut comp = vec![0u32; adj.len()];
+    for (c, vs) in comps.iter().enumerate() {
+        for &v in vs {
+            comp[v as usize] = c as u32;
         }
-        mark[na as usize] = stamp;
-        st.push(na);
-        while let Some(v) = st.pop() {
-            if v != na {
-                if let Some(ks) = port_at.get(&v) {
-                    out.extend(ks.iter().map(|&b| (a, b)));
-                }
-            }
+    }
+    // successor components, each listed once per component
+    let mut succ: Vec<Vec<u32>> = vec![vec![]; nc];
+    for (c, vs) in comps.iter().enumerate() {
+        let s = &mut succ[c];
+        for &v in vs {
             for &w in &adj[v as usize] {
-                if mark[w as usize] != stamp {
-                    mark[w as usize] = stamp;
-                    st.push(w);
+                let d = comp[w as usize];
+                if d as usize != c {
+                    s.push(d);
                 }
             }
         }
+        s.sort_unstable();
+        s.dedup();
     }
-    out.sort();
-    out
+    drop(comps);
+    // per target port: the source ports reaching it, as a bit set
+    let words = srcs.len().div_ceil(64);
+    let mut from: Vec<u64> = vec![0; ports.len() * words];
+    let mut src_at: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
+    for (i, &(_, n)) in srcs.iter().enumerate() {
+        src_at.entry(n).or_default().push(i);
+    }
+    let mut mask = vec![0u64; nc];
+    for (w, chunk) in srcs.chunks(64).enumerate() {
+        mask.iter_mut().for_each(|m| *m = 0);
+        for (bit, &(_, n)) in chunk.iter().enumerate() {
+            mask[comp[n as usize] as usize] |= 1u64 << bit;
+        }
+        // topological order: sources (high index) first
+        for c in (0..nc).rev() {
+            let m = mask[c];
+            if m != 0 {
+                for &d in &succ[c] {
+                    mask[d as usize] |= m;
+                }
+            }
+        }
+        for (t, &(_, nb)) in ports.iter().enumerate() {
+            let mut m = mask[comp[nb as usize] as usize];
+            // a port does not reach the ports on its own net
+            for &i in src_at.get(&nb).into_iter().flatten() {
+                if i / 64 == w {
+                    m &= !(1u64 << (i % 64));
+                }
+            }
+            from[t * words + w] = m;
+        }
+    }
+    // output ports with the same source set share a group
+    let mut by_set: FxHashMap<&[u64], Vec<u16>> = FxHashMap::default();
+    for (t, &(b, _)) in ports.iter().enumerate() {
+        let set = &from[t * words..(t + 1) * words];
+        if set.iter().any(|&x| x != 0) {
+            by_set.entry(set).or_default().push(b);
+        }
+    }
+    let mut groups: Vec<(Vec<u16>, Vec<u16>)> = by_set
+        .into_iter()
+        .map(|(set, mut outs)| {
+            let mut ins = vec![];
+            for (w, &x) in set.iter().enumerate() {
+                let mut m = x;
+                while m != 0 {
+                    ins.push(srcs[w * 64 + m.trailing_zeros() as usize].0);
+                    m &= m - 1;
+                }
+            }
+            ins.sort_unstable();
+            outs.sort_unstable();
+            (ins, outs)
+        })
+        .collect();
+    groups.sort();
+    PortRel { groups }
 }

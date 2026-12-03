@@ -233,6 +233,78 @@ flatten 16.5 s, build 3.8 s, analyze 9.6 s, opens 16.1 s, children 12.0 s, finis
 `[hier]` 줄(분석한 (master, 문맥) 수, 가장 큰 층의 소자 / net 수, 펼친 작은 자식 수)을 출력합니다.
 `--cache FILE`을 주면 cell 요약을 `FILE.cone`에 저장해 다음 실행에 재사용합니다.
 
+### `--profile FILE`: 실칩 모양을 숫자로 받아오기
+
+`--hier`와 함께 쓰면 cell별 크기와 비용을 JSON 줄로 씁니다 (pulsefind `--hier`에도 같은 옵션).
+**이름은 없습니다**: master는 정의 순서의 번호로만 나옵니다.
+
+- `master` 줄 (subckt마다): port 수, 직접 소자 수, 자식 master 번호와 instance 수, subtree 소자 수,
+  요약 크기(`reach` / `comb_reach` port 쌍 수, `paths`, `ctrl_in`, `osc`), 분석한 문맥 수와 그 시간
+- `level` 줄 (분석한 (master, 문맥)마다): 깊이, 문맥(clock이 들어온 port 수, reach만 된 port 수),
+  flatten 횟수, round 수, 수렴 여부, 마지막 build의 소자 / net / 닫힌 자식 / 펼친 자식 수, 자식 edge 수,
+  latch 수, 단계별 자기 시간, 끝났을 때 RSS와 peak
+- `run` 줄: 전체 합계
+
+```
+latchfind chip.cdl --config chip.rules --clock CK --hier --latches out.jsonl --timing --profile chip.profile
+python3 benches/profile_report.py chip.profile        # 시간 / RSS가 몰린 층, 문맥이 많은 master, 크기 분포
+```
+
+사내 결과를 그대로 받을 수 없으므로, 이 파일(또는 `profile_report.py` 출력)을 받으면 같은 분포의
+합성 netlist를 만들어 재현합니다. 계층 모양(자식 수, port 수)은 이름 없이도 드러나므로 반출 규정에
+맞는지 먼저 확인해 주십시오.
+
+### 실칩 모양 stress (`benches/gen_stress.py`)
+
+실칩에서 보고된 구조를 한 peri 층에 모은 생성기입니다: 직접 소자 2만 5천, 닫힌 자식 5,800개, 모든
+입력이 모든 출력에 닿는 decoder 자식, 넓은 bus repeater, 분주 카운터(자식 cell 안 / 층에 직접 쓴 DFF +
+INV), enable ring oscillator, TG clock mux, ICG, 여러 clock에 물린 같은 master(문맥 다수), 자기 자식을
+가진 sub-block(8bit bus 40개 = 320 bit가 지나가는 DQ 블록 모양, `--mesh`면 parity tree로 모든 bit가
+모든 bit에 닿음), 닫힌 채 남는 큰 블록. 각 크기는 옵션으로 바꿉니다 (`--help`).
+
+크기를 하나씩 키운 측정 (2026-12-03, 이 컨테이너 4 core, release, latchfind `--hier`, #51 기준).
+모두 크기에 거의 선형이었습니다:
+
+| 바꾼 크기 | 시간, peak RSS |
+| --- | --- |
+| 기본 (PERI subtree 195만 소자) | 9.2 s, 355 MB |
+| 닫힌 자식 2,900 → 23,200 | 9.4 → 11.7 s, 348 → 405 MB |
+| 직접 소자 2.5만 → 20만 | 9.2 → 16.7 s, 355 → 482 MB |
+| decoder 32x512 → 64x2048 (200개) | 9.2 → 38.7 s, 355 → 953 MB (출력 net 수에 비례) |
+| bus 1,024 → 4,096 bit | 9.2 → 23.8 s, 355 → 516 MB |
+
+초선형이었던 두 경우와 이 변경 후 (latch 결과는 main과 byte 단위로 같음; 여러 실행을 동시에 돌려 시간은
+위 표보다 깁니다):
+
+| netlist | main (#51) | 이 변경 후 |
+| --- | --- | --- |
+| `--mesh --sub-ports 8192 --sub 4` (port 1만 6천 개가 서로 모두 닿는 블록 4개) | 69~116 s, 3,474 MB | 17.6~19.6 s, 434~461 MB |
+| 같은 netlist, pulsefind `--hier` | 280 s, 3,469 MB | 81 s, 461 MB |
+| `--inline-cnt 8` (층에 직접 쓴 12단 카운터 8개) | 22.8 s | 13.7 s |
+| 기본 | 13.4 s, 394 MB | 11.4 s, 397 MB |
+| decoder 32x1024 | 24.1 s, 624 MB | 21.8 s, 637 MB |
+
+고친 두 가지:
+
+- **요약 port 쌍**: cell 요약의 `reach` / `comb_reach`를 (입력 port 집합, 출력 port 집합) 묶음으로
+  저장합니다 (`summary::PortRel`). 모든 입력이 모든 출력에 닿는 블록이 port² 개 쌍이 아니라 묶음 하나가
+  됩니다. 계산도 64개 port를 한 번에 따라가는 비트 병렬 방식입니다. 요약을 쓰는 곳(자식 edge, 열 loop
+  판정, 제어 입력, latch `out`)은 묶음을 그대로 씁니다. `--cache`의 `.cone` 파일 형식이 바뀌어 처음
+  한 번은 요약을 다시 만듭니다.
+- **층 안 카운터**: 어느 loop를 펼칠지 볼 때 clock에서의 도달을 닫힌 자식의 저장소 너머로도 따라갑니다
+  (flat이 flop 소자를 통해 따라가는 것과 같음). 앞 단 출력이 다음 단 clock인 카운터의 DFF 자식들을
+  한 번에 펼칩니다 (전에는 단마다 층 전체를 다시 flatten).
+
+남은 비선형 / 알려진 한계 (합성에서 확인했거나 코드로 추정):
+
+- 분주 cell(`DIV2`처럼 loop가 cell 안에 있음)이 이어진 카운터는 단마다 round 한 번입니다 (round마다
+  층 전체 분석). 앞 단의 출력 root는 그 cell을 분석해야 생기고, 다음 단 clock은 층의 inverter를
+  거쳐야 하기 때문입니다 (확인: 12단에서 11 round).
+- 같은 master가 instance마다 다른 문맥을 받으면 문맥 수만큼 분석합니다. 기본 stress에서 decoder
+  master 하나가 200 instance에 432 문맥(round 사이의 중간 문맥 포함)입니다. 작은 cell이면 문제가
+  안 되지만 큰 cell이면 문맥 수 x 크기입니다. `--profile`의 master별 `contexts`로 실칩에서 확인합니다.
+- 층 하나는 펼칠 자식이 생길 때마다 통째로 다시 flatten / build합니다 (펼침 단계 수 x 층 크기).
+
 ## 성능 (flat, release 빌드, 이 컨테이너)
 
 생성한 shift register (`benches/gen_shiftreg.py N`: N x (DFF + INV + NAND2), 블록당 30 MOS):

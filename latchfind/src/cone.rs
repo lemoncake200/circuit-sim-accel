@@ -97,7 +97,7 @@ pub fn run(
 
 const STATE_MAGIC: &[u8; 4] = b"LFS1";
 /// Bump when the summary rules change (old files are then ignored).
-const STATE_VERSION: u32 = 8;
+const STATE_VERSION: u32 = 9;
 
 impl ConeState {
     pub fn save(&self, path: &str) -> std::io::Result<()> {
@@ -115,15 +115,16 @@ impl ConeState {
                 w.write_all(&b.to_le_bytes())?;
                 w.write_all(&[m])?;
             }
-            w.write_all(&(s.reach.len() as u32).to_le_bytes())?;
-            for &(a, b) in &s.reach {
-                w.write_all(&a.to_le_bytes())?;
-                w.write_all(&b.to_le_bytes())?;
-            }
-            w.write_all(&(s.comb_reach.len() as u32).to_le_bytes())?;
-            for &(a, b) in &s.comb_reach {
-                w.write_all(&a.to_le_bytes())?;
-                w.write_all(&b.to_le_bytes())?;
+            for rel in [&s.reach, &s.comb_reach] {
+                w.write_all(&(rel.groups.len() as u32).to_le_bytes())?;
+                for (ins, outs) in &rel.groups {
+                    for v in [ins, outs] {
+                        w.write_all(&(v.len() as u32).to_le_bytes())?;
+                        for &a in v {
+                            w.write_all(&a.to_le_bytes())?;
+                        }
+                    }
+                }
             }
             w.write_all(&(s.rails.len() as u32).to_le_bytes())?;
             for &(a, high) in &s.rails {
@@ -161,16 +162,20 @@ impl ConeState {
                 for _ in 0..n {
                     paths.push((r.u16()?, r.u16()?, r.take(1)?[0]));
                 }
-                let n = r.u32()?;
-                let mut reach = Vec::with_capacity(n as usize);
-                for _ in 0..n {
-                    reach.push((r.u16()?, r.u16()?));
+                let mut rels = [crate::summary::PortRel::default(), crate::summary::PortRel::default()];
+                for rel in &mut rels {
+                    for _ in 0..r.u32()? {
+                        let mut g = [vec![], vec![]];
+                        for v in &mut g {
+                            for _ in 0..r.u32()? {
+                                v.push(r.u16()?);
+                            }
+                        }
+                        let [ins, outs] = g;
+                        rel.groups.push((ins, outs));
+                    }
                 }
-                let n = r.u32()?;
-                let mut comb_reach = Vec::with_capacity(n as usize);
-                for _ in 0..n {
-                    comb_reach.push((r.u16()?, r.u16()?));
-                }
+                let [reach, comb_reach] = rels;
                 let n = r.u32()?;
                 let mut rails = Vec::with_capacity(n as usize);
                 for _ in 0..n {

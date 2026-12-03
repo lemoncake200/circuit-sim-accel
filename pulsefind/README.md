@@ -109,6 +109,8 @@ pulsefind chip.cdl --top TOP --clock CK --clock WCK --hier --timing > out.jsonl
   clock net 출발 탐색은 제한하지 않습니다.
 - `--timing`: 분석한 (master, 문맥) 수, 가장 큰 층의 크기, 펼친 자식 수, 전체 시간과 peak RSS, 그리고
   latchfind `--hier`의 `[hier] steps:` 줄(`level hook` = pulse 탐색 시간)과 자기 시간이 긴 층 12개.
+- `--profile FILE`: cell별 크기, 시간, RSS를 이름 없이 JSON 줄로 씁니다 (latchfind README의
+  `--profile` 참고; `latchfind/benches/profile_report.py`로 요약).
 
 시험 netlist 10개(latch가 있는 모든 경우)에서 flat과 같은 latch / ctrl / input, 같은 종류의
 root를 찾습니다 (`tests/hier.rs`; ATD는 `--hier-open-all`에서).

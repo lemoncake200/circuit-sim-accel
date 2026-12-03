@@ -240,6 +240,26 @@ fn ripple_counter_all_stages() {
     assert!(full.iter().filter(|l| l.contains("\"storage\":[\"XL")).count() == 12, "{full:#?}");
 }
 
+/// A ripple counter written in the level (DFF children, the feedback inverter
+/// here): every stage's flop is expanded in one step, not one expansion of the
+/// whole level per stage (each stage's clock is reached through the storage of
+/// the stage before).
+#[test]
+fn ripple_counter_in_level_expands_once() {
+    let (full, h) = both("t_ripple_inline", &Config::default());
+    assert_eq!(full, h);
+    assert_eq!(full.iter().filter(|l| l.contains("\"storage\":[\"XL")).count(), 12, "{full:#?}");
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
+    let texts =
+        vec![std::fs::read_to_string(format!("{dir}cells.cdl")).unwrap(), std::fs::read_to_string(format!("{dir}t_ripple_inline.cdl")).unwrap()];
+    let cfg = Config::default();
+    let lib = cdl::parse_all(&texts, &cfg).unwrap();
+    let mut cache = CccCache::default();
+    let h = Hier::run(&lib, Some("TOP"), &cfg, &["CK".to_string()], &mut cache, &mut ConeState::default(), false, false).unwrap();
+    let top = h.stats.slowest.iter().find(|x| x.1 == "TOP").unwrap();
+    assert!(top.5 <= 3, "TOP flattened {} times", top.5);
+}
+
 /// Decoder-like children (every input to every output): grouped summary
 /// edges give the same latches as a full flatten.
 #[test]

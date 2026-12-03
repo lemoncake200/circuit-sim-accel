@@ -577,6 +577,11 @@ impl Library {
         self.subckts.get(name).map(|s| format!("{:?}{:?}", s.ports, s.elems)).unwrap_or_default()
     }
 
+    /// Devices written directly in the subckt (not in its children).
+    pub fn own_devices(&self, name: &str) -> usize {
+        self.subckts.get(name).map_or(0, |s| s.elems.iter().filter(|e| matches!(e, Elem::Dev { .. })).count())
+    }
+
     /// Subckt names in definition order.
     pub fn names(&self) -> &[String] {
         &self.order
