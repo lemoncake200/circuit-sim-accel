@@ -81,29 +81,31 @@ jobs:
           . ../ci/env.sh
           cargo "+$RUST_VERSION" fmt --check
           cargo "+$RUST_VERSION" clippy --locked --all-targets -- -D warnings
-      - name: Release builds (GUI + amsplan / skillview CLI)
+      - name: Release builds (GUI + CLIs)
         run: |
           . ci/env.sh
           (cd gui && cargo "+$RUST_VERSION" build --locked --release)
+          (cd latchfind && cargo "+$RUST_VERSION" build --locked --release)
+          (cd pulsefind && cargo "+$RUST_VERSION" build --locked --release)
           (cd amsplan && cargo "+$RUST_VERSION" build --locked --release)
           (cd skillview && cargo "+$RUST_VERSION" build --locked --release)
       - name: GUI smoke test (Xvfb)
         run: ci/gui-smoke.sh gui/target/release/mlsgui
       - name: Package
         run: |
-          mkdir -p dist/mlsgui
-          cp gui/target/release/mlsgui amsplan/target/release/amsplan amsplan/target/release/mlsweb skillview/target/release/skillview dist/mlsgui/
-          cp -r skillview/skill dist/mlsgui/skill
-          cp skillview/README.md dist/mlsgui/README-skillview.md
-          cp -r amsplan/env/example dist/mlsgui/env
-          cp amsplan/env/README.md dist/mlsgui/env/
-          cp gui/README.md dist/mlsgui/README-gui.md
-          cp amsplan/README.md dist/mlsgui/README-amsplan.md
-          tar -C dist -czf mlsgui-el8-x86_64.tar.gz mlsgui
+          mkdir -p dist/mls-rhel8-x86_64
+          cp gui/target/release/mlsgui latchfind/target/release/latchfind pulsefind/target/release/pulsefind amsplan/target/release/amsplan amsplan/target/release/mlsweb skillview/target/release/skillview dist/mls-rhel8-x86_64/
+          cp -r skillview/skill dist/mls-rhel8-x86_64/skill
+          cp skillview/README.md dist/mls-rhel8-x86_64/README-skillview.md
+          cp -r amsplan/env/example dist/mls-rhel8-x86_64/env
+          cp amsplan/env/README.md dist/mls-rhel8-x86_64/env/
+          cp gui/README.md dist/mls-rhel8-x86_64/README-gui.md
+          cp amsplan/README.md dist/mls-rhel8-x86_64/README-amsplan.md
+          tar -C dist -czf mls-rhel8-x86_64.tar.gz mls-rhel8-x86_64
       - uses: actions/upload-artifact@v7
         with:
-          name: mlsgui-el8-x86_64
-          path: mlsgui-el8-x86_64.tar.gz
+          name: mls-rhel8-x86_64
+          path: mls-rhel8-x86_64.tar.gz
           retention-days: 30
 
   el7:
@@ -126,6 +128,6 @@ jobs:
         run: ci/el7.sh
       - uses: actions/upload-artifact@v7
         with:
-          name: mls-el7-x86_64
-          path: mls-el7-x86_64.tar.gz
+          name: mls-rhel7-x86_64
+          path: mls-rhel7-x86_64.tar.gz
           retention-days: 30

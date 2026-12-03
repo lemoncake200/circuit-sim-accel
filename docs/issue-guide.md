@@ -16,7 +16,7 @@
 
 ```
 T: <도구> | <증상 한 줄>
-V: <commit 앞 7자> <el8|el7|빌드한 곳>
+V: <commit 앞 7자> <rhel8|rhel7|빌드한 곳>
 C: <명령, 파일은 r.cdl, rules는 r.cfg>
 R: <관련 rules만, ; 로 구분>
 G: <실제 결과, 다른 부분만>
@@ -32,7 +32,7 @@ X: <추가 정보: --hier / --cone 여부, review 코드, 규모, 시간, peak R
 
 ```
 T: latchfind | C2MOS latch가 Keeper로 나옴
-V: 72523fe el8
+V: 72523fe rhel8
 C: latchfind cells.cdl r.cdl --top T --clock CK --cone --latches -
 R: nmos=n;pmos=p
 G: XL/n1,n2 class=Keeper

@@ -82,13 +82,13 @@ nl="$root/latchfind/tests/netlists/cells.cdl $root/amsplan/tests/netlists/pipeli
 "$root/amsplan/target/release/mlsweb" --help | head -1
 
 echo "--- package"
-dist=$root/dist/mls-el7
+dist=$root/dist/mls-rhel7-x86_64
 rm -rf "$dist"; mkdir -p "$dist"
 for b in $BINS; do cp "$root/${b%%/*}/target/release/${b##*/}" "$dist/"; done
 cp -r "$root/skillview/skill" "$dist/skill"
 cp -r "$root/amsplan/env/example" "$dist/env"
 cp "$root/amsplan/env/README.md" "$dist/env/"
 for r in latchfind pulsefind amsplan skillview; do cp "$root/$r/README.md" "$dist/README-$r.md"; done
-tar -C "$root/dist" -czf "$root/mls-el7-x86_64.tar.gz" mls-el7
-ls -l "$root/mls-el7-x86_64.tar.gz"
+tar -C "$root/dist" -czf "$root/mls-rhel7-x86_64.tar.gz" mls-rhel7-x86_64
+ls -l "$root/mls-rhel7-x86_64.tar.gz"
 exit $status

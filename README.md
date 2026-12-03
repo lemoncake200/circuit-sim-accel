@@ -30,9 +30,11 @@ AMS setup을 만듭니다. 아래 예제는 저장소 안의 시험 netlist로 �
 
 ### 1. 설치와 빌드 (rustc 1.88, 오프라인 가능)
 
-- **바로 쓰기**: GitHub Actions 실행 페이지의 `mlsgui-el8-x86_64` artifact (RHEL 8 빌드)에
-  `mlsgui`, `amsplan`, `skillview`, SKILL 패키지 `skill/`, 예제 환경 `env/`가 들어 있습니다.
-  `latchfind`, `pulsefind`는 아래처럼 직접 빌드합니다.
+- **바로 쓰기**: GitHub Actions 실행 페이지의 artifact를 받습니다. 파일 이름에 대상 OS가 있습니다.
+  - `mls-rhel8-x86_64.tar.gz`: RHEL 8 이상용. `mlsgui`, `latchfind`, `pulsefind`, `amsplan`, `mlsweb`, `skillview`, SKILL 패키지 `skill/`, 예제 환경 `env/`.
+  - `mls-rhel7-x86_64.tar.gz`: RHEL 7.6용 (임시). `latchfind`, `pulsefind`, `amsplan`, `mlsweb`, `skillview`, `skill/`, `env/`. Tauri 창(`mlsgui`)은 없음.
+
+  압축을 풀면 같은 이름의 디렉터리(`mls-rhel8-x86_64/` 등)가 생깁니다.
 - **직접 빌드**: crate 디렉터리마다 빌드하고, 바이너리는 `<crate>/target/release/<crate>`에 생깁니다.
 
 ```
@@ -60,9 +62,9 @@ ci/crates.sh backend                                        # 저장소 루트�
 | SKILL 패키지 (`skillview/skill`) | 영향 없음 | Virtuoso 안에서 실행. Virtuoso IC23.1 자체의 RHEL 7 지원 여부는 Cadence 지원 표 기준 |
 | Python 스크립트 (`*/benches/gen_*.py`) | Python 3.6 이상 필요 | RHEL 7.6 기본 `python`은 2.7. 사내 Python 3.11로 실행. 정적 분석(vermin)으로만 확인 |
 
-- **RHEL 8에서 빌드한 바이너리(`mlsgui-el8-x86_64`)는 RHEL 7에서 실행되지 않습니다** (`GLIBC_2.18 not found` 같은
-  오류). GitHub Actions의 `mls-el7-x86_64` artifact를 쓰거나 RHEL 7.6에서 직접 빌드합니다.
-  glibc는 하위 호환이므로 el7 빌드는 RHEL 8에서도 돌아갈 것입니다 (원칙상 그렇고, CI에서 RHEL 8로 돌려 보지는 않았습니다).
+- **RHEL 8에서 빌드한 바이너리(`mls-rhel8-x86_64`)는 RHEL 7에서 실행되지 않습니다** (`GLIBC_2.18 not found` 같은
+  오류). GitHub Actions의 `mls-rhel7-x86_64` artifact를 쓰거나 RHEL 7.6에서 직접 빌드합니다.
+  glibc는 하위 호환이므로 `mls-rhel7` 빌드는 RHEL 8에서도 돌아갈 것입니다 (원칙상 그렇고, CI에서 RHEL 8로 돌려 보지는 않았습니다).
 - RHEL 7.6에서 직접 빌드: rustup + rustc 1.88.0은 glibc 2.17에서 동작하고(CI에서 7.6 컨테이너 안에서 실행),
   링커로 `gcc`만 있으면 됩니다 (`yum install gcc`). 저장소 루트에서 `ci/crates.sh backend` 후
   crate마다 `cargo +1.88.0 build --locked --release`. GUI 대신 `amsplan` crate의 `mlsweb`을 씁니다.
@@ -225,10 +227,10 @@ mlsweb --env /path/to/site_env      # 출력된 http://127.0.0.1:PORT/#t=... 를
   새 crate는 `Cargo.toml`이 있으면 자동으로 포함됩니다.
 - **el8**: `rockylinux:8` 컨테이너(RHEL 8과 같은 glibc 2.28)에서 모든 crate 빌드 + 테스트,
   `gui/` fmt + clippy, release 빌드, Xvfb에서 headless GUI smoke test를 하고, 패키징한
-  `mlsgui`, `amsplan`, `mlsweb`, `skillview` 바이너리와 SKILL 패키지(`skill/`)를 `mlsgui-el8-x86_64` artifact로 올립니다 (Actions 실행 페이지, 30일 보관).
+  `mlsgui`, `latchfind`, `pulsefind`, `amsplan`, `mlsweb`, `skillview` 바이너리와 SKILL 패키지(`skill/`)를 `mls-rhel8-x86_64` artifact로 올립니다 (Actions 실행 페이지, 30일 보관).
 - **el7**: CentOS 7.6.1810 컨테이너(RHEL 7.6과 같은 glibc 2.17, gcc 4.8.5; 패키지는 vault.centos.org의 7.6 저장소만)에서
   `gui/`를 뺀 모든 crate 빌드 + 테스트, release 바이너리가 `GLIBC_2.17`보다 새로운 symbol을 요구하지 않는지 검사,
-  `latchfind`, `pulsefind`, `amsplan`, `mlsweb`, `skillview`와 SKILL 패키지를 `mls-el7-x86_64` artifact로 올립니다.
+  `latchfind`, `pulsefind`, `amsplan`, `mlsweb`, `skillview`와 SKILL 패키지를 `mls-rhel7-x86_64` artifact로 올립니다.
   GitHub의 JavaScript action은 CentOS 7 컨테이너 안에서 돌지 않으므로 host에서 `ci/el7.sh`가 `docker run`을 합니다.
 
 같은 스크립트를 회사 머신에서 직접 실행할 수 있습니다: `ci/crates.sh all`, `ci/gui-smoke.sh gui/target/release/mlsgui`.
