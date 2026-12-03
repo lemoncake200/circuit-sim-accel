@@ -54,6 +54,10 @@ cargo test
    - `unconfirmed_pulse` / `possible_glitch` / `unclassified_odd_loop`: root로 쓰지 않은 애매한
      검출 결과가 storage를 거치지 않고 이 latch의 ctrl net에 도달함 (예: gated clock의 enable에
      생기는 hazard).
+   - `unclassified_odd_loop`는 clock이 닿지만 너무 커서 pulse / 발진을 확인하지 못한 홀수 loop에도 붙습니다.
+     이 loop는 버리지 않고 `ODDLOOPk` root로 만들어 뒤 latch를 저신뢰 후보로 냅니다.
+   - 저신뢰 후보 코드 `opaque_ccc`, `keeper_half_latch`, `blackbox_clock`, `ac_coupled_clock`은 latchfind와 같습니다
+     ([latchfind/README.md](../latchfind/README.md)).
 
 ## `--hier`: full chip (subckt별 분석, instance마다 재사용)
 

@@ -67,7 +67,7 @@ pub fn kind_name(k: Kind) -> &'static str {
 
 /// Findings that become clock roots, with their names: (finding, name, clear_osc).
 pub fn select_roots(findings: &[Finding], rep: &Report) -> Vec<(usize, String, bool)> {
-    let (mut np, mut no, mut nf) = (0, 0, 0);
+    let (mut np, mut no, mut nf, mut nu) = (0, 0, 0, 0);
     let mut out = vec![];
     for (i, f) in findings.iter().enumerate() {
         let (name, clear_osc) = match f.kind {
@@ -85,6 +85,14 @@ pub fn select_roots(findings: &[Finding], rep: &Report) -> Vec<(usize, String, b
             Kind::Oscillator if !rep.loop_of[f.net as usize].is_some_and(|l| rep.loops[l].osc_from_top) => {
                 nf += 1;
                 (format!("FREEOSC{}", nf - 1), false)
+            }
+            // an odd loop a clock touches that was too large to simulate (one-shot
+            // or ring with many enables): what it reaches is reported, flagged
+            // `unclassified_odd_loop`, rather than dropped (not when the loop
+            // already carries a clock: an oscillator latchfind rooted)
+            Kind::OddLoopStable if f.limited && !rep.clocks.contains_key(&f.net) => {
+                nu += 1;
+                (format!("ODDLOOP{}", nu - 1), false)
             }
             _ => continue,
         };
@@ -118,6 +126,12 @@ pub fn root_tags(f: &Finding, name: Option<&str>, nm: &dyn Fn(u32) -> String) ->
     }
     if f.kind == Kind::Oscillator {
         t.push(format!("free_oscillator:{who} not reached from a TOP clock"));
+    }
+    if f.kind == Kind::OddLoopStable {
+        t.push(match name {
+            Some(n) => format!("unclassified_odd_loop: {n} too large to simulate, pulse or oscillation not confirmed"),
+            None => "unclassified_odd_loop".into(),
+        });
     }
     t
 }
@@ -234,6 +248,19 @@ fn review(ckt: &Circuit, g: &Graph, rep: &Report, findings: &[Finding], derived:
         }
         if l.loop_idx.is_some_and(|li| rep.loops[li].sampled) {
             t.push("sampled_loop: latch loop too large to check exhaustively".into());
+        }
+        let made = |p: &str| std::iter::once(l.root.as_str()).chain(l.ctrl.iter().map(|c| c.root.as_str())).any(|n| n.rsplit('/').next().unwrap_or("").starts_with(p));
+        if made(latchfind::analysis::BBOX_ROOT) {
+            t.push("blackbox_clock: controlled by a black box output whose input is a clock (give the real clock with --clock)".into());
+        }
+        if made(latchfind::analysis::ACPULSE_ROOT) {
+            t.push("ac_coupled_clock: controlled by a node a capacitor couples to a clock (edge detector)".into());
+        }
+        if l.class == "KeeperHalfLatch" {
+            t.push("keeper_half_latch: clocked dynamic node held by a keeper (domino gate), not a latch; its inputs must hold while the clock evaluates".into());
+        }
+        if l.loop_idx.is_none() && rep.opaque_latches.iter().any(|o| l.storage == o.nets) {
+            t.push("opaque_ccc: cross-coupled pair with a clocked device in a CCC too wide to tabulate (structural, low confidence)".into());
         }
         let roots: HashSet<&str> = std::iter::once(l.root.as_str()).chain(l.ctrl.iter().map(|c| c.root.as_str())).collect();
         for d in derived.iter().filter(|d| roots.contains(d.name.as_str())) {

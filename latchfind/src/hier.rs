@@ -64,7 +64,8 @@ pub enum PortCtx {
     /// `dynamic`: the net can float (precharged node, tri-state driver);
     /// `from_data`: the root is one a [`LevelHook`] derived from a data net
     /// (see [`DerivedRoot::from_data`]).
-    Clock { slot: u16, phase: Option<bool>, dynamic: bool, from_data: bool },
+    /// `pre`: precharge value, see `Report::pre`.
+    Clock { slot: u16, phase: Option<bool>, dynamic: bool, pre: Option<(bool, bool)>, from_data: bool },
     /// Clock of several roots.
     Multi,
     /// Reached from a clock through logic, not clock-like.
@@ -229,7 +230,7 @@ struct BoxUse {
 /// Value a cell drives (or sees) on its port.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PortOut {
-    Clock { root: RootRef, phase: Option<bool>, dynamic: bool },
+    Clock { root: RootRef, phase: Option<bool>, dynamic: bool, pre: Option<(bool, bool)> },
     Multi,
     Reached,
 }
@@ -346,6 +347,8 @@ pub struct Hier<'a> {
     gate_ports: FxHashMap<String, Vec<bool>>,
     /// Small masters with a channel path between two signal ports (TG, pass gate).
     pass: std::cell::RefCell<FxHashMap<String, Vec<(u16, u16)>>>,
+    /// Masters with only resistors / capacitors, by name.
+    passive: std::cell::RefCell<FxHashMap<String, bool>>,
     /// Summary edges per master (see `box_edges`).
     medges: std::cell::RefCell<FxHashMap<String, std::rc::Rc<MasterEdges>>>,
     /// (master, context, ports that reach a latch control outside) -> result
@@ -677,6 +680,7 @@ impl<'a> Hier<'a> {
             chan_ports: lib.channel_ports(),
             gate_ports: lib.gate_ports(),
             pass: Default::default(),
+            passive: Default::default(),
             medges: Default::default(),
             memo: FxHashMap::default(),
             results: vec![],
@@ -716,10 +720,13 @@ impl<'a> Hier<'a> {
                     continue;
                 };
                 match c {
-                    PortCtx::Clock { slot, phase, dynamic, .. } => {
+                    PortCtx::Clock { slot, phase, dynamic, pre, .. } => {
                         s.clocks.push((n, Clk { root: slot as usize, phase }));
                         if dynamic {
                             s.dynamic.push(n);
+                        }
+                        if let Some(p) = pre {
+                            s.pre.push((n, p));
                         }
                     }
                     PortCtx::Multi => s.clocks.push((n, Clk { root: MULTI, phase: None })),
@@ -1113,7 +1120,7 @@ impl<'a> Hier<'a> {
     /// `b` that way, or without a phase.
     fn probe_pol(&mut self, master: &str, co: Vec<u16>, a: u16, b: u16) -> Result<crate::circuit::Pol, String> {
         use crate::circuit::Pol;
-        let ctx: Ctx = vec![(a, PortCtx::Clock { slot: 0, phase: Some(true), dynamic: false, from_data: false })];
+        let ctx: Ctx = vec![(a, PortCtx::Clock { slot: 0, phase: Some(true), dynamic: false, pre: None, from_data: false })];
         let r = self.child(master, &ctx, co)?;
         self.stats.probed += 1;
         Ok(match self.results[r].outputs.iter().find(|o| o.0 == b).map(|o| &o.1) {
@@ -1237,6 +1244,11 @@ impl<'a> Hier<'a> {
                     want[bi] = true;
                 }
             }
+            // a resistor / capacitor cell on a signal net: expanded, so an RC node
+            // (AC-coupled clock, see `opaque_clock_sources`) is whole here
+            if small(i) && inst.ports.iter().any(|&(_, p)| !sup[p as usize]) && self.passive(&inst.master) {
+                want[bi] = true;
+            }
             // CCC split across the boundary (another channel on the net here) with a clock in it
             let split = f.instances[i].ports.iter().enumerate().any(|(k, &(_, p))| {
                 !sup[p as usize] && cp(i, k) && chan[p as usize] >= 2 && (warm[p as usize] || box_clocked[bi]) && !cut_net(p)
@@ -1358,7 +1370,27 @@ impl<'a> Hier<'a> {
             }
         }
         let to_ctrl = |n: u32| ctrl.get(n as usize).copied().unwrap_or(true);
-        match self.hook.map(|h| h.open_small()).unwrap_or(OpenSmall::No) {
+        let open_small = self.hook.map(|h| h.open_small()).unwrap_or(OpenSmall::No);
+        // loops through closed children that no clock touches, on a net from
+        // which a latch control is reached: a free-running ring (timer, pump
+        // oscillator) is a clock source only the hook's search sees, once the
+        // ring is whole at this level
+        if open_small != OpenSmall::No {
+            let mut free = vec![false; comps.len()];
+            for n in 0..nn {
+                if comp[n] != u32::MAX && !hot[comp[n] as usize] && !sup[n] && to_ctrl(n as u32) {
+                    free[comp[n] as usize] = true;
+                }
+            }
+            if free.iter().any(|&x| x) {
+                for (bi, &i) in f.closed.iter().enumerate() {
+                    if !want[bi] && small(i) && on_loop(i).iter().any(|&c| free[c as usize]) {
+                        want[bi] = true;
+                    }
+                }
+            }
+        }
+        match open_small {
             OpenSmall::No => {}
             // with `ctrl` (the hook looks only at what can control a latch): only
             // children on nets that reach a latch control
@@ -1388,6 +1420,21 @@ impl<'a> Hier<'a> {
             }
         }
         out
+    }
+
+    /// Only resistors and capacitors inside (a coupling-cap or load-resistor
+    /// cell): tiny, and an RC node between such cells is only seen whole.
+    fn passive(&self, master: &str) -> bool {
+        if let Some(&v) = self.passive.borrow().get(master) {
+            return v;
+        }
+        let v = self
+            .lib
+            .flatten(Some(master), self.cfg)
+            .map(|f| !f.devices.is_empty() && f.devices.iter().all(|d| d.kind != DevKind::Mos) && f.closed.is_empty())
+            .unwrap_or(false);
+        self.passive.borrow_mut().insert(master.to_string(), v);
+        v
     }
 
     fn pass_through(&self, master: &str) -> bool {
@@ -1465,7 +1512,7 @@ impl<'a> Hier<'a> {
     ) -> Result<(Seeds, Vec<(usize, usize, Vec<usize>)>, FxHashMap<u32, Vec<usize>>, Vec<String>), String> {
         #[derive(Clone, Copy, PartialEq)]
         enum Out {
-            Clock(usize, Option<bool>, bool),
+            Clock(usize, Option<bool>, bool, Option<(bool, bool)>),
             Multi,
             Reached,
         }
@@ -1476,7 +1523,7 @@ impl<'a> Hier<'a> {
         // roots in one index space: the analysis' roots, then new ones from children
         let mut names: Vec<String> = rep.roots.clone();
         // values children drove this call on nets the analysis has no clock on
-        let mut over: FxHashMap<u32, (Clk, bool)> = FxHashMap::default();
+        let mut over: FxHashMap<u32, (Clk, bool, Option<(bool, bool)>)> = FxHashMap::default();
         let mut over_reach: FxHashSet<u32> = FxHashSet::default();
         let mut over_org: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
         let mut on_net: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
@@ -1526,11 +1573,11 @@ impl<'a> Hier<'a> {
                 } else if over_org.get(&p).is_some_and(|v| v.iter().all(|&j| j == bi)) {
                     continue;
                 }
-                let (c, dynamic) = match rc {
-                    Some(c) => (Some(c), rep.dynamic.contains(&p)),
+                let (c, dynamic, pre) = match rc {
+                    Some(c) => (Some(c), rep.dynamic.contains(&p), rep.pre.get(&p).copied()),
                     None => match over.get(&p) {
-                        Some(&(c, d)) => (Some(c), d),
-                        None => (None, false),
+                        Some(&(c, d, pr)) => (Some(c), d, pr),
+                        None => (None, false, None),
                     },
                 };
                 if let Some(c) = c {
@@ -1543,7 +1590,7 @@ impl<'a> Hier<'a> {
                             slot_of.len() - 1
                         });
                         let fd = names.get(c.root).is_some_and(|r| data_roots.contains(r) || own_data.contains(r));
-                        PortCtx::Clock { slot: s as u16, phase: c.phase, dynamic, from_data: fd }
+                        PortCtx::Clock { slot: s as u16, phase: c.phase, dynamic, pre, from_data: fd }
                     };
                     ctx.push((k as u16, pc));
                 } else if rep.reach_top[p as usize] || over_reach.contains(&p) {
@@ -1610,7 +1657,7 @@ impl<'a> Hier<'a> {
                     new_outs.push((
                         p,
                         match po {
-                            PortOut::Clock { root, phase, dynamic } => {
+                            PortOut::Clock { root, phase, dynamic, pre } => {
                                 let ri = match root {
                                     RootRef::Ctx(s) => slot_of[s as usize],
                                     RootRef::Local(name) => {
@@ -1627,7 +1674,7 @@ impl<'a> Hier<'a> {
                                         }
                                     }
                                 };
-                                Out::Clock(ri, phase, dynamic)
+                                Out::Clock(ri, phase, dynamic, pre)
                             }
                             PortOut::Multi => Out::Multi,
                             PortOut::Reached => Out::Reached,
@@ -1648,20 +1695,22 @@ impl<'a> Hier<'a> {
                     Out::Clock(..) | Out::Multi if rep.clocks.contains_key(&p) => {}
                     _ => {
                         let c = match o {
-                            Out::Clock(ri, phase, _) => Clk { root: ri, phase },
+                            Out::Clock(ri, phase, ..) => Clk { root: ri, phase },
                             _ => Clk { root: MULTI, phase: None },
                         };
-                        let d = matches!(o, Out::Clock(_, _, true));
+                        let d = matches!(o, Out::Clock(_, _, true, _));
+                        let pr = if let Out::Clock(_, _, _, pr) = o { pr } else { None };
                         match over.get_mut(&p) {
                             None => {
-                                over.insert(p, (c, d));
+                                over.insert(p, (c, d, pr));
                                 changed = true;
                             }
                             Some(x) => {
                                 // two drivers, two clocks: several roots
                                 let merged = if x.0 == c { c } else if x.0.root == c.root { Clk { root: c.root, phase: None } } else { Clk { root: MULTI, phase: None } };
-                                if merged != x.0 || (d && !x.1) {
-                                    *x = (merged, x.1 || d);
+                                let mp = if x.2 == pr && merged.root == c.root { pr } else { None };
+                                if merged != x.0 || (d && !x.1) || mp != x.2 {
+                                    *x = (merged, x.1 || d, mp);
                                     changed = true;
                                 }
                             }
@@ -1777,9 +1826,12 @@ impl<'a> Hier<'a> {
             for &(p, o) in &outs[bi] {
                 org.entry(p).or_default().push(i);
                 match o {
-                    Out::Clock(ri, phase, dynamic) => {
+                    Out::Clock(ri, phase, dynamic, pre) => {
                         if dynamic && dyn_set.insert(p) {
                             next.dynamic.push(p);
+                        }
+                        if let Some(pr) = pre {
+                            next.pre.push((p, pr));
                         }
                         // any root beyond the base slots (a child's root seeded last
                         // round, an oscillator or derived root of this level, a new
@@ -1816,6 +1868,11 @@ impl<'a> Hier<'a> {
         next.clocks.dedup();
         next.reach.sort();
         next.dynamic.sort();
+        // a net with two different precharge values from two drivers has none
+        next.pre.sort();
+        next.pre.dedup();
+        let pre = std::mem::take(&mut next.pre);
+        next.pre = pre.chunk_by(|a, b| a.0 == b.0).filter(|g| g.len() == 1).map(|g| g[0]).collect();
         Ok((next, boxes, org, names))
     }
 
@@ -2030,7 +2087,7 @@ impl<'a> Hier<'a> {
             }
             let po = match rep.clocks.get(&n) {
                 Some(c) if c.root == MULTI => PortOut::Multi,
-                Some(c) => PortOut::Clock { root: rref(c.root), phase: c.phase, dynamic: rep.dynamic.contains(&n) },
+                Some(c) => PortOut::Clock { root: rref(c.root), phase: c.phase, dynamic: rep.dynamic.contains(&n), pre: rep.pre.get(&n).copied() },
                 None if rep.reach_top[n as usize] => PortOut::Reached,
                 None => continue,
             };
@@ -2361,6 +2418,14 @@ impl<'a> Hier<'a> {
                 for t in root_review.get(&name).into_iter().flatten() {
                     if !review.contains(t) {
                         review.push(t.clone());
+                    }
+                }
+                // roots made for clocks no logic edge carries (a child sees
+                // them as a context slot: named only here)
+                let last = name.rsplit('/').next().unwrap_or("");
+                for (p, code) in [(crate::analysis::BBOX_ROOT, "blackbox_clock"), (crate::analysis::ACPULSE_ROOT, "ac_coupled_clock")] {
+                    if last.starts_with(p) && !review.iter().any(|t| t == code) {
+                        review.push(code.to_string());
                     }
                 }
                 used.insert(name);
