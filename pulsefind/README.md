@@ -66,6 +66,10 @@ pulsefind chip.cdl --top TOP --clock CK --clock WCK --hier --timing > out.jsonl
 - 분석하는 층마다 pulse 검출을 돌리고(`src/hier.rs`의 `PulseHook`), 찾은 pulse / one-shot /
   free oscillator 출력을 그 층의 파생 root로 넣어 다시 분석합니다. 자식 안에서 만든 root는 이름에
   instance 경로가 붙습니다 (`XA/XB/PULSE0`).
+- pulse 탐색은 한 층에서 두 번만 돕니다: 첫 분석(자식들이 처음부터 파생 root를 문맥으로 받도록)과,
+  자식 출력이 수렴한 뒤입니다. 그 사이 라운드마다 다시 탐색하지 않습니다. 수렴 후 탐색에서 파생 root가
+  바뀌면 그 root를 넣고 그 층만 한 번 더 돕니다. 작은 자식을 펼칠지(`--hier-open-all`이 아닐 때
+  재수렴 경로 검사)도 clock이 닿은 net 집합이 바뀐 라운드에서만 다시 계산합니다.
 - **flat과 같은 탐색 규칙**: flat은 TOP clock만으로 한 번 탐색하고 그 결과를 root로 넣습니다.
   `--hier`도 각 층에서 그 층이 만든 파생 root를 뺀 분석으로 탐색하고, data net에서 만든 root
   (`from_data_net`, free oscillator; 자식이나 부모 문맥에서 온 것 포함)가 clock하는 net은 clock stem이
@@ -119,6 +123,8 @@ root를 찾습니다 (`tests/hier.rs`; ATD는 `--hier-open-all`에서).
 | full chip 모양 `latchfind/benches/gen_chip.py` 기본값 (subckt 6,036개, flatten 시 MOS 2억 2천만, latch 16만 9천) | (돌리지 않음) | 5.6 s, 90 MB (이 변경 전 416 s) |
 | `gen_chip.py --flat-cells 8000 --variants 400` (X 줄 90만, MOS 2억 3천만, latch 56만) | (돌리지 않음) | 78 s, 471 MB (이 변경 전: 6분 넘게 돌다 중단, 층 하나 소자 42만 개로 펼침) |
 | `gen_chip.py --flat-cells 400000 --peri 20000 --variants 400` (logic 한 층 셀 5만 개, flop 2만 개 한 층, latch 29만) | (돌리지 않음) | 29 s, 240 MB |
+| clock 체인 `gen_chain.py 100 10 cells.cdl 0 100000` (버퍼 cell과 인라인 인버터가 번갈아 100단, 10단마다 chop + latch, 같은 층에 data 소자 20만) | 1.0 s, 209 MB | 3.6 s, 204 MB (2026-12-03 이전: 24 s, 층을 11번 다시 펼침) |
+| 같은 체인, 버퍼 cell에 곁가지 인버터 200개 (`gen_chain.py 100 10 cells.cdl 200 100000`, 극성 요약이 없는 큰 cell) | 1.1 s | 3.3 s, 209 MB (2026-12-03 이전: 24 s, 64 rounds 미수렴) |
 
 `gen_dram.py`의 SUB에는 1T1C 배열 4개, sense amp 32개(SAE), chop pulse generator, pulse로 clock되는
 TG latch 8개가 있습니다. flat 실행은 bit line이 배열의 access transistor 64개와 한 CCC로 묶여

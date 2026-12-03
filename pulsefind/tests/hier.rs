@@ -117,3 +117,39 @@ fn latch_on_multi_root_ctrl() {
     assert_eq!(latches.len(), 1, "{text}");
     assert!(latches[0].contains("\"class\":\"ClockedOther\",\"root\":null"), "{}", latches[0]);
 }
+
+/// Clock chain of 100 stages alternating a closed buffer cell and an inline
+/// inverter, with a chop pulse generator + pulsed latch every 25 stages
+/// (`benches/gen_chain.py 100 25`). `--hier` settles the level without running
+/// out of rounds and finds the same latches and pulse roots as the flat run,
+/// the one after the last stage included.
+#[test]
+fn long_cell_chain() {
+    let mut t = String::from(".SUBCKT BUF A Y VDD VSS\nXA A m VDD VSS INV\nXB m Y VDD VSS INV\n.ENDS\n.SUBCKT TOP CK D VDD VSS\n");
+    let chop = |t: &mut String, tag: &str, ck: &str| {
+        t.push_str(&format!("XD{tag}0 {ck} {tag}d0 VDD VSS DINV\nXD{tag}1 {tag}d0 {tag}d1 VDD VSS DINV\nXD{tag}2 {tag}d1 {tag}d2 VDD VSS DINV\n"));
+        t.push_str(&format!("XN{tag} {ck} {tag}d2 {tag}pb VDD VSS NAND2\nXO{tag} {tag}pb {tag}p VDD VSS INV\n"));
+        t.push_str(&format!("XL{tag} D {tag}q {tag}p {tag}pb VDD VSS TGLAT\n"));
+    };
+    let mut prev = "CK".to_string();
+    for i in 0..100 {
+        t.push_str(&format!("XB{i} {prev} c{i}a VDD VSS BUF\n"));
+        t.push_str(&format!("MP{i} c{i} c{i}a VDD VDD MA W=1u L=0.1u\nMN{i} c{i} c{i}a VSS VSS MB W=0.5u L=0.1u\n"));
+        prev = format!("c{i}");
+        if (i + 1) % 25 == 0 && i < 99 {
+            chop(&mut t, &format!("s{i}"), &prev);
+        }
+    }
+    chop(&mut t, "end", &prev);
+    t.push_str(".ENDS\n");
+    let clocks = vec!["CK".to_string()];
+    let f = flat(&t, "TOP", &clocks);
+    assert_eq!(f.len(), 4, "{f:?}");
+    assert!(f.iter().all(|k| k.3), "{f:?}");
+    let texts = vec![CELLS.to_string(), t.clone()];
+    let lib = cdl::parse_all(&texts).unwrap();
+    let mut out = vec![];
+    let st = pulsefind::hier::run(&lib, Some("TOP"), &Config::default(), &clocks, Options::default(), false, false, &mut out).unwrap();
+    assert_eq!(st.hier.unconverged, 0);
+    assert_eq!(hier(&t, "TOP", &clocks, false), f);
+}

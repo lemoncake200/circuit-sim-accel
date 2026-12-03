@@ -509,6 +509,47 @@ struct LevelSeeds {
     nslots: usize,
 }
 
+/// What `Hier::wanted_opens` reads of an analysis: the clocked nets and the
+/// nets a TOP clock reaches (the loops it reads are the circuit's own).
+fn opens_key(rep: &Report) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut c: Vec<u32> = rep.clocks.keys().copied().collect();
+    c.sort_unstable();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    c.hash(&mut h);
+    rep.reach_top.hash(&mut h);
+    h.finish()
+}
+
+/// Run the level hook on an analysis: the search sees the level without its
+/// own derived roots, as a flat run searches before seeding any.
+#[allow(clippy::too_many_arguments)]
+fn hook_derive(
+    h: &dyn LevelHook,
+    master: Option<&str>,
+    ckt: &Circuit,
+    seeds: &Seeds,
+    derived: &[Derived],
+    rep: &Report,
+    data_roots: &FxHashSet<String>,
+    ctrl: &[bool],
+) -> LevelDerived {
+    let rep0;
+    let search = if derived.is_empty() {
+        rep
+    } else {
+        rep0 = analyze_seeded(ckt, seeds, &[]);
+        &rep0
+    };
+    let fd: Vec<bool> = search.roots.iter().map(|r| data_roots.contains(r)).collect();
+    h.derive(master, ckt, search, rep, &fd, ctrl)
+}
+
+/// The hook derived the same roots (net and name) as those seeded.
+fn same_roots(d: &LevelDerived, derived: &[Derived]) -> bool {
+    d.roots.len() == derived.len() && d.roots.iter().zip(derived).all(|(a, b)| a.derived.net == b.net && a.derived.name == b.name)
+}
+
 impl<'a> Hier<'a> {
     /// Analyze from `top` with the `--clock` specs (nets of the top cell).
     /// `state` holds the master summaries between runs (see `cone::ConeState`).
@@ -715,10 +756,16 @@ impl<'a> Hier<'a> {
             let mut own_data: FxHashSet<String> = FxHashSet::default();
             let mut root_names: Vec<String> = vec![];
             // per closed instance (index into flat.closed): analyzed child result and its slot map
+            let mut last_opens: Option<u64> = None;
             let (rep, boxes) = loop {
                 let rep = analyze_seeded(&ckt, &lv.seeds, &derived);
                 lap(&mut ph, 2, &mut tp);
-                let opens = self.wanted_opens(&ckt, &rep, &ctrl);
+                // the expansions wanted depend only on which nets are clocked or
+                // reached (not on phases or roots): a round that changed neither
+                // wants what the last one did, which opened nothing new
+                let ok = opens_key(&rep);
+                let opens = if last_opens == Some(ok) { vec![] } else { self.wanted_opens(&ckt, &rep, &ctrl) };
+                last_opens = Some(ok);
                 lap(&mut ph, 3, &mut tp);
                 if !opens.is_empty() {
                     let before = open.len();
@@ -731,28 +778,24 @@ impl<'a> Hier<'a> {
                         break (rep, None);
                     }
                 }
-                if let Some(h) = self.hook {
-                    // the search sees the level without its own derived roots,
-                    // as a flat run searches before seeding any
-                    let rep0;
-                    let search = if derived.is_empty() {
-                        &rep
-                    } else {
-                        rep0 = analyze_seeded(&ckt, &lv.seeds, &[]);
-                        &rep0
-                    };
-                    let fd: Vec<bool> = search.roots.iter().map(|r| data_roots.contains(r)).collect();
-                    let d = h.derive(master, &ckt, search, &rep, &fd, &ctrl);
+                // The hook searches on the first analysis (so the children get
+                // the derived roots in their first context) and again only once
+                // the children's outputs have settled, not on every round in
+                // between: a search per round re-runs on a level whose clock
+                // contexts are still moving and finds what the settled one does.
+                let mut hooked = false;
+                if let (Some(h), 0) = (self.hook, rounds) {
+                    let d = hook_derive(h, master, &ckt, &lv.seeds, &derived, &rep, &data_roots, &ctrl);
                     lap(&mut ph, 6, &mut tp);
-                    let same = d.roots.len() == derived.len()
-                        && d.roots.iter().zip(&derived).all(|(a, b)| a.derived.net == b.net && a.derived.name == b.name);
-                    lvd = d;
-                    if !same && rounds < MAX_ROUNDS {
+                    hooked = true;
+                    if !same_roots(&d, &derived) {
+                        lvd = d;
                         derived = lvd.roots.iter().map(|r| r.derived.clone()).collect();
                         own_data = lvd.roots.iter().filter(|r| r.from_data).map(|r| r.derived.name.clone()).collect();
                         rounds += 1;
                         continue;
                     }
+                    lvd = d;
                 }
                 let nested = self.nested;
                 // a value a child put on its own port through a box edge is its
@@ -773,6 +816,20 @@ impl<'a> Hier<'a> {
                 origin = org;
                 root_names = names;
                 if next == lv.seeds || rounds >= MAX_ROUNDS {
+                    if let (Some(h), false) = (self.hook, hooked) {
+                        let d = hook_derive(h, master, &ckt, &lv.seeds, &derived, &rep, &data_roots, &ctrl);
+                        lap(&mut ph, 6, &mut tp);
+                        let same = same_roots(&d, &derived);
+                        lvd = d;
+                        if !same && rounds < MAX_ROUNDS {
+                            // new derived roots: one more pass with them seeded
+                            derived = lvd.roots.iter().map(|r| r.derived.clone()).collect();
+                            own_data = lvd.roots.iter().filter(|r| r.from_data).map(|r| r.derived.name.clone()).collect();
+                            lv.seeds = next;
+                            rounds += 1;
+                            continue;
+                        }
+                    }
                     if rounds >= MAX_ROUNDS {
                         self.stats.unconverged += 1;
                         if self.stats.unconverged_cells.len() < 20 {
