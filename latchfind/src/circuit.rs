@@ -1,6 +1,7 @@
 //! Structural model built from a flat netlist, without any name heuristics:
 //!  1. device polarity (P/N) from the model-name rules only;
-//!  2. supply rail value: high on a PMOS bulk, low on an NMOS bulk;
+//!  2. supply rail value: high on a PMOS bulk, low on an NMOS bulk (on no
+//!     bulk: high on PMOS sources only, low on NMOS sources only);
 //!  3. channel-connected components (CCC);
 //!  4. switch-level evaluation of a CCC: every MOS and resistor conducts
 //!     equally (sizes are not used), a fight is X;
@@ -69,6 +70,9 @@ pub struct Table {
 pub struct Hints {
     /// Supply nets with a known rail value (net -> high).
     pub rails: FxHashMap<u32, bool>,
+    /// R2 usage bits of supply nets from the whole netlist
+    /// ([`crate::cdl::Library::rail_masks`]); they decide over `rails`.
+    pub rail_use: FxHashMap<u32, u8>,
     /// Nets a closed child drives through a channel port: like an undriven top
     /// port, a source for the pass devices here (the child's driver is inside it).
     pub driven: FxHashSet<u32>,
@@ -99,7 +103,8 @@ pub struct Circuit {
     /// `build_hinted`): a pass device leaving one is cut there.
     pub static_driver: Vec<bool>,
     /// Supply nets on a MOS (gate, source or drain) whose rail value (high /
-    /// low) no bulk use decides (R2): those devices are evaluated as unknown.
+    /// low) neither bulk nor source use decides (R2): those devices are
+    /// evaluated as unknown.
     pub unknown_rail_gates: Vec<u32>,
     /// Nets of this level that a flat build puts in a CCC too large to
     /// tabulate, known from closed children's channel groups (see
@@ -116,8 +121,8 @@ pub fn unknown_rail_warning(names: &[String]) -> Option<String> {
     }
     let ex: Vec<&str> = names.iter().take(10).map(String::as_str).collect();
     Some(format!(
-        "{} supply net(s) are used by MOS, but are on no MOS bulk (or on both a PMOS and an NMOS bulk), so \
-         whether they are high or low is not known: those devices are read as unknown (X), so a clock or \
+        "{} supply net(s) are used by MOS, but neither their MOS bulks nor their MOS sources say whether \
+         they are high or low (only gates, or both PMOS and NMOS): those devices are read as unknown (X), so a clock or \
          pulse through them may stop: {}{}",
         names.len(),
         ex.join(", "),
@@ -169,15 +174,33 @@ impl Circuit {
         }
 
         // ---------------- 2. rail values: a supply on a PMOS bulk is high, on
-        // an NMOS bulk low; on both or neither, unknown. A level built alone
-        // (`--hier`) takes the values found on the whole netlist (`hints.rails`).
-        let mut bulk = vec![[false; 2]; nn];
+        // an NMOS bulk low; on both, unknown. A supply on no bulk: on PMOS
+        // sources / drains only high, on NMOS ones only low, else unknown. A
+        // level built alone (`--hier`) takes the values found on the whole
+        // netlist (`hints.rails`).
+        use crate::cdl::{RAIL_BULK_N, RAIL_BULK_P, RAIL_CHAN_N, RAIL_CHAN_P};
+        let mut used = vec![0u8; nn];
         for &d in &mos {
             if let Some(p) = is_p[d] {
                 let b = devs[d].pins[3];
                 if sup[b as usize] {
-                    bulk[b as usize][p as usize] = true;
+                    used[b as usize] |= if p { RAIL_BULK_P } else { RAIL_BULK_N };
                 }
+                // both channel ends on supplies (clamp, power switch): no vote
+                let (a, c) = (devs[d].pins[0], devs[d].pins[2]);
+                if !(sup[a as usize] && sup[c as usize] && a != c) {
+                    for t in [a, c] {
+                        if sup[t as usize] {
+                            used[t as usize] |= if p { RAIL_CHAN_P } else { RAIL_CHAN_N };
+                        }
+                    }
+                }
+            }
+        }
+        // a level built alone: what the rest of the netlist does with its nets
+        for (&n, &bits) in &hints.rail_use {
+            if let Some(u) = used.get_mut(n as usize) {
+                *u |= bits;
             }
         }
         let rail: Vec<Option<bool>> = (0..nn)
@@ -185,14 +208,13 @@ impl Circuit {
                 if !sup[n] {
                     return None;
                 }
+                if hints.rail_use.contains_key(&(n as u32)) {
+                    return crate::cdl::rail_of_mask(used[n]);
+                }
                 if let Some(&h) = rail_hint.get(&(n as u32)) {
                     return Some(h);
                 }
-                match bulk[n] {
-                    [false, true] => Some(true),
-                    [true, false] => Some(false),
-                    _ => None,
-                }
+                crate::cdl::rail_of_mask(used[n])
             })
             .collect();
         // supplies on a MOS whose level no bulk use decides: those devices stay

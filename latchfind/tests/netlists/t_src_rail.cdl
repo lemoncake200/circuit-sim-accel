@@ -1,0 +1,26 @@
+* Back-biased cells: every PMOS bulk on VPP, every NMOS bulk on VBB, so VDD /
+* VSS are on no bulk. R2 then reads them from MOS sources: VDD only on PMOS
+* sources (high), VSS only on NMOS sources (low). The diode clamp MCL has both
+* channel ends on supplies and gives no vote. The cells see the supplies only
+* through their ports VA / VB.
+.SUBCKT BBINV a y VA VB VP VN
+MP y a VA VP pch W=2u L=0.1u
+MN y a VB VN nch W=1u L=0.1u
+.ENDS
+.SUBCKT BBLAT d q ck ckb VA VB VP VN
+MN1 d ck n1 VN nch W=1u L=0.1u
+MP1 d ckb n1 VP pch W=2u L=0.1u
+XI1 n1 n2 VA VB VP VN BBINV
+MP2 p1 n2 VA VP pch W=2u L=0.1u
+MP3 n1 ck p1 VP pch W=2u L=0.1u
+MN3 n1 ckb s1 VN nch W=1u L=0.1u
+MN2 s1 n2 VB VN nch W=1u L=0.1u
+XI2 n2 q VA VB VP VN BBINV
+.ENDS
+.SUBCKT TOP CK DIN Q VDD VSS VPP VBB
+XB1 CK ckb VDD VSS VPP VBB BBINV
+XB2 ckb ckbuf VDD VSS VPP VBB BBINV
+XD DIN dd VDD VSS VPP VBB BBINV
+XL dd Q ckbuf ckb VDD VSS VPP VBB BBLAT
+MCL VDD VDD VSS VBB nch W=1u L=0.1u
+.ENDS

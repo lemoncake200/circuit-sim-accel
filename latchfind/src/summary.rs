@@ -429,6 +429,35 @@ pub fn subtree_hashes(lib: &Library, cfg_tag: u64) -> FxHashMap<String, u64> {
     memo
 }
 
+/// Fold each master's R2 usage bits ([`crate::cdl::Library::rail_masks`]),
+/// which depend on where it is used, into its subtree hash (children first), so
+/// a cached summary is reused only in the same surroundings.
+pub fn mix_rail_masks(lib: &Library, hashes: &mut FxHashMap<String, u64>, masks: &crate::cdl::RailMasks) {
+    let mut g: Vec<(&String, &u8)> = masks.global.iter().collect();
+    g.sort();
+    let mut gh = 0;
+    for (n, b) in g {
+        gh = fnv(fnv(gh, n.as_bytes()), &[*b]);
+    }
+    for name in post_order(lib) {
+        let Some(&h0) = hashes.get(name) else { continue };
+        let mut h = fnv(h0, &gh.to_le_bytes());
+        if let Some(t) = masks.nets.get(name) {
+            let mut v: Vec<(&String, &u8)> = t.iter().collect();
+            v.sort();
+            for (n, b) in v {
+                h = fnv(fnv(h, n.as_bytes()), &[*b]);
+            }
+        }
+        for ch in lib.children(name) {
+            if let Some(&c) = hashes.get(ch) {
+                h = fnv(h, &c.to_le_bytes());
+            }
+        }
+        hashes.insert(name.to_string(), h);
+    }
+}
+
 pub fn fnv(mut h: u64, bytes: &[u8]) -> u64 {
     if h == 0 {
         h = 0xcbf29ce484222325;
@@ -473,7 +502,7 @@ fn post_order(lib: &Library) -> Vec<&str> {
 /// orient its devices alone: equal sizing, current-starved stage), then of their
 /// parents while a child's summary changed. Returns the number rebuilt. The
 /// result depends on where a cell is used, so it is not cached.
-pub fn refine_with_rails(lib: &Library, cfg: &Config, cache: &mut CccCache, sums: &mut FxHashMap<String, CellSummary>) -> usize {
+pub fn refine_with_rails(lib: &Library, cfg: &Config, cache: &mut CccCache, sums: &mut FxHashMap<String, CellSummary>, masks: &crate::cdl::RailMasks) -> usize {
     let mut rails: FxHashMap<String, Vec<(u16, bool)>> = sums.iter().map(|(n, s)| (n.clone(), s.rails.clone())).collect();
     lib.spread_rails(&mut rails, &|n| cfg.is_supply(n));
     let mut changed: crate::fx::FxHashSet<String> = Default::default();
@@ -501,7 +530,7 @@ pub fn refine_with_rails(lib: &Library, cfg: &Config, cache: &mut CccCache, sums
             continue;
         }
         let Some(old) = sums.get(name).cloned() else { continue };
-        let mut s = summarize_one(lib, cfg, cache, name, &sizes, &gate_ports, &chan_ports, sums, Some(&old));
+        let mut s = summarize_one(lib, cfg, cache, name, &sizes, &gate_ports, &chan_ports, sums, Some(&old), masks);
         rebuilt += 1;
         for &r in &old.rails {
             if !s.rails.iter().any(|x| x.0 == r.0) {
@@ -522,6 +551,7 @@ pub fn summarize(
     cache: &mut CccCache,
     hashes: &FxHashMap<String, u64>,
     known: &FxHashMap<u64, CellSummary>,
+    masks: &crate::cdl::RailMasks,
 ) -> (FxHashMap<String, CellSummary>, usize) {
     let sizes = lib.subtree_sizes();
     let gate_ports = lib.gate_ports();
@@ -553,7 +583,7 @@ pub fn summarize(
         } else {
             built += 1;
             let t = std::time::Instant::now();
-            let s = summarize_one(lib, cfg, cache, name, &sizes, &gate_ports, &chan_ports, &out, None);
+            let s = summarize_one(lib, cfg, cache, name, &sizes, &gate_ports, &chan_ports, &out, None, masks);
             if crate::cone::progress() && t.elapsed().as_secs_f64() >= 2.0 {
                 eprintln!(
                     "[summary] slow master {name}: {:.1} s, {} ports, {} reach pairs, subtree {} devices",
@@ -581,6 +611,7 @@ fn summarize_one(
     chan_ports: &FxHashMap<String, Vec<bool>>,
     sums: &FxHashMap<String, CellSummary>,
     own: Option<&CellSummary>,
+    masks: &crate::cdl::RailMasks,
 ) -> CellSummary {
     let small = sizes.get(name).is_some_and(|&n| n <= SMALL_SUBTREE);
     let flat = if small {
@@ -589,7 +620,7 @@ fn summarize_one(
         lib.flatten_with(Some(name), cfg, &|_, _, _| Open::No)
     };
     let Ok(flat) = flat else { return CellSummary::default() };
-    let hints = level_hints(&flat, sums, own, chan_ports);
+    let hints = level_hints(&flat, sums, own, chan_ports, masks, Some(name));
     let ckt = Circuit::build_hinted(flat, cfg, cache, &hints);
     let unknown_gates: Vec<String> =
         ckt.unknown_rail_gates.iter().map(|&n| ckt.flat.name(n)).filter(|n| !n.contains('/')).map(str::to_string).collect();
@@ -827,8 +858,15 @@ pub fn level_hints(
     sums: &FxHashMap<String, CellSummary>,
     own: Option<&CellSummary>,
     chan_ports: &FxHashMap<String, Vec<bool>>,
+    masks: &crate::cdl::RailMasks,
+    master: Option<&str>,
 ) -> crate::circuit::Hints {
-    let mut h = crate::circuit::Hints { rails: rail_hint(flat, sums, own), driven: box_driven(flat, chan_ports), ..Default::default() };
+    let mut h = crate::circuit::Hints {
+        rails: rail_hint(flat, sums, own),
+        rail_use: rail_use_hint(flat, masks, master),
+        driven: box_driven(flat, chan_ports),
+        ..Default::default()
+    };
     for &i in &flat.closed {
         let inst = &flat.instances[i];
         let (Some(cp), s) = (chan_ports.get(&inst.master), sums.get(&inst.master)) else { continue };
@@ -839,6 +877,25 @@ pub fn level_hints(
         }
     }
     h
+}
+
+/// R2 usage bits of a level's supply nets from the whole netlist (see
+/// [`crate::cdl::Library::rail_masks`]); `master` is the level's
+/// (`None` = outside any subckt).
+pub fn rail_use_hint(flat: &crate::cdl::Flat, masks: &crate::cdl::RailMasks, master: Option<&str>) -> FxHashMap<u32, u8> {
+    let mut out: FxHashMap<u32, u8> = FxHashMap::default();
+    if masks.nets.is_empty() && masks.global.is_empty() {
+        return out;
+    }
+    let inst: FxHashMap<&str, &str> = flat.instances.iter().map(|i| (i.path.as_str(), i.master.as_str())).collect();
+    for (n, name) in flat.net_names.iter().enumerate() {
+        if flat.is_supply[n] {
+            if let Some(b) = masks.of(master, &inst, name) {
+                out.insert(n as u32, b);
+            }
+        }
+    }
+    out
 }
 
 /// Nets on a channel port of a closed child (driven from inside it).

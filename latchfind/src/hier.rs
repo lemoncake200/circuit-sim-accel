@@ -368,6 +368,8 @@ pub struct Hier<'a> {
     cfg: &'a Config,
     cache: &'a mut CccCache,
     sums: FxHashMap<String, CellSummary>,
+    /// R2 usage bits of supply nets over the whole netlist under the top.
+    masks: crate::cdl::RailMasks,
     sizes: FxHashMap<String, u64>,
     chan_ports: FxHashMap<String, Vec<bool>>,
     gate_ports: FxHashMap<String, Vec<bool>>,
@@ -691,9 +693,11 @@ impl<'a> Hier<'a> {
         want_report: bool,
         hook: Option<&'a dyn LevelHook>,
     ) -> Result<Hier<'a>, String> {
-        let hashes = summary::subtree_hashes(lib, summary::fnv(0, format!("{cfg:?}").as_bytes()));
+        let masks = lib.rail_masks(cfg, top);
+        let mut hashes = summary::subtree_hashes(lib, summary::fnv(0, format!("{cfg:?}").as_bytes()));
+        summary::mix_rail_masks(lib, &mut hashes, &masks);
         let ts = std::time::Instant::now();
-        let (mut sums, built) = summary::summarize(lib, cfg, cache, &hashes, &state.summaries);
+        let (mut sums, built) = summary::summarize(lib, cfg, cache, &hashes, &state.summaries, &masks);
         if crate::cone::progress() {
             eprintln!(
                 "[summary] {} masters, {built} built ({} reused), {:.1} s, RSS {} MB",
@@ -706,7 +710,7 @@ impl<'a> Hier<'a> {
         state.summaries = hashes.iter().filter_map(|(n, &h)| sums.get(n).map(|s| (h, s.clone()))).collect();
         // rail values known in a parent orient gate cells that cannot do it alone
         // (applied after caching: they depend on where the cell is used)
-        let refined = summary::refine_with_rails(lib, cfg, cache, &mut sums);
+        let refined = summary::refine_with_rails(lib, cfg, cache, &mut sums, &masks);
         if crate::cone::progress() && refined > 0 {
             eprintln!("[summary] {refined} masters rebuilt with rail values from their parents");
         }
@@ -715,6 +719,7 @@ impl<'a> Hier<'a> {
             cfg,
             cache,
             sums,
+            masks,
             sizes: lib.subtree_sizes(),
             chan_ports: lib.channel_ports(),
             gate_ports: lib.gate_ports(),
@@ -854,7 +859,7 @@ impl<'a> Hier<'a> {
             lap(&mut ph, 0, &mut tp);
             self.stats.max_devices = self.stats.max_devices.max(flat.devices.len());
             self.stats.max_nets = self.stats.max_nets.max(flat.net_names.len());
-            let hints = summary::level_hints(&flat, &self.sums, master.and_then(|m| self.sums.get(m)), &self.chan_ports);
+            let hints = summary::level_hints(&flat, &self.sums, master.and_then(|m| self.sums.get(m)), &self.chan_ports, &self.masks, master);
             let mut ckt = Circuit::build_hinted(flat, self.cfg, self.cache, &hints);
             // nets a flat build puts in a CCC too large to tabulate through
             // closed children (sense amps on a shared drive node): analog here

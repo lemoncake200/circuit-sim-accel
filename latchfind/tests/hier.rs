@@ -348,3 +348,14 @@ fn jam_latch_without_sizes() {
         assert!(l.contains("\"class\":\"ClockedOther\"") && l.contains("\"root\":\"CK\""), "{l}");
     }
 }
+
+/// R2 on no bulk: VDD / VSS of back-biased cells (bulks on VPP / VBB) are high /
+/// low from the MOS sources they feed (a supply-to-supply clamp gives no vote),
+/// so the clock passes the buffers; `--hier` reads the same values per cell.
+#[test]
+fn rails_from_sources_without_bulk() {
+    let (full, h) = both("t_src_rail", &models_parse("").unwrap());
+    assert_eq!(full, h);
+    assert_eq!(full.len(), 1, "{full:#?}");
+    assert!(full[0].contains("\"class\":\"TransparentLatch\"") && full[0].contains("\"root\":\"CK\""), "{full:#?}");
+}
