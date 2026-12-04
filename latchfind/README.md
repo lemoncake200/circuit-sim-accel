@@ -363,6 +363,86 @@ INV), enable ring oscillator, TG clock mux, ICG, 여러 clock에 물린 같은 m
   안 되지만 큰 cell이면 문맥 수 x 크기입니다. `--profile`의 master별 `contexts`로 실제 netlist에서 확인합니다.
 - 층 하나는 펼칠 자식이 생길 때마다 통째로 다시 flatten / build합니다 (펼침 단계 수 x 층 크기).
 
+### 실제 DRAM처럼 설계한 합성 칩 (`benches/gen_ddr3.py`, 정답 비교 `benches/check_truth.py`)
+
+`gen_chip.py` / `gen_stress.py`는 분석에 부담을 주는 *모양*을 만든 것이라, 실제 칩에는 없는 구조가 섞여 있습니다
+(어떤 소자의 source / bulk로도 쓰이지 않는 V* net, 역할 없는 flop 등). 그래서 정확도와 성능 결론이 실제와 다를 수
+있습니다. `gen_ddr3.py`는 공개된 DDR3 SDRAM 규격(datasheet의 pin, bank, 주소 표, 명령, mode register, DLL, 8n prefetch)에서
+출발해 각 블록이 pin에서 정해지는 일을 하도록 설계한 칩입니다. 실제 제품 netlist가 아니며, 회로는 공개 자료 수준의 일반적인
+구조입니다.
+
+- pin: `CK_T/CK_C`, `CKE`, `CS_N`, `RAS_N`, `CAS_N`, `WE_N`, `ODT`, `RESET_N`, `ZQ`, `A`, `BA<2:0>`, `DQ`, `DQS_T/DQS_C`, `DM`,
+  `VREFCA`, `VREFDQ`, `VDD/VSS`, `VDDQ/VSSQ` (x16은 `LDQS/UDQS`, `LDM/UDM`). net 이름은 모두 대문자(LVS 출력과 같게).
+- bank 8개, page 1 KB(x8) / 2 KB(x16), 행 / 열 주소 폭은 용량에서 계산(512 Mb 이상은 DDR3 주소 표와 같음, 64 Mb는 같은
+  구성을 줄인 것). bank = subarray(512 x 512 mat 16개 + sub-word driver strip) 여러 줄 + open bitline sense amp strip + row
+  decoder(VPERI → VPP level shifter) + bank control(ACT / PRE / precharge-all / refresh로 set / reset되는 bank active SR latch,
+  행 주소 latch, fuse 주소와 비교하는 redundancy, WL / sense enable 지연) + column decoder(CSL pulse) + IO sense amp / write
+  driver / GIO driver.
+- clock: CK 차동 수신기, CKE flop, clock gating(ICG), buffer cell tree. DLL: NAND delay line, fine mixer, replica(level shifter
+  포함), phase detector, 1/16 update clock, shift register, rise / fall 분리, MR1로 끄기, MR0로 reset.
+- 명령: 수신기, ICLK flop, ACT / RD / WR / PRE / REF / MRS / ZQC decode, decode 결과로 gating한 clock에서 만든 chop pulse,
+  MR0~MR3 latch, test mode latch(`--test-modes`), AL / CL / CWL shift register(ICLK → DLL clock), 출력 / ODT enable, refresh
+  counter, self refresh(CKE low + REF, 자체 ring oscillator와 분주기).
+- DQ: DQS 수신기와 preamble gating latch, DQ마다 1:8 deserializer(DQS 상승 / 하강), write align latch, pipe latch(입력 /
+  출력 pointer), DLL clock의 8:1 serializer, VPERI → VDDQ level shifter, ZQ code로 켜는 출력 leg, ODT leg, DM 입력, GIO keeper.
+- ZQ calibration: VDDQ/2 기준, clocked 비교기 + SR, up/down counter, 완료 pulse로 code 갱신.
+- 전원: bias, bandgap(BJT `Q` 줄), fuse trim 기준 전압, VCORE / VPERI regulator, VBLP / VCP(VCORE/2), VPP / VBB charge pump
+  (검출기 + ring oscillator + pump cap), power-on reset, 그 신호로 읽는 fuse latch, ESD와 power clamp.
+  **모든 V\* net은 어떤 소자의 source / drain / bulk로 쓰이는 rail**이고(gate에만 쓰이는 V\* net 없음), 신호는 V로 시작하지 않습니다.
+- CDL 문법: `.GLOBAL`(array rail), `*.PININFO`, `$` 주석, `+` 이어 쓰기, parameter cell과 instance parameter, `PARAM:`,
+  `M=`, X 줄 MOS / 저항 / 커패시터, `R` / `C` 줄, `Q` / `D` 줄(경고와 함께 읽지 않음), e-fuse와 metal option cell
+  (`switch` 규칙, 10T open), bus port, master 앞의 `/`, 소문자 keyword.
+
+생성기는 netlist와 함께 **정답 latch 목록**(`PREFIX.truth.json`)을 씁니다. 설계에 넣은 모든 latch마다 종류(tag)를 붙였고,
+`check_truth.py`가 도구와 같은 방법으로 flat 이름(각 net의 가장 위쪽 이름)을 풀어 `--latches` 출력과 맞춥니다.
+
+| tag | 기대 | 뜻 |
+| --- | --- | --- |
+| `clock:CK`, `clock:DQS` | 찾아야 함 | CK / DQS에서 온 clock(clock tree, gated clock, DLL, 분주기)으로 동작 |
+| `pulse:CK` | 찾아야 함 | CK에서 온 신호로 만든 pulse(chop, gated pulse)가 제어. pulsefind는 pulse root를 줘야 함 |
+| `osc`, `level`, `keeper`, `datapulse`, `ls:clock` | 선택 | self refresh 발진기 domain / sense amp(bank active level로 켜지고 CSL pulse로 써짐) / GIO keeper / data에서 만든 pulse / 입력이 clock인 level shifter |
+| `none`, `por` | 보고하면 안 됨 | 정적 신호의 level shifter / power-on에서 읽는 fuse latch |
+
+```
+python3 benches/gen_ddr3.py --out chip                     # 64 Mb x8 (기본): subckt 69, flatten 소자 1억 3,500만
+python3 benches/gen_ddr3.py --out chip --density 512       # 512 Mb x8: flatten 소자 10억 8,000만
+python3 benches/gen_ddr3.py --out t --density 1 --rows 128 --mat-bl 16 --mat-wl 64   # 작은 칩 (flat과 비교용)
+sh chip.run        # chip.run에 latchfind / pulsefind / check_truth 명령이 들어 있음 (--clock CK_T:CK_C --clock DQS_T:DQS_C)
+python3 benches/check_truth.py chip.truth.json --latches chip.latches.jsonl --pulses chip.pulses.jsonl
+```
+
+`--rx-tail enable`은 입력 수신기 tail을 bias rail(VBN) 대신 enable 신호로 만듭니다(둘 다 실제로 쓰는 구조).
+
+첫 측정 (2026-12-04, main #71 기준, 합성에서만 확인, 4 core, `--hier`):
+
+| netlist | latchfind | 찾아야 할 latch 1,475개 중 놓침 |
+| --- | --- | --- |
+| 64 Mb 기본 | 0.3 s, peak 34 MB, latch 0 | 1,475 (전부) |
+| 64 Mb `--rx-tail enable` | 3.2 s, peak 364 MB | 675 |
+| 위 + 수신기 소자 크기를 모두 같게 (실험용으로 netlist를 고침) | 3.6 s, peak 392 MB | 106 |
+| 위 + tie cell을 supply 직결로 (실험용) | 3.8 s, peak 386 MB | 55 |
+| 512 Mb `--rx-tail enable` + 수신기 크기 같게 | BANK 층에서 메모리 6 GB 넘음 (중단) | - |
+
+pulsefind `--hier` (64 Mb, 수신기 크기 같게): 30 s, peak 531 MB. `pulse:CK` 1,014개 중 1,013개를 latch로 내고 그중
+pulse root가 붙은 것은 895개입니다.
+
+이 칩에서 처음 드러난 문제 (모두 합성 예에서 확인, 실제 칩 결과 아님):
+
+1. **CK 입력 수신기에서 clock이 멈춤 → 칩 전체에서 latch 0개.** tail gate가 bias rail(VBN)이면 VBN의 high/low를 정할
+   source / bulk 쓰임이 없어 값 모름이 되고(#71), tail을 enable 신호로 바꿔도 PMOS mirror가 NMOS 입력쌍보다 작은 일반적인
+   크기에서는 출력이 clock 성격으로 판정되지 않습니다(크기 비교). 소자 크기를 모두 같게 하면 통과합니다. `--rx-tail enable`에서
+   DQS 수신기는 같은 cell인데 통과합니다 (차이의 원인은 아직 확인하지 않음).
+2. **tie cell(TIEH / TIEL: gate와 drain을 묶은 MOS)을 발진 loop로 읽음.** 출력이 값 모름이 되어 DLL delay line을 지난
+   clock이 멈추고, DLL clock domain의 flop(read 출력, OE / ODT, serializer counter) 51개를 놓칩니다.
+3. **pulse로 clock되는 ripple counter**(refresh counter)는 첫 단만 찾고 나머지 단은 `UnclockedBistable`.
+4. **끝나면 스스로 clock을 끄는 구조**(ZQ: SR latch → clock gate → counter → 완료 신호가 SR을 reset)는 전체가 홀수 loop
+   하나(OSC root)가 되어 그 안의 flop 36개와 SR latch를 놓칩니다.
+5. **flat과 `--hier` 결과가 다름** (작은 칩: flat은 pipe latch 128개를 놓치고, `--hier`는 DQ slice의 flop 16개를 더 놓침).
+6. **sense amp(98,304개)**: latchfind는 보고하지 않고 pulsefind는 모두 CSL pulse root로 보고합니다 (두 도구가 다름).
+7. **512 Mb에서 메모리 초과**: subarray 16줄짜리 BANK 층(net 13만, 닫힌 자식 6만)에서 자식 요약 간선이 커져 6 GB 할당에서
+   멈춥니다. sense amp strip은 SAP / SAN 공통 node 때문에 strip 전체가 CCC 하나이고, 그 port들의 도달 관계가 간선으로
+   펼쳐지는 것으로 보입니다 (코드로 추정, 확인 중).
+
 ## 성능 (flat, release 빌드, 이 컨테이너)
 
 생성한 shift register (`benches/gen_shiftreg.py N`: N x (DFF + INV + NAND2), 블록당 30 MOS):
