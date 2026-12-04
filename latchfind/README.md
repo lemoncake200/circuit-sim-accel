@@ -229,6 +229,14 @@ flatten 크기만큼 메모리를 씁니다 (MOS 수억 개 규모에서 수십~
   다른 channel 연결이 자식의 pass 입력(`pass_in`, TG 입력)뿐이며 이 층의 소자가 없으면, flat에서도
   그 pass 소자는 거기서 잘리므로 CCC가 갈라진 것으로 보지 않습니다 (gate cell → flop cell의 D).
   wide한 logic 층에서 수만 개를 펼치던 원인이었습니다.
+- 펼쳐도 표를 만들 수 없는 CCC: 자식 요약에 channel group(자식 안의 net으로만 이어진 소자 묶음, 그 묶음이
+  닿는 port, gate 입력 수)을 둡니다. 부모 층은 이 group들을 port net으로 이어 보고(전원과 완전한 static
+  gate 출력에서는 잇지 않음, flat에서 거기서 잘릴 수 있으므로), 어느 부모에서도 합쳐질 수 없는 gate
+  입력만 세어 14개를 넘으면 그 net은 flat에서도 opaque CCC 안에 있다고 봅니다 (bit line의 cell 512개,
+  공통 SAP / SAN에 묶인 sense amp 열). 그런 net에서는 loop 구조를 끊고(flat에서 opaque CCC의 analog net과
+  같게), 그 net을 지나는 loop 때문에 자식을 펼치지 않으며, 자식 문맥에도 그 port를 알려 줍니다 (TG 입력
+  port는 제외: flop의 D가 그런 net이어도 flop은 그 net이 구동하는 것으로 분석). 같은 port 묶음을 가진
+  group은 하나로 합쳐 요약이 커지지 않습니다.
 - 펼친 뒤 다시 만든 층에서, 닫힌 채 남은 자식이 지난 패스에 준 clock은 이름으로 이어받고(첫
   라운드부터 다시 전파하지 않음), 같은 master의 다음 문맥은 앞 문맥에서 펼친 자식을 처음부터 펼칩니다.
 - 자식 요약의 port 간 도달 관계는 극성을 정하지 못한 cell(모델 이름이 규칙에 안 맞고 혼자서는
@@ -423,17 +431,23 @@ python3 benches/check_truth.py chip.truth.json --latches chip.latches.jsonl --pu
 | 위 + tie cell을 supply 직결로 (실험용) | 3.8 s, peak 386 MB | 55 |
 | 512 Mb `--rx-tail enable` + 수신기 크기 같게 | BANK 층에서 메모리 6 GB 넘음 (중단) | - |
 
-opaque CCC hub 수정 뒤 (`--rx-tail enable` + 수신기 크기 같게, latch 결과는 수정 전과 byte 단위로 같음):
+opaque CCC hub 수정 뒤, 그리고 펼쳐도 opaque로 남는 자식을 펼치지 않게 한 뒤 (`--rx-tail enable` + 수신기 크기 같게, 4 core):
 
-| netlist (flatten 소자) | 수정 전 | 수정 뒤 | 찾아야 할 latch 중 놓침 |
-| --- | --- | --- | --- |
-| 64 Mb (1억 3,500만) | 3.6 s, peak 392 MB | 2.4 s, peak 139 MB | 106 / 1,475 |
-| 128 Mb | 9.9 s, peak 1,391 MB | 4.6 s, peak 311 MB | (같음) |
-| 256 Mb | 37 s, peak 5,516 MB | 10.0 s, peak 819 MB | (같음) |
-| 512 Mb (10억 8,000만) | 6 GB 넘음 (중단) | 31 s, peak 2,607 MB | 112 |
+| netlist (flatten 소자) | main #71 | hub 수정 (#73) | 안 펼침 | 찾아야 할 latch 중 놓침 (셋 다 같음) |
+| --- | --- | --- | --- | --- |
+| 64 Mb (1억 3,500만) | 3.6 s, peak 392 MB | 2.4 s, peak 140 MB | 2.0 s, peak 120 MB | 106 / 1,475 |
+| 128 Mb | 9.9 s, peak 1,391 MB | 4.1 s, peak 311 MB | 2.5 s, peak 136 MB | 108 |
+| 256 Mb | 37 s, peak 5,516 MB | 10.1 s, peak 819 MB | 3.4 s, peak 161 MB | 110 |
+| 512 Mb (10억 8,000만) | 6 GB 넘음 (중단) | 30 s, peak 2,607 MB | 6.9 s, peak 226 MB | 112 |
 
-pulsefind `--hier` (64 Mb, 수신기 크기 같게): 30 s, peak 531 MB. `pulse:CK` 1,014개 중 1,013개를 latch로 내고 그중
-pulse root가 붙은 것은 895개입니다.
+pulsefind `--hier` 512 Mb: 55 s, peak 2,701 MB → 21 s, peak 250 MB. 정답 비교 표(태그별 보고 수, pulse root 수)는
+수정 전과 같습니다. `pulse:CK` 1,044개 중 1,043개를 latch로 내고 그중 pulse root가 붙은 것은 895개입니다.
+
+안 펼침 수정에서 바뀐 출력 (합성에서만 확인): gen_chip 기본 / gen_stress 기본의 latch 출력은 수정 전과 같습니다.
+gen_ddr3의 IO sense amp latch(512개, `pulse:CK`, 계속 찾음)는 storage가 모든 용량에서 sense amp 안의 두 node로
+같아지고(전에는 64 Mb에서 MIO / GIO까지 묶인 loop였고 512 Mb에서는 두 node), data는 비게 되었습니다(전에는 큰 용량에서
+array 제어 신호 BLEQ / IOSW / SANEN 등 opaque CCC의 입력). MIO / MIOB는 ctrl에 root 없이 나옵니다. 작은 칩에서는
+sense amp의 pulsefind `out`에 이웃 bit line과 MIO가 나옵니다(64 Mb 이상에서 전에도 그랬음).
 
 이 칩에서 처음 드러난 문제 (모두 합성 예에서 확인, 실제 칩 결과 아님):
 
@@ -451,8 +465,9 @@ pulse root가 붙은 것은 895개입니다.
 7. **512 Mb에서 메모리 초과 (고침)**: sense amp strip은 SAP / SAN 공통 node와 MIO 선 때문에 strip 여러 개가 CCC 하나로
    묶이고(입력 1,165 x 출력 1,028), 입력이 많아 표를 만들 수 없는 CCC(opaque)는 모든 입력 → 모든 출력 간선을 만들었기 때문에
    간선 수가 subarray 수의 제곱으로 늘었습니다. 이제 입력 x 출력이 65,536을 넘는 opaque CCC는 내부 hub net 하나를 두고
-   입력 → hub → 출력으로 이어 같은 도달 관계를 선형 간선으로 나타냅니다. 남은 문제: BANK 층이 sense amp 자식 6만 개를 여전히
-   펼쳐서(층 하나에 소자 55만) 512 Mb가 2.6 GB를 씁니다. 펼쳐도 CCC가 opaque로 남아 얻는 것이 없는 경우라 줄일 여지가 있습니다.
+   입력 → hub → 출력으로 이어 같은 도달 관계를 선형 간선으로 나타냅니다. 또 BANK 층이 clock이 닿는 loop(MIO를 지남)를 온전히
+   보려고 sense amp 자식 6만 개를 펼치던 것(층 하나에 소자 55만)은, 펼쳐도 CCC가 opaque로 남는 경우라 이제 펼치지 않습니다
+   (위 "펼쳐도 표를 만들 수 없는 CCC").
 
 ## 성능 (flat, release 빌드, 이 컨테이너)
 

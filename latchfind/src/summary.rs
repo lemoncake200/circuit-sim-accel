@@ -60,6 +60,232 @@ pub struct CellSummary {
     /// Supply nets of this master (its own, not a child's) on a MOS gate whose
     /// rail value no source / bulk use inside decides (`Circuit::unknown_rail_gates`).
     pub unknown_gates: Vec<String>,
+    /// Every master: channel groups that touch a port (see [`ChanGroup`]).
+    pub chan_groups: Vec<ChanGroup>,
+    /// Every master: ports that are the output of a complete static gate
+    /// inside (a flat build cuts pass devices there).
+    pub drv_ports: Vec<u16>,
+}
+
+/// Devices of a master joined through its own nets only: not through its
+/// ports and not through outputs of complete static gates, where a flat build
+/// may cut a channel-connected component (CCC). However the parent connects
+/// the ports, the group's devices stay in one CCC of the flat build, so that
+/// CCC has at least `internal` distinct gate inputs (plus those of `gates`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChanGroup {
+    /// Ports on a channel terminal of the group's devices.
+    pub nodes: Vec<u16>,
+    /// Ports on a MOS gate of the group's devices.
+    pub gates: Vec<u16>,
+    /// Distinct non-supply gate nets of the group that are not ports
+    /// (saturating at `u16::MAX`).
+    pub internal: u16,
+}
+
+/// Groups with the same ports as one: a parent joins them through those
+/// ports or keeps all of them apart, so they act alike (512 cells on one bit
+/// line are one group). Gate ports are dropped once the inside alone is more
+/// than a CCC can tabulate.
+fn merge_groups(v: Vec<ChanGroup>) -> Vec<ChanGroup> {
+    let mut at: FxHashMap<Vec<u16>, usize> = FxHashMap::default();
+    let mut out: Vec<ChanGroup> = vec![];
+    for g in v {
+        match at.get(&g.nodes) {
+            Some(&i) => {
+                let o = &mut out[i];
+                o.internal = o.internal.saturating_add(g.internal);
+                o.gates.extend(g.gates);
+            }
+            None => {
+                at.insert(g.nodes.clone(), out.len());
+                out.push(g);
+            }
+        }
+    }
+    for g in &mut out {
+        g.gates.sort_unstable();
+        g.gates.dedup();
+        if g.internal as usize > crate::circuit::MAX_CCC_INPUTS {
+            g.gates = vec![];
+        }
+    }
+    out
+}
+
+/// A channel group of one level (see [`level_groups`]), in the level's nets.
+pub struct LevelGroup {
+    /// Non-supply nets on a channel terminal, except static gate outputs.
+    pub nodes: Vec<u32>,
+    /// Non-supply gate nets of the level's devices and of the children's groups.
+    pub gates: Vec<u32>,
+    /// Gate inputs counted inside closed children (their groups' `internal`).
+    pub inside: u32,
+    /// Holds a closed child's group.
+    pub has_child: bool,
+}
+
+/// Channel groups of a level: its devices and its closed children's
+/// [`ChanGroup`]s joined through nets that are neither supplies, static gate
+/// outputs (of the level or of a child, `drv_ports`) nor `bound` nets. Also
+/// returns which nets are static gate outputs.
+pub fn level_groups(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>, bound: &dyn Fn(u32) -> bool) -> (Vec<LevelGroup>, Vec<bool>) {
+    use crate::cdl::DevKind;
+    let f = &ckt.flat;
+    let nn = f.net_names.len();
+    let sup = |n: u32| f.is_supply.get(n as usize).copied().unwrap_or(false);
+    let mut driver: Vec<bool> = (0..nn).map(|n| ckt.static_driver.get(n).copied().unwrap_or(false)).collect();
+    for &i in &f.closed {
+        let inst = &f.instances[i];
+        if let Some(s) = sums.get(&inst.master) {
+            for &k in &s.drv_ports {
+                if let Some(&(_, p)) = inst.ports.get(k as usize) {
+                    driver[p as usize] = true;
+                }
+            }
+        }
+    }
+    // items: devices with a channel, then closed children's groups
+    let nd = f.devices.len();
+    let mut kids: Vec<(usize, &ChanGroup)> = vec![];
+    for &i in &f.closed {
+        if let Some(s) = sums.get(&f.instances[i].master) {
+            kids.extend(s.chan_groups.iter().map(|g| (i, g)));
+        }
+    }
+    let mut uf: Vec<u32> = (0..(nn + nd + kids.len()) as u32).collect();
+    fn root(u: &mut [u32], mut x: u32) -> u32 {
+        while u[x as usize] != x {
+            u[x as usize] = u[u[x as usize] as usize];
+            x = u[x as usize];
+        }
+        x
+    }
+    let join = |n: u32| !sup(n) && !driver[n as usize] && !bound(n);
+    let chan = |d: &crate::cdl::Device| -> Option<[u32; 2]> {
+        match d.kind {
+            DevKind::Mos => Some([d.pins[0], d.pins[2]]),
+            DevKind::Res => Some([d.pins[0], d.pins[1]]),
+            DevKind::Cap => None,
+        }
+    };
+    let port_net = |i: usize, k: u16| f.instances[i].ports.get(k as usize).map(|x| x.1);
+    let union = |uf: &mut Vec<u32>, a: u32, b: u32| {
+        let (ra, rb) = (root(uf, a), root(uf, b));
+        uf[ra as usize] = rb;
+    };
+    for (di, d) in f.devices.iter().enumerate() {
+        for t in chan(d).into_iter().flatten() {
+            if join(t) {
+                union(&mut uf, (nn + di) as u32, t);
+            }
+        }
+    }
+    for (ki, &(i, g)) in kids.iter().enumerate() {
+        for &k in &g.nodes {
+            if let Some(t) = port_net(i, k) {
+                if join(t) {
+                    union(&mut uf, (nn + nd + ki) as u32, t);
+                }
+            }
+        }
+    }
+    let mut gid: FxHashMap<u32, usize> = FxHashMap::default();
+    let mut out: Vec<LevelGroup> = vec![];
+    let mut group = |uf: &mut Vec<u32>, item: usize, out: &mut Vec<LevelGroup>| -> usize {
+        let r = root(uf, item as u32);
+        *gid.entry(r).or_insert_with(|| {
+            out.push(LevelGroup { nodes: vec![], gates: vec![], inside: 0, has_child: false });
+            out.len() - 1
+        })
+    };
+    for (di, d) in f.devices.iter().enumerate() {
+        let Some(ts) = chan(d) else { continue };
+        if ts.iter().all(|&t| sup(t)) {
+            continue;
+        }
+        let g = group(&mut uf, nn + di, &mut out);
+        for t in ts {
+            if !sup(t) && !driver[t as usize] {
+                out[g].nodes.push(t);
+            }
+        }
+        if d.kind == DevKind::Mos && !sup(d.pins[1]) {
+            out[g].gates.push(d.pins[1]);
+        }
+    }
+    for (ki, &(i, cg)) in kids.iter().enumerate() {
+        let g = group(&mut uf, nn + nd + ki, &mut out);
+        let lg = &mut out[g];
+        lg.has_child = true;
+        lg.inside = lg.inside.saturating_add(cg.internal as u32);
+        for &k in &cg.nodes {
+            if let Some(t) = port_net(i, k) {
+                if !sup(t) && !driver[t as usize] {
+                    lg.nodes.push(t);
+                }
+            }
+        }
+        for &k in &cg.gates {
+            if let Some(t) = port_net(i, k) {
+                if !sup(t) {
+                    lg.gates.push(t);
+                }
+            }
+        }
+    }
+    for g in &mut out {
+        g.nodes.sort_unstable();
+        g.nodes.dedup();
+        g.gates.sort_unstable();
+        g.gates.dedup();
+    }
+    (out, driver)
+}
+
+/// Nets of a level that are surely in an opaque CCC of the flat build (more
+/// than [`crate::circuit::MAX_CCC_INPUTS`] inputs): nodes of a channel group
+/// that holds a closed child's group and has that many gate inputs that no
+/// parent can merge (inside children, or nets of this level that are not
+/// `bound`). `bound` nets themselves are not marked (the parent may cut the
+/// CCC there). Empty when there are none.
+pub fn opaque_hint(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>, bound: &dyn Fn(u32) -> bool, gate_bound: &dyn Fn(u32) -> bool) -> Vec<bool> {
+    if !ckt.flat.closed.iter().any(|&i| sums.get(&ckt.flat.instances[i].master).is_some_and(|s| !s.chan_groups.is_empty())) {
+        return vec![];
+    }
+    let (groups, _) = level_groups(ckt, sums, bound);
+    // only nets on a closed child's group: a net joined to the group by this
+    // level's devices alone (the storage node behind a TG from the opaque
+    // net) is analyzed here as a CCC of its own, as before
+    let f = &ckt.flat;
+    let mut kid = vec![false; f.net_names.len()];
+    for &i in &f.closed {
+        let inst = &f.instances[i];
+        if let Some(s) = sums.get(&inst.master) {
+            for g in &s.chan_groups {
+                for &k in &g.nodes {
+                    if let Some(&(_, p)) = inst.ports.get(k as usize) {
+                        kid[p as usize] = true;
+                    }
+                }
+            }
+        }
+    }
+    let mut a: Vec<bool> = vec![];
+    for g in groups.iter().filter(|g| g.has_child) {
+        let n = g.inside as usize + g.gates.iter().filter(|&&x| !gate_bound(x)).count();
+        if n > crate::circuit::MAX_CCC_INPUTS {
+            if a.is_empty() {
+                a = vec![false; ckt.flat.net_names.len()];
+            }
+            for &x in &g.nodes {
+                if !bound(x) && kid[x as usize] {
+                    a[x as usize] = true;
+                }
+            }
+        }
+    }
+    a
 }
 
 /// A relation between the ports of a master (a -> b), kept as groups
@@ -385,9 +611,42 @@ fn summarize_one(
             rails.push((k as u16, h));
         }
     }
+    // channel groups touching a port, for the parents
+    let is_port = {
+        let mut v = vec![false; f.net_names.len()];
+        for &n in &f.top_ports {
+            v[n as usize] = true;
+        }
+        v
+    };
+    let (groups, driver) = level_groups(&ckt, sums, &|n| is_port[n as usize]);
+    let mut port_idx: FxHashMap<u32, Vec<u16>> = FxHashMap::default();
+    for (k, &n) in f.top_ports.iter().enumerate() {
+        port_idx.entry(n).or_default().push(k as u16);
+    }
+    let ports_of = |n: u32| port_idx.get(&n).into_iter().flatten().copied();
+    let mut chan_groups = vec![];
+    // a gate net inside counts for one group only: groups the parent joins
+    // later would count it twice (the select inverter of a mux read by both
+    // of its TGs)
+    let mut counted: crate::fx::FxHashSet<u32> = crate::fx::FxHashSet::default();
+    for g in &groups {
+        let mut nodes: Vec<u16> = g.nodes.iter().filter(|&&n| is_port[n as usize]).flat_map(|&n| ports_of(n)).collect();
+        nodes.sort_unstable();
+        if nodes.is_empty() {
+            continue;
+        }
+        let gates: Vec<u16> = g.gates.iter().filter(|&&n| is_port[n as usize]).flat_map(|&n| ports_of(n)).collect();
+        let own = g.gates.iter().filter(|&&n| !is_port[n as usize] && counted.insert(n)).count() as u32;
+        let internal = g.inside.saturating_add(own).min(u16::MAX as u32) as u16;
+        chan_groups.push(ChanGroup { nodes, gates, internal });
+    }
+    let chan_groups = merge_groups(chan_groups);
+    let drv_ports: Vec<u16> =
+        f.top_ports.iter().enumerate().filter(|&(_, &n)| !f.is_supply[n as usize] && driver[n as usize]).map(|(k, _)| k as u16).collect();
     let mut paths = vec![];
     if small {
-        let (Some(gp), Some(cp)) = (gate_ports.get(name), chan_ports.get(name)) else { return CellSummary { osc, paths, reach, rails, ctrl_in, comb_reach, unknown_gates, ..Default::default() } };
+        let (Some(gp), Some(cp)) = (gate_ports.get(name), chan_ports.get(name)) else { return CellSummary { osc, paths, reach, rails, ctrl_in, comb_reach, unknown_gates, chan_groups, drv_ports, ..Default::default() } };
         let port = |k: usize| f.top_ports.get(k).copied().filter(|&n| !f.is_supply[n as usize]);
         let mut seen = vec![false; g.adj.len()];
         for (a, _) in gp.iter().enumerate().filter(|(_, &y)| y) {
@@ -445,7 +704,7 @@ fn summarize_one(
             }
         }
     }
-    CellSummary { osc, paths, reach, rails, static_out, pass_in, ctrl_in, comb_reach, unknown_gates }
+    CellSummary { osc, paths, reach, rails, static_out, pass_in, ctrl_in, comb_reach, unknown_gates, chan_groups, drv_ports }
 }
 
 /// Nets of a level from which a latch control can be reached (forward along
