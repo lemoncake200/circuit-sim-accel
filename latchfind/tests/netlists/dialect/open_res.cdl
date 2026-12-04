@@ -1,5 +1,6 @@
-* Same circuit as base.cdl plus two-terminal resistors of 10T or more between
-* clock and data nets: they are open (not connected), so the latches stay.
+* Same circuit as base.cdl plus resistors and metal-option instances of 10T
+* or more between clock and data nets (two and three pins): they are open
+* (not connected), so the latches stay.
 .PARAM rbig=10T
 .SUBCKT INV a y VDD VSS
 MP y a VDD VDD m0 W=2u L=0.1u
@@ -37,4 +38,6 @@ R3 ckb dd1 R=20T
 R4 ckbuf dd0 'rbig*2'
 XR5 ckb dd0 RMODEL R=10e12
 XR6 ckbuf dd1 / RMODEL r=rbig
+XE7 ckb dd0 dd1 EMSEL3 R=10T
+XE8 ckbuf dd1 dd0 / EMSEL3 Rt='2*rbig'
 .ENDS

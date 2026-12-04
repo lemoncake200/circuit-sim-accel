@@ -55,9 +55,11 @@ Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집�
 - `Rt=`가 있는 `X` 줄은 instance가 아니라 metal strap / EM 저항입니다: `Rt >= 10T`이면 open,
   그보다 작으면 short이고 두 net이 합쳐집니다 (다른 이름 표기도 이름으로 계속 찾을 수 있음).
   `Rt` strap만으로 된 subckt(EM selector)는 `Rt`가 가장 작은 닫힌 strap 하나만 남깁니다.
-  일반 `R` 소자는 유한 저항으로 남습니다. 단 저항값이 10T 이상인 2단자 저항은 open(연결 없음)으로 보고 버립니다:
-  `R` 줄의 값(`R1 a b 10T`, `R=1e13`, 모델 이름 뒤의 값, 식 `'2*rbig'`)과 노드가 2개인 `X` 줄의 `R=`
-  (`XR1 a b RMODEL R=10T`). 버린 개수를 경고 줄로 알립니다.
+  일반 `R` 소자는 유한 저항으로 남습니다. 단 저항값이 10T 이상이면 open(연결 없음)으로 보고 버립니다:
+  `R` 줄의 값(`R1 a b 10T`, `R=1e13`, 모델 이름 뒤의 값, 식 `'2*rbig'`)과, 저항 같은 parameter
+  (`R`, `Rt`, `res`, `resistance`, 대소문자 무관)가 붙은 `X` 줄입니다. `X` 줄은 pin 수와 cell 이름을 보지 않습니다
+  (metal option cell `XEM a b EMSW R=10T`, pin 3개 selector `XEM a b c EMSEL Rt=20T`). 10T 미만이면 그 `X` 줄은
+  보통 instance입니다 (pin 2~3개의 `Rt=` 줄은 위의 strap). 버린 개수를 경고 줄로 알립니다.
 - drain == source인 MOS는 MOS 커패시터입니다 (gate-drain 사이 cap으로 기록).
 - `X` 줄이라도 노드가 정확히 4개이고 master가 정의된 subckt가 아니면서 `nmos` / `pmos` 규칙 중 하나에만
   맞으면 MOS로 읽습니다 (`XM1 d g s b pmos_model l=.. nfin=..`, nettran 형식; `M` 줄과 같이 W / L / `M=` 처리,

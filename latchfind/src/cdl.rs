@@ -35,9 +35,11 @@
 //! resolve through `Flat::net`). A subckt made only of `Rt` resistors (an EM
 //! selector cell) keeps only its single lowest-`Rt` closed resistor.
 //! An unparseable `Rt` becomes an ordinary finite resistor.
-//! The same threshold opens a two-terminal resistor: an `R` line whose value
-//! (positional, `R=` / `value=`, or an expression) is 10T or more, and a
-//! two-node `X` line with such an `R=`, are dropped (counted in one warning).
+//! The same threshold opens a resistor: an `R` line whose value (positional,
+//! `R=` / `Rt=` / `res=` / `resistance=` / `value=`, or an expression) is 10T
+//! or more, and an `X` line of any pin count with such a resistance-like
+//! parameter (`R`, `Rt`, `res`, `resistance`; a metal option cell), are
+//! dropped (counted in one warning). Cell names are not looked at.
 //!
 //! A MOS with drain == source is a MOS capacitor and is recorded as a `Cap`
 //! between gate and drain.
@@ -1076,7 +1078,7 @@ impl Library {
                         hit.insert(&nodes[0]);
                         hit.insert(&nodes[1]);
                     }
-                    Elem::Strap { a, b, .. } if !gates => {
+                    Elem::Strap { a, b, rt, .. } if !gates && *rt < RT_OPEN => {
                         hit.insert(a);
                         hit.insert(b);
                     }
@@ -1787,6 +1789,11 @@ fn logical_lines(text: &str) -> (Vec<String>, usize) {
     (lines.into_iter().map(normalize).collect(), orphans)
 }
 
+/// A resistance-like parameter name: `R`, `Rt`, `res`, `resistance` (any case).
+fn is_res_key(k: &str) -> bool {
+    ["r", "rt", "res", "resistance"].iter().any(|x| k.eq_ignore_ascii_case(x))
+}
+
 /// `k=v` tokens as (lower-case key, value).
 fn kv_pairs<'a>(toks: impl Iterator<Item = &'a &'a str>) -> Vec<(String, String)> {
     toks.filter_map(|t| t.split_once('=')).filter(|(k, _)| !k.is_empty()).map(|(k, v)| (k.to_ascii_lowercase(), v.to_string())).collect()
@@ -1894,7 +1901,7 @@ fn parse_line(line: &str, it: &mut Interner) -> Line {
             let v = toks[3..]
                 .iter()
                 .filter_map(|t| t.split_once('='))
-                .find(|(k, _)| k.eq_ignore_ascii_case("r") || k.eq_ignore_ascii_case("value"))
+                .find(|(k, _)| is_res_key(k) || k.eq_ignore_ascii_case("value"))
                 .map(|(_, v)| v)
                 .or_else(|| toks[3..].iter().copied().find(|t| !t.contains('=') && (parse_eng(t).is_some() || t.starts_with(['\'', '{']))));
             let x = match v.map(|v| (v, parse_eng(v))) {
@@ -1924,17 +1931,24 @@ fn parse_line(line: &str, it: &mut Interner) -> Line {
                 Some(p) => (&toks[..p], Some(&toks[p + 1..])),
                 None => (&toks[..], None),
             };
-            if by_name.is_none() && main[1..].iter().any(|t| t.split_once('=').is_some_and(|(k, _)| k.eq_ignore_ascii_case("rt"))) {
+            let plain = main[1..].iter().filter(|t| !t.contains('=')).count();
+            // `X a b [master] Rt=..` is a strap; with more pins an instance
+            // (opened below when Rt is 10T or more)
+            if by_name.is_none() && plain <= 3 && main[1..].iter().any(|t| t.split_once('=').is_some_and(|(k, _)| k.eq_ignore_ascii_case("rt"))) {
                 let nodes: Vec<&str> = main[1..].iter().copied().filter(|t| !t.contains('=')).collect();
-                if nodes.len() < 2 || nodes.len() > 3 {
+                if nodes.len() < 2 {
                     return Line::Bad(format!("bad Rt resistor line: {}", cut(line)));
                 }
-                let rt = main[1..].iter().find_map(|t| t.split_once('=').filter(|(k, _)| k.eq_ignore_ascii_case("rt")).map(|(_, v)| v)).and_then(parse_eng);
-                let e = match rt {
-                    Some(rt) => Elem::Strap { a: it.get(nodes[0]), b: it.get(nodes[1]), rt },
-                    None => Elem::Dev { name: it.get(toks[0]), kind: DevKind::Res, nodes: vec![it.get(nodes[0]), it.get(nodes[1])], w: 1.0, l: 1.0, model: it.get("") },
-                };
-                (e, None, 0)
+                let raw = main[1..].iter().find_map(|t| t.split_once('=').filter(|(k, _)| k.eq_ignore_ascii_case("rt")).map(|(_, v)| v)).unwrap_or("");
+                match parse_eng(raw) {
+                    Some(rt) => (Elem::Strap { a: it.get(nodes[0]), b: it.get(nodes[1]), rt }, None, 0),
+                    // an expression: a resistor, opened if it evaluates to 10T or more
+                    None => (
+                        Elem::Dev { name: it.get(toks[0]), kind: DevKind::Res, nodes: vec![it.get(nodes[0]), it.get(nodes[1])], w: 1.0, l: 1.0, model: it.get("") },
+                        Some(Box::new(SizeExpr { r: Some(raw.to_string()), ..Default::default() })),
+                        0,
+                    ),
+                }
             } else {
                 let body: Vec<&str> = main[1..].iter().copied().filter(|t| !t.contains('=')).collect();
                 let split = if let Some(p) = body.iter().position(|t| *t == "/") {
@@ -1979,15 +1993,15 @@ fn parse_line(line: &str, it: &mut Interner) -> Line {
                     .filter(|&m| m > 0.0)
                     .unwrap_or(1.0);
                 let wl = (nodes.len() == 4 && pins.is_none()).then_some((w, l));
-                // a two-terminal resistor written as X (`XR1 a b rmodel R=10T`)
+                // a resistance-like parameter (`R=`, `Rt=`, `res=`, `resistance=`)
+                // of 10T or more opens the instance, whatever its pin count
+                // (metal option cells: `XEM a b EMSW R=10T`, 3-pin selectors)
                 let mut x = x;
-                if nodes.len() == 2 && pins.is_none() {
-                    if let Some(v) = params.iter().filter_map(|t| t.split_once('=')).find(|(k, _)| k.eq_ignore_ascii_case("r")).map(|(_, v)| v) {
-                        match parse_eng(v) {
-                            Some(r) if r >= RT_OPEN => return Line::OpenRes(toks[0].to_string()),
-                            Some(_) => {}
-                            None => x.get_or_insert_with(Default::default).r = Some(v.to_string()),
-                        }
+                if let Some(v) = params.iter().filter_map(|t| t.split_once('=')).find(|(k, _)| is_res_key(k)).map(|(_, v)| v) {
+                    match parse_eng(v) {
+                        Some(r) if r >= RT_OPEN => return Line::OpenRes(toks[0].to_string()),
+                        Some(_) => {}
+                        None => x.get_or_insert_with(Default::default).r = Some(v.to_string()),
                     }
                 }
                 (Elem::Inst { name: it.get(toks[0]), nodes, master: it.get(&master), wl, m, pins, params: other_params }, x, 0)
@@ -2234,7 +2248,9 @@ XB2 a VDD VSS B M=2
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// Two-terminal resistors of 10T or more are open (dropped); smaller ones stay.
+    /// A resistor or an instance whose resistance-like parameter (`R`, `Rt`,
+    /// `res`, `resistance`, any pin count) is 10T or more is open (dropped);
+    /// smaller ones stay.
     #[test]
     fn resistor_of_10t_is_open() {
         let t = "\
@@ -2248,17 +2264,30 @@ R5 a c 1k
 R6 b c R=rsm
 XR7 a b RM R=10T
 XR8 a b RM r=rbig
-XR9 a b c RM R=10T
+XR9 a b c RM R=1k
+XE1 a b c RM R=10T
+XE2 a b c RM Rt=20T
+XE3 a b RM2 res=10T
+XE4 a b c RM resistance='rbig'
+XE5 a b RM2 Rt=rbig
+XE6 a b RM2 RT=1e14
+XE7 a b RM2 Rt=1
 .ENDS
 .SUBCKT RM a b c
+R1 a b 1k
+.ENDS
+.SUBCKT RM2 a b
 R1 a b 1k
 .ENDS
 ";
         let lib = super::parse_all(&[t.to_string()], &Config::default()).unwrap();
         let w = lib.warnings.join("\n");
-        assert!(w.contains("5 resistor(s) of 10T or more read as open"), "{w}");
+        assert!(w.contains("10 resistor(s) of 10T or more read as open"), "{w}");
         let f = lib.flatten(Some("T"), &Config::default()).unwrap();
         let names: Vec<&str> = f.devices.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, ["R4", "R5", "R6", "XR9/R1"]);
+        // XE6 (a two-pin Rt strap of 10T) is open as before, not counted;
+        // XE7 (Rt=1) is a closed strap: a and b are one net
+        assert_eq!(f.net("a"), f.net("b"));
     }
 }

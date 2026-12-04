@@ -365,7 +365,7 @@ flat과 `--hier` 모두 검사합니다 (테스트 `same_circuit_in_other_syntax
 | `$PINS` (pin 이름으로 연결) | 정상. **이전에는** 주석으로 버려 pin 수 불일치로 instance를 비워 둠 | 같은 테스트 (`pins.cdl`) |
 | 노드 `0` | ground(global, supply). **이전에는** cell마다 따로인 이름 없는 신호 net | 같은 테스트 (`ground.cdl`) |
 | supply가 아닌 `.GLOBAL` net을 cell 안에서 port 없이 씀 (global clock) | 계층을 따라 port로 넘김. **이전에는** `--hier`에서 연결이 끊겨 그 clock의 latch를 **전부 놓침** (flat은 정상) | 테스트 `global_clock_inside_cells` |
-| 저항값 10T 이상인 2단자 저항 (`R1 a b 10T`, `R=1e13`, `'2*rbig'`, 노드 2개인 `X` 줄의 `R=10T`) | open(연결 없음)으로 버리고 개수를 경고. `X` 줄의 `Rt=` strap과 같은 기준. **이전에는** `R` 줄은 값과 상관없이 연결로 봄 | 테스트 `same_circuit_in_other_syntax` (`open_res.cdl`), 단위 테스트 `resistor_of_10t_is_open` |
+| 저항값이 10T 이상인 저항, 저항 같은 parameter(`R`, `Rt`, `res`, `resistance`)가 10T 이상인 `X` instance (`R1 a b 10T`, `R=1e13`, `'2*rbig'`, `XEM a b EMSW R=10T`, pin 3개인 `XEM a b c EMSEL Rt=20T`) | open(연결 없음)으로 버리고 개수를 경고. cell 이름은 보지 않고 pin 수와 상관없음. `X` 줄의 `Rt=` strap과 같은 기준. 10T 미만이면 이전처럼 (`R`은 저항, pin 2~3개 `Rt`는 short, 그 밖의 `X`는 보통 instance). **이전에는** `R` 줄은 값과 상관없이 연결, pin 3개 이상 instance의 `R=`는 무시, pin 4개 이상의 `Rt=` 줄은 형식 오류 | 테스트 `same_circuit_in_other_syntax` (`open_res.cdl`), 단위 테스트 `resistor_of_10t_is_open` |
 | `X` 줄의 `M=` (병렬 instance) | 그 아래 MOS의 W에 곱함. **이전에는** 무시 | 단위 테스트 `instance_multiplier_scales_devices` |
 | instance 줄의 parameter 값 (`XI1 a y INV wp=2u`) | **적용하지 않음** (master는 한 번만 분석). master가 parameter를 선언했으면 경고 | 단위 테스트 `unread_input_is_warned` |
 | 계산할 수 없는 크기, `W` 없는 MOS (`nfin`만 있으면 `nfin × nf`) | 1(또는 fin 수)로 읽고 경고. 그 소자가 낀 강도 비교는 믿을 수 없음 | 같은 테스트 |
