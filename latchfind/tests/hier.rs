@@ -290,3 +290,38 @@ fn decoder_children_grouped_edges() {
     assert_eq!(full, h);
     assert_eq!(full.iter().filter(|l| l.contains("\"storage\":[\"XL")).count(), 4);
 }
+
+/// Strap-only (EM / metal option) cells and power clamps on the clock path:
+/// a strap chain over an internal node, two independent straps in one cell,
+/// a 2-input selector, and a clock buffer cell holding VDD-to-VSS clamp NMOS.
+/// Regressions: the chain and the second strap were cut (only the lowest-Rt
+/// strap of the cell was kept): latch missed / half its ctrl missing; `--hier`
+/// read VDD as low in the clamp cell and the clock stopped there.
+#[test]
+fn straps_and_clamps_on_clock_path() {
+    let (full, h) = both_with("t_kb_lessons", &Config::default(), &["CK1", "CK2", "CK3", "CK4"]);
+    assert_eq!(full, h);
+    assert_eq!(full.len(), 4, "{full:#?}");
+    for (ck, a, b) in [("CK1", "a1", "a3"), ("CK2", "b1", "b1b"), ("CK3", "c1", "c3"), ("CK4", "d1", "d2")] {
+        let l = full.iter().find(|l| l.contains(&format!("\"root\":\"{ck}\""))).unwrap_or_else(|| panic!("{ck}: {full:#?}"));
+        assert!(l.contains("TransparentLatch"), "{l}");
+        assert!(l.contains(&format!("\"net\":\"{a}\"")) && l.contains(&format!("\"net\":\"{b}\"")), "{ck}: {l}");
+    }
+    // the selector's unselected input stays apart from the clock
+    assert!(!full.iter().any(|l| l.contains("STATIC")), "{full:#?}");
+}
+
+/// A net used as a MOS bulk that matches no supply rule (a ground named `GND`)
+/// is warned: read as a signal, every gate on it loses its rail silently.
+#[test]
+fn bulk_net_outside_supply_rule_is_warned() {
+    let text = ".SUBCKT INV2 A Y VDD GND\nMP Y A VDD VDD m0 W=2u L=0.1u\nMN Y A GND GND m0 W=1u L=0.1u\n.ENDS\n\
+                .SUBCKT TOP A Y VDD GND\nX1 A B VDD GND INV2\nX2 B Y VDD GND INV2\n.ENDS\n";
+    let lib = cdl::parse_all(&[text.to_string()], &Config::default()).unwrap();
+    let w: Vec<&String> = lib.warnings.iter().filter(|w| w.contains("MOS bulk terminals")).collect();
+    assert_eq!(w.len(), 1, "{:#?}", lib.warnings);
+    assert!(w[0].contains("GND (2 in TOP)"), "{}", w[0]);
+    let cfg = Config::parse("supply = V.*|GND").unwrap();
+    let lib = cdl::parse_all(&[text.to_string()], &cfg).unwrap();
+    assert!(!lib.warnings.iter().any(|w| w.contains("MOS bulk terminals")), "{:#?}", lib.warnings);
+}
