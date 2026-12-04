@@ -40,6 +40,9 @@ hub에 묶입니다 (PLL 도달성은 통과하고, loop를 만들지 않으며,
 Model 패턴이 P/N을 바로 정합니다. 구조 추론은 여전히 모든 소자에 대해 실행되어, 어떤 패턴에도
 맞지 않는 소자의 종류를 정하고 불일치를 보고합니다 (`model_mismatch`). 어떤 소자의 bulk도
 아니면서 gate를 구동하는 `V*` net은 supply가 아니라 analog 신호(VREF, VCTRL)로 다룹니다.
+마찬가지로, 어떤 소자의 bulk도 아니고 top port, `.GLOBAL`, black box port도 아니면서 닿는 MOS channel의
+반대쪽이 모두 supply가 아닌 `V*` net(예: transmission gate 사이의 내부 node `VMID`)은 pass node이므로
+신호로 다룹니다. 이전에는 supply로 읽혀 그 뒤의 clock 경로가 끊겼습니다.
 Standard cell instance는 종류와 함께 기록합니다 (향후: 미리 계산한 요약과 기능 교차 확인).
 
 Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집합을 따름):

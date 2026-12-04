@@ -233,11 +233,40 @@ impl Circuit {
                     }
                 }
             }
+            // A V*-named node inside a pass network (`ck1 -[TG]- VMID -[TG]- ck2`):
+            // an internal net (no port of this level, not global) that no device
+            // uses as a bulk or a gate rail, whose every channel device leads to
+            // another signal net. A supply (a rail, or a generated / reference
+            // level brought in through a port) has a channel to another supply
+            // or is a port; read as a supply, this node cut the clock path.
+            let mut pass_node = vec![true; n];
+            let mut touched = vec![false; n];
+            for d in &flat.devices {
+                let (a, b) = match d.kind {
+                    DevKind::Mos => (d.pins[0], d.pins[2]),
+                    DevKind::Res => (d.pins[0], d.pins[1]),
+                    DevKind::Cap => continue,
+                };
+                for (x, y) in [(a, b), (b, a)] {
+                    touched[x as usize] = true;
+                    if flat.is_supply[y as usize] || d.kind != DevKind::Mos {
+                        pass_node[x as usize] = false;
+                    }
+                }
+            }
+            for &p in flat.top_ports.iter().chain(flat.globals.iter()) {
+                pass_node[p as usize] = false;
+            }
+            for inst in flat.blackboxes.iter().map(|b| b.1).chain(flat.closed.iter().copied()).chain(flat.unresolved.iter().copied()) {
+                for &(_, p) in &flat.instances[inst].ports {
+                    pass_node[p as usize] = false;
+                }
+            }
             for i in 0..n {
                 if flat.is_supply[i]
                     && !bulk[i]
                     && !rail_of_gate[i]
-                    && (gate[i] > 0 || comp_out[i])
+                    && (gate[i] > 0 || comp_out[i] || (touched[i] && pass_node[i]))
                 {
                     flat.is_supply[i] = false;
                     demoted.push(i as u32);
