@@ -423,6 +423,15 @@ python3 benches/check_truth.py chip.truth.json --latches chip.latches.jsonl --pu
 | 위 + tie cell을 supply 직결로 (실험용) | 3.8 s, peak 386 MB | 55 |
 | 512 Mb `--rx-tail enable` + 수신기 크기 같게 | BANK 층에서 메모리 6 GB 넘음 (중단) | - |
 
+opaque CCC hub 수정 뒤 (`--rx-tail enable` + 수신기 크기 같게, latch 결과는 수정 전과 byte 단위로 같음):
+
+| netlist (flatten 소자) | 수정 전 | 수정 뒤 | 찾아야 할 latch 중 놓침 |
+| --- | --- | --- | --- |
+| 64 Mb (1억 3,500만) | 3.6 s, peak 392 MB | 2.4 s, peak 139 MB | 106 / 1,475 |
+| 128 Mb | 9.9 s, peak 1,391 MB | 4.6 s, peak 311 MB | (같음) |
+| 256 Mb | 37 s, peak 5,516 MB | 10.0 s, peak 819 MB | (같음) |
+| 512 Mb (10억 8,000만) | 6 GB 넘음 (중단) | 31 s, peak 2,607 MB | 112 |
+
 pulsefind `--hier` (64 Mb, 수신기 크기 같게): 30 s, peak 531 MB. `pulse:CK` 1,014개 중 1,013개를 latch로 내고 그중
 pulse root가 붙은 것은 895개입니다.
 
@@ -439,9 +448,11 @@ pulse root가 붙은 것은 895개입니다.
    하나(OSC root)가 되어 그 안의 flop 36개와 SR latch를 놓칩니다.
 5. **flat과 `--hier` 결과가 다름** (작은 칩: flat은 pipe latch 128개를 놓치고, `--hier`는 DQ slice의 flop 16개를 더 놓침).
 6. **sense amp(98,304개)**: latchfind는 보고하지 않고 pulsefind는 모두 CSL pulse root로 보고합니다 (두 도구가 다름).
-7. **512 Mb에서 메모리 초과**: subarray 16줄짜리 BANK 층(net 13만, 닫힌 자식 6만)에서 자식 요약 간선이 커져 6 GB 할당에서
-   멈춥니다. sense amp strip은 SAP / SAN 공통 node 때문에 strip 전체가 CCC 하나이고, 그 port들의 도달 관계가 간선으로
-   펼쳐지는 것으로 보입니다 (코드로 추정, 확인 중).
+7. **512 Mb에서 메모리 초과 (고침)**: sense amp strip은 SAP / SAN 공통 node와 MIO 선 때문에 strip 여러 개가 CCC 하나로
+   묶이고(입력 1,165 x 출력 1,028), 입력이 많아 표를 만들 수 없는 CCC(opaque)는 모든 입력 → 모든 출력 간선을 만들었기 때문에
+   간선 수가 subarray 수의 제곱으로 늘었습니다. 이제 입력 x 출력이 65,536을 넘는 opaque CCC는 내부 hub net 하나를 두고
+   입력 → hub → 출력으로 이어 같은 도달 관계를 선형 간선으로 나타냅니다. 남은 문제: BANK 층이 sense amp 자식 6만 개를 여전히
+   펼쳐서(층 하나에 소자 55만) 512 Mb가 2.6 GB를 씁니다. 펼쳐도 CCC가 opaque로 남아 얻는 것이 없는 경우라 줄일 여지가 있습니다.
 
 ## 성능 (flat, release 빌드, 이 컨테이너)
 
