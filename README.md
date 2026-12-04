@@ -122,6 +122,7 @@ latchfind $N --clock CK --latches latches.jsonl --hier --cache chip.cache --timi
 | `--latches FILE` | clock되는 latch마다 한 줄: `ctrl`(net, root, inverted), `data`, `storage`, `out`, `class`, `transparent_when`, `review` |
 | `--all` | `--latches`에 clock 없는 bistable(SR latch)도 포함 |
 | `--report` | loop / clock 리포트 출력 (`--latches`가 없으면 기본). `(mode: ...)` 표시는 정적 입력(POL/mode pin)에 따라 one-shot과 latch가 바뀌는 loop |
+| `--clock-ends N` | root마다 clock이 latch에 닿지 못하고 멈춘 net을 stderr에 `[clock-end]`로 출력 (root에서 가까운 것부터 N개, 기본 5, 0 = 끔). 이유: 정의 안 된 / 연결이 맞지 않는 cell로 들어감(`unresolved`), black box로 들어감, 읽는 소자가 없음, 읽는 gate의 출력이 clock-like가 아님(analog buffer, data와 섞이는 logic 등). root를 잘못 골랐는지, 어느 cell이 clock tree를 끊는지 볼 때 사용. `--hier`에서는 (master, 문맥)마다 처음 찾은 instance 경로로 한 번 출력 |
 | `--hier` | subckt마다 자기 층만 만들어 clock 문맥별로 한 번 분석하고 instance마다 재사용 (펼치지 않음, port를 통해 clock / latch graph는 이어짐). **full chip은 이 모드를 권장**. `--clock`은 top cell의 net. 시험 netlist와 red-team 사례 전부에서 full flatten과 같은 결과 |
 | `--cone` | clock이 닿는 instance만 펼침. 반복 블록 안까지 clock이 들어가면 거의 전부 펼쳐 메모리가 큼 (MOS 수억 개 규모에서 수십~100 GB 이상); `--hier` 사용 |
 | `--cache FILE` | CCC 진리표 cache. 다음 실행에 같은 FILE을 주면 바뀐 cell만 다시 계산 (증분 갱신). `--hier` / `--cone`과 함께면 `FILE.cone`에 cell 요약도 저장 |

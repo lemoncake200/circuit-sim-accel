@@ -261,6 +261,9 @@ struct CellResult {
     free_osc: Vec<Vec<String>>,
     /// Local root names (as in [`RootRef::Local`]) that a hook derived here or below.
     data_roots: FxHashSet<String>,
+    /// Where a clock stops here without reaching a latch ([`crate::analysis::clock_ends`]):
+    /// (local net, root, steps from a root net of this level, reason).
+    ends: Vec<(Name, Option<RootRef>, u32, crate::analysis::EndInfo)>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -2158,7 +2161,12 @@ impl<'a> Hier<'a> {
             let closed: Vec<String> = f.closed.iter().map(|&i| format!("{}({})", f.instances[i].path, f.instances[i].master)).collect();
             format!("closed children: {}\n{}", closed.join(" "), rep.render(ckt))
         });
+        let ends = crate::analysis::clock_ends(ckt, rep)
+            .into_iter()
+            .map(|e| (nm(e.net), rref_opt(Some(e.root)), e.depth, crate::analysis::EndInfo::of(ckt, &e)))
+            .collect();
         CellResult {
+            ends,
             master: master.unwrap_or("").to_string(),
             port_names: f.top_ports.iter().map(|&n| nm(n)).collect(),
             latches,
@@ -2503,6 +2511,38 @@ impl<'a> Hier<'a> {
             }
             for b in &r.boxes {
                 st.push((b.result, format!("{prefix}{}/", b.path)));
+            }
+        }
+        out
+    }
+
+    /// Where clocks stop without reaching a latch, over the instance tree, once
+    /// per analyzed (master, context) at the first instance found: (root name,
+    /// one-line description with full names). See [`crate::analysis::clock_ends`].
+    pub fn clock_ends_all(&self) -> Vec<(String, String)> {
+        let mut out = vec![];
+        let mut seen: FxHashSet<usize> = FxHashSet::default();
+        let mut st = vec![(self.top, String::new(), self.top_roots.clone())];
+        while let Some((rid, prefix, roots)) = st.pop() {
+            if !seen.insert(rid) {
+                continue;
+            }
+            let r = &self.results[rid];
+            let root = |x: &RootRef| -> String {
+                match x {
+                    RootRef::Ctx(s) => roots.get(*s as usize).cloned().unwrap_or_default(),
+                    RootRef::Local(name) => format!("{prefix}{name}"),
+                }
+            };
+            for (net, rr, depth, info) in &r.ends {
+                let rn = rr.as_ref().map(root).unwrap_or_else(|| "(several roots)".to_string());
+                let full = if self.lib.is_global(net) { net.to_string() } else { format!("{prefix}{net}") };
+                let at = if r.master.is_empty() { String::new() } else { format!(" [in {}]", r.master) };
+                out.push((rn, format!("{}{at}", info.prefixed(&prefix).line(&full, *depth))));
+            }
+            for b in r.boxes.iter().rev() {
+                let croots: Vec<String> = b.roots.iter().map(root).collect();
+                st.push((b.result, format!("{prefix}{}/", b.path), croots));
             }
         }
         out

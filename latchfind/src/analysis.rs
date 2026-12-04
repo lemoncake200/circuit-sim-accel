@@ -2522,3 +2522,235 @@ impl Report {
         Some((l, l.cores.iter().find(|c| c.nets.contains(&n))))
     }
 }
+
+/// Why a clock stops at a net (see [`clock_ends`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EndKind {
+    /// The net goes into an instance of an undefined master (or a pin-count
+    /// mismatch): nothing inside, so nothing is driven (index in `Flat::instances`).
+    Unresolved(usize),
+    /// The net goes into a black box (`blackbox` rule): reachability passes, the
+    /// clock does not (index in `Flat::instances`).
+    BlackBox(usize),
+    /// Nothing reads the net (no gate, no channel toward another net).
+    NoReader,
+    /// Gates read it, but no output of theirs is clock-like (e.g. an analog
+    /// stage, or logic whose other inputs are data). Index of one such CCC.
+    NotPropagated(usize),
+}
+
+/// A clock-like net where propagation stops without reaching a latch.
+#[derive(Debug, Clone)]
+pub struct ClockEnd {
+    pub net: u32,
+    /// Root index (`MULTI` = several roots).
+    pub root: usize,
+    /// Clock-net steps from the root (`u32::MAX` when no path was found from a
+    /// root net of this level, e.g. a clock that came from a closed child).
+    pub depth: u32,
+    pub kind: EndKind,
+}
+
+/// Clock-like nets where propagation stops: no clock-like net is driven from
+/// them, they are not the clock input of a latch found here, and they do not
+/// lead into storage, into a closed child (`--hier`: analyzed on its own) or
+/// out of the cell through a port (when the clock was made here). For finding
+/// a wrong root choice or a cell that cuts the clock tree (issue #61).
+pub fn clock_ends(ckt: &Circuit, rep: &Report) -> Vec<ClockEnd> {
+    let f = &ckt.flat;
+    let nn = f.net_names.len();
+    let mut in_cccs: Vec<Vec<usize>> = vec![vec![]; nn];
+    for (c, cc) in ckt.cccs.iter().enumerate() {
+        for &i in &cc.inputs {
+            in_cccs[i as usize].push(c);
+        }
+    }
+    let mut synth: HashMap<u32, Vec<u32>> = HashMap::default();
+    for l in &rep.loops {
+        for &(i, o, _) in &l.synth {
+            synth.entry(i).or_default().push(o);
+        }
+    }
+    // everything a net drives, as clock propagation sees it
+    let fanout = |i: u32| -> Vec<u32> {
+        let mut v: Vec<u32> = ckt.out_adj[i as usize].iter().filter(|&&e| !ckt.influence_only[e]).map(|&e| ckt.edges[e].to).collect();
+        for &c in &in_cccs[i as usize] {
+            v.extend(ckt.cccs[c].outputs.iter().copied().filter(|&o| o != i));
+        }
+        v.extend(synth.get(&i).into_iter().flatten().copied());
+        v.extend(rep.box_edges.get(&i).into_iter().flatten().map(|&(o, _)| o));
+        for &g in rep.group_of.get(&i).into_iter().flatten() {
+            v.extend(rep.box_groups[g as usize].outs.iter().copied());
+        }
+        v
+    };
+    let mut ctrl: HashSet<u32> = HashSet::default();
+    for l in &rep.loops {
+        for c in &l.cores {
+            ctrl.extend(c.clock_inputs.iter().copied());
+        }
+    }
+    for d in &rep.dyn_latches {
+        ctrl.extend(d.ctrl.iter().copied());
+        ctrl.insert(d.net);
+    }
+    for o in &rep.opaque_latches {
+        ctrl.extend(o.ctrl.iter().copied());
+    }
+    let mut touch: HashMap<u32, Vec<(u8, usize)>> = HashMap::default();
+    for &i in &f.unresolved {
+        for &(_, n) in &f.instances[i].ports {
+            touch.entry(n).or_default().push((0, i));
+        }
+    }
+    for &(_, i) in &f.blackboxes {
+        for &(_, n) in &f.instances[i].ports {
+            touch.entry(n).or_default().push((1, i));
+        }
+    }
+    for &i in &f.closed {
+        for &(_, n) in &f.instances[i].ports {
+            touch.entry(n).or_default().push((2, i));
+        }
+    }
+    let is_port: HashSet<u32> = f.top_ports.iter().copied().collect();
+    // clocked here: some clock-like net drives it (not only seeded from outside)
+    let mut driven: HashSet<u32> = HashSet::default();
+    // steps from the root nets, over clock-like nets
+    let mut depth: HashMap<u32, u32> = HashMap::default();
+    let mut q: VecDeque<u32> = VecDeque::new();
+    // root nets by name, in one pass over the nets (a level can have many roots)
+    let root_names: HashSet<&str> = rep.roots.iter().map(|r| r.as_str()).collect();
+    for (n, name) in f.net_names.iter().enumerate() {
+        let n = n as u32;
+        if root_names.contains(name.as_str()) && rep.clocks.contains_key(&n) && depth.insert(n, 0).is_none() {
+            q.push_back(n);
+        }
+    }
+    let mut fan: HashMap<u32, Vec<u32>> = HashMap::default();
+    let mut nets: Vec<u32> = rep.clocks.keys().copied().collect();
+    nets.sort_unstable();
+    for &n in &nets {
+        let v = fanout(n);
+        for &o in &v {
+            if o != n && rep.clocks.contains_key(&o) {
+                driven.insert(o);
+            }
+        }
+        fan.insert(n, v);
+    }
+    while let Some(n) = q.pop_front() {
+        let d = depth[&n] + 1;
+        for &o in &fan[&n] {
+            if rep.clocks.contains_key(&o) && !depth.contains_key(&o) {
+                depth.insert(o, d);
+                q.push_back(o);
+            }
+        }
+    }
+    let mut out = vec![];
+    for &n in &nets {
+        if f.is_supply[n as usize] || ctrl.contains(&n) {
+            continue;
+        }
+        if rep.loop_of[n as usize].is_some_and(|l| rep.loops[l].storage() || rep.loops[l].oscillator) {
+            continue;
+        }
+        if is_port.contains(&n) && driven.contains(&n) {
+            continue;
+        }
+        let v = &fan[&n];
+        if v.iter().any(|&o| o != n && (rep.clocks.contains_key(&o) || rep.loop_of[o as usize].is_some_and(|l| rep.loops[l].storage()))) {
+            continue;
+        }
+        let t = touch.get(&n).map(|v| v.as_slice()).unwrap_or(&[]);
+        if t.iter().any(|&(k, _)| k == 2) {
+            continue;
+        }
+        let kind = if let Some(&(_, i)) = t.iter().find(|&&(k, _)| k == 0) {
+            EndKind::Unresolved(i)
+        } else if let Some(&(_, i)) = t.iter().find(|&&(k, _)| k == 1) {
+            EndKind::BlackBox(i)
+        } else if let Some(&c) = in_cccs[n as usize].first() {
+            EndKind::NotPropagated(c)
+        } else if v.is_empty() {
+            EndKind::NoReader
+        } else {
+            // reads only through edges into nets that are not clock-like
+            match v.iter().find_map(|&o| ckt.ccc_of[o as usize]) {
+                Some(c) => EndKind::NotPropagated(c),
+                None => EndKind::NoReader,
+            }
+        };
+        out.push(ClockEnd { net: n, root: rep.clocks[&n].root, depth: depth.get(&n).copied().unwrap_or(u32::MAX), kind });
+    }
+    out.sort_by(|a, b| (a.root, a.depth, a.net).cmp(&(b.root, b.depth, b.net)));
+    out
+}
+
+/// A [`ClockEnd`]'s reason with names as text (relative to the circuit; see
+/// [`EndInfo::prefixed`] for a cell analyzed once and used at many places).
+#[derive(Debug, Clone)]
+pub enum EndInfo {
+    Unresolved { inst: String, master: String },
+    BlackBox { inst: String, master: String },
+    NoReader,
+    /// Gates in `inst` ("" = the circuit itself), one device, their outputs.
+    NotPropagated { inst: String, dev: String, outs: Vec<String> },
+}
+
+impl EndInfo {
+    pub fn of(ckt: &Circuit, e: &ClockEnd) -> EndInfo {
+        let f = &ckt.flat;
+        match &e.kind {
+            EndKind::Unresolved(i) => EndInfo::Unresolved { inst: f.instances[*i].path.clone(), master: f.instances[*i].master.clone() },
+            EndKind::BlackBox(i) => EndInfo::BlackBox { inst: f.instances[*i].path.clone(), master: f.instances[*i].master.clone() },
+            EndKind::NoReader => EndInfo::NoReader,
+            EndKind::NotPropagated(c) => {
+                let cc = &ckt.cccs[*c];
+                let dev = cc.devs.first().map(|&d| f.devices[d].name.clone()).unwrap_or_default();
+                let inst = dev.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default();
+                EndInfo::NotPropagated { inst, dev, outs: cc.outputs.iter().take(3).map(|&o| f.name(o).to_string()).collect() }
+            }
+        }
+    }
+
+    /// Names under instance path `prefix` (ending in `/`, or "" for the top).
+    pub fn prefixed(&self, prefix: &str) -> EndInfo {
+        let p = |s: &String| format!("{prefix}{s}");
+        match self {
+            EndInfo::Unresolved { inst, master } => EndInfo::Unresolved { inst: p(inst), master: master.clone() },
+            EndInfo::BlackBox { inst, master } => EndInfo::BlackBox { inst: p(inst), master: master.clone() },
+            EndInfo::NoReader => EndInfo::NoReader,
+            EndInfo::NotPropagated { inst, dev, outs } => EndInfo::NotPropagated {
+                inst: if inst.is_empty() { prefix.trim_end_matches('/').to_string() } else { p(inst) },
+                dev: p(dev),
+                outs: outs.iter().map(p).collect(),
+            },
+        }
+    }
+
+    /// One line: `net (k steps from the root): reason`.
+    pub fn line(&self, net: &str, depth: u32) -> String {
+        let why = match self {
+            EndInfo::Unresolved { inst, master } => format!("goes into {inst} ({master}), an undefined / unresolved cell: nothing inside"),
+            EndInfo::BlackBox { inst, master } => format!("goes into black box {inst} ({master}): clocks do not pass black boxes"),
+            EndInfo::NoReader => "nothing reads it".to_string(),
+            EndInfo::NotPropagated { inst, dev, outs } => {
+                let inst = if inst.is_empty() { "(top)" } else { inst };
+                if outs.is_empty() {
+                    format!("read only by gates in {inst} (e.g. {dev}) that drive no net")
+                } else {
+                    format!("read by gates in {inst} (e.g. {dev}) whose outputs [{}] are not clock-like", outs.join(" "))
+                }
+            }
+        };
+        let d = if depth == u32::MAX { String::new() } else { format!(" ({depth} step(s) from the root)") };
+        format!("{net}{d}: {why}")
+    }
+}
+
+/// One-line description of a [`ClockEnd`] (net names relative to the circuit).
+pub fn describe_end(ckt: &Circuit, e: &ClockEnd) -> String {
+    EndInfo::of(ckt, e).line(ckt.flat.name(e.net), e.depth)
+}
