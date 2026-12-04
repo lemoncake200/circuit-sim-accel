@@ -210,17 +210,20 @@ impl Writer<'_> {
         }
     }
 
-    /// A net's name inside a generated cell (`inner`) or at the top. Supply nets
-    /// get a supply-like local name in cells, as a cell port named VDD / VSS
-    /// would make them.
+    /// A net's name inside a generated cell (`inner`) or at the top. A net is a
+    /// supply by its original name (where it is made: the top here), so a
+    /// supply net whose name does not say so gets a supply-like name, in cells
+    /// too (a net made inside one), and a signal named like a supply does not.
     fn nm(&self, x: u32, inner: bool) -> String {
-        if inner && self.f.is_supply[x as usize] {
-            format!("VQ_{}", san(self.f.name(x)))
-        } else if inner && self.cfg.is_supply(&san(self.f.name(x))) {
-            // a cell port named like a supply would make the net one
-            format!("NQ_{}", san(self.f.name(x)))
+        let s = san(self.f.name(x));
+        let named = self.cfg.is_supply(&s);
+        let sup = self.f.is_supply[x as usize];
+        if sup && (inner || !named) {
+            format!("VQ_{s}")
+        } else if !sup && named {
+            format!("NQ_{s}")
         } else {
-            san(self.f.name(x))
+            s
         }
     }
 

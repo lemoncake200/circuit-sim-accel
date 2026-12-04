@@ -429,8 +429,8 @@ pub fn subtree_hashes(lib: &Library, cfg_tag: u64) -> FxHashMap<String, u64> {
     memo
 }
 
-/// Fold each master's R2 usage bits ([`crate::cdl::Library::rail_masks`]),
-/// which depend on where it is used, into its subtree hash (children first), so
+/// Fold each master's R2 usage bits and supply ports
+/// ([`crate::cdl::Library::rail_masks`]), which depend on where it is used, into its subtree hash (children first), so
 /// a cached summary is reused only in the same surroundings.
 pub fn mix_rail_masks(lib: &Library, hashes: &mut FxHashMap<String, u64>, masks: &crate::cdl::RailMasks) {
     let mut g: Vec<(&String, &u8)> = masks.global.iter().collect();
@@ -442,6 +442,10 @@ pub fn mix_rail_masks(lib: &Library, hashes: &mut FxHashMap<String, u64>, masks:
     for name in post_order(lib) {
         let Some(&h0) = hashes.get(name) else { continue };
         let mut h = fnv(h0, &gh.to_le_bytes());
+        if let Some(v) = masks.ports.get(name) {
+            let b: Vec<u8> = v.iter().map(|&x| x as u8).collect();
+            h = fnv(h, &b);
+        }
         if let Some(t) = masks.nets.get(name) {
             let mut v: Vec<(&String, &u8)> = t.iter().collect();
             v.sort();
@@ -504,7 +508,7 @@ fn post_order(lib: &Library) -> Vec<&str> {
 /// result depends on where a cell is used, so it is not cached.
 pub fn refine_with_rails(lib: &Library, cfg: &Config, cache: &mut CccCache, sums: &mut FxHashMap<String, CellSummary>, masks: &crate::cdl::RailMasks) -> usize {
     let mut rails: FxHashMap<String, Vec<(u16, bool)>> = sums.iter().map(|(n, s)| (n.clone(), s.rails.clone())).collect();
-    lib.spread_rails(&mut rails, &|n| cfg.is_supply(n));
+    lib.spread_rails(&mut rails, masks);
     let mut changed: crate::fx::FxHashSet<String> = Default::default();
     let mut gained: crate::fx::FxHashSet<String> = Default::default();
     for (n, r) in rails {
@@ -614,10 +618,11 @@ fn summarize_one(
     masks: &crate::cdl::RailMasks,
 ) -> CellSummary {
     let small = sizes.get(name).is_some_and(|&n| n <= SMALL_SUBTREE);
+    let port_sup = masks.ports.get(name).map(Vec::as_slice);
     let flat = if small {
-        lib.flatten(Some(name), cfg)
+        lib.flatten_level(Some(name), cfg, &|_, _, _| Open::All, port_sup)
     } else {
-        lib.flatten_with(Some(name), cfg, &|_, _, _| Open::No)
+        lib.flatten_level(Some(name), cfg, &|_, _, _| Open::No, port_sup)
     };
     let Ok(flat) = flat else { return CellSummary::default() };
     let hints = level_hints(&flat, sums, own, chan_ports, masks, Some(name));

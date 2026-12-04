@@ -846,7 +846,8 @@ impl<'a> Hier<'a> {
         };
         loop {
             let sizes = &self.sizes;
-            let flat = self.lib.flatten_with(master, self.cfg, &|path, m, _| {
+            let port_sup = master.and_then(|m| self.masks.ports.get(m)).map(Vec::as_slice);
+            let flat = self.lib.flatten_level(master, self.cfg, &|path, m, _| {
                 if !open.contains(path) {
                     Open::No
                 } else if sizes.get(m).is_some_and(|&n| n <= OPEN_LIMIT) {
@@ -854,7 +855,7 @@ impl<'a> Hier<'a> {
                 } else {
                     Open::Yes
                 }
-            })?;
+            }, port_sup)?;
             flattens += 1;
             lap(&mut ph, 0, &mut tp);
             self.stats.max_devices = self.stats.max_devices.max(flat.devices.len());
@@ -1536,7 +1537,7 @@ impl<'a> Hier<'a> {
         }
         let v = self
             .lib
-            .flatten(Some(master), self.cfg)
+            .flatten_level(Some(master), self.cfg, &|_, _, _| Open::All, self.masks.ports.get(master).map(Vec::as_slice))
             .map(|f| !f.devices.is_empty() && f.devices.iter().all(|d| d.kind != DevKind::Mos) && f.closed.is_empty())
             .unwrap_or(false);
         self.passive.borrow_mut().insert(master.to_string(), v);
@@ -1555,7 +1556,7 @@ impl<'a> Hier<'a> {
         }
         let v = self
             .lib
-            .flatten(Some(master), self.cfg)
+            .flatten_level(Some(master), self.cfg, &|_, _, _| Open::All, self.masks.ports.get(master).map(Vec::as_slice))
             .map(|f| {
                 let n = f.net_names.len();
                 let mut uf: Vec<usize> = (0..n).collect();
