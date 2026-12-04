@@ -34,6 +34,7 @@
 //! storage devices).
 
 pub mod json;
+pub mod margin;
 
 use latchfind::analysis::{Report, MULTI};
 use latchfind::cdl::{DevKind, Flat};

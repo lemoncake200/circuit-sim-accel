@@ -66,3 +66,61 @@ csaNewWindow = nil
 
 ;; Print every highlighted object in the CIW (can be long for clock trees).
 csaVerbose = nil
+
+;; ====================================================================
+;; Analysis flow: CDL export -> pulsefind -> margin points -> probes
+;; (csaFlow.il, csaMargin.il, csaFlowForm.il; see ../README.md)
+;; ====================================================================
+
+;; ------------------------------------------------------------ binaries
+;; Directory holding pulsefind, latchfind and skillview (the release tarball
+;; directory). nil = find them on PATH.
+csaBinDir = nil           ; e.g. "/tools/mls/mls-rhel8-x86_64"
+;; Shell used to run csaRun.sh / csaCdlOut.sh.
+csaShell = "/bin/sh"
+;; Directory for run directories (one per run: run_<time>). nil = csa_runs
+;; under Virtuoso's working directory.
+csaRunRoot = nil
+
+;; ------------------------------------------------------------ analysis (B)
+;; "pulsefind" (latches on clock tree AND pulses) or "latchfind" (clock tree only)
+csaBackend = "pulsefind"
+;; t = --hier (each subckt analyzed once per clock context: full chip)
+csaHier = t
+;; Rules file (--config): supply / nmos / pmos / std_cell regexes. nil = none.
+csaRules = nil            ; e.g. "/proj/x/rules.cfg"
+;; TOP clock nets of the top subckt (--clock), e.g. list("CK" "CKB")
+csaClocks = nil
+;; Extra CDL files read before the netlist (cell libraries, model subckts).
+csaExtraCdl = nil         ; e.g. list("/proj/x/stdcells.cdl")
+;; Extra command-line options for the backend, e.g. "--allow-undefined"
+csaExtraArgs = ""
+;; t = also write review.tsv (skillview -o, highlights for csaLoad). It
+;; flattens the whole netlist: leave nil for a full chip.
+csaWriteReview = nil
+
+;; ------------------------------------------------------------ CDL export (A)
+;; Default: the si batch netlister with an si.env written from the values
+;; below (csaCdlOut.sh). [unverified in IC23.1] Compare with the si.env that
+;; File > Export > CDL writes on your installation and adjust.
+csaSiCmd = "si"           ; command (may include a path / wrapper)
+csaCdsLib = nil           ; nil = cds.lib in Virtuoso's working directory
+csaSiViewList = list("auCdl" "schematic")
+csaSiStopList = list("auCdl")
+;; Extra si.env lines, written as is (site CDL options), e.g.
+;;   list("preserveCAP = 't" "globalPowerSig = \"\"")
+csaSiEnvExtra = nil
+;; A site that netlists another way: a procedure returning the shell command
+;; that writes the CDL, called as (lib cell view outFile runDir), e.g.
+;;   procedure(mySiteCdl(lib cell view out dir)
+;;     sprintf(nil "my_cdl_out -lib %s -cell %s -view %s -o %s" lib cell view out))
+;;   csaCdlCommandFn = 'mySiteCdl
+csaCdlCommandFn = nil
+
+;; ------------------------------------------------------------ result / probes (C, D)
+;; Most rows shown in the form list (the rest are still in csaMarginRows()).
+csaMarginListMax = 3000
+;; Probe step: a procedure called with the list of selected margin rows
+;; (each row: see csaMargin.il). The default only writes probe_points.tsv;
+;; set your own probe-creation procedure here.
+csaProbeFn = 'csaProbeStub
