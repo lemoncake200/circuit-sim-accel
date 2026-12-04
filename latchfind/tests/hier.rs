@@ -373,3 +373,19 @@ fn self_stopping_clock_counter() {
         assert!(full.iter().any(|l| l.contains(&format!("\"storage\":[\"{s}\""))), "{s}: {full:#?}");
     }
 }
+
+/// A supply used only on gates (a receiver's tail bias) is unknown under R2
+/// and stops the clock; a `rail_high` rule on its original name gives its
+/// level, the same in flat and `--hier`. The cell's port name is not looked at.
+#[test]
+fn rail_rule_on_gate_only_supply() {
+    let latch = |rules: &str| {
+        let (full, h) = both("t_rail_rule", &models_parse(rules).unwrap());
+        assert_eq!(full, h, "{rules}");
+        full.iter().any(|l| l.contains("\"storage\":[\"XL/n1\"") && l.contains("\"root\":\"CK\""))
+    };
+    assert!(!latch(""));
+    assert!(latch("rail_high = VB"));
+    assert!(!latch("rail_high = VBIAS"));
+    assert!(!latch("rail_high = VB\nrail_low = VB"));
+}
