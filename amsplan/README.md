@@ -17,8 +17,9 @@ amsplan generate  $A --target XBANK/XSA0 --before L12 --after auto \
 ```
 
 모든 출력은 stdout의 JSON입니다 (`generate`는 파일도 쓰고 경고를 stderr에 출력합니다).
-`--rules FILE`은 latchfind의 rules 파일(supply / nmos / pmos / std_cell / blackbox regex)을
-넘깁니다. `--latch-side analog`는 고른 latch도 SPICE로 돌립니다.
+`--rules FILE`은 latchfind의 rules 파일(supply / nmos / pmos / std_cell / blackbox / short / cut / switch regex)을
+넘깁니다. 정의도 규칙도 없는 cell이 있으면 분석 전에 멈추고 목록과 규칙 초안을 출력합니다(`latchfind --check`와 같음).
+`--allow-undefined`를 주면 그 cell들을 black box로 읽고 계속합니다. `--latch-side analog`는 고른 latch도 SPICE로 돌립니다.
 
 ## 영역을 정하는 방법 (구조만 사용, 이름 사용 안 함)
 

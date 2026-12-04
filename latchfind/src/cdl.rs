@@ -96,8 +96,9 @@ pub struct Flat {
     /// Instances left closed by `Library::flatten_with` (not flattened; index in `instances`).
     pub closed: Vec<usize>,
     /// Instances of an undefined master, or whose pin count differs from the
-    /// master's ports (index in `instances`; ports connected by position, nothing
-    /// inside, never analyzed). `Library::warnings` lists them once.
+    /// master's ports (index in `instances`; ports connected by position, read
+    /// as black boxes: each is also in `blackboxes`). `Library::warnings`
+    /// lists them once.
     pub unresolved: Vec<usize>,
     /// Instances of subckts matching `std_cell` patterns: (instance path, master, gate type).
     pub std_cells: Vec<(String, String, String)>,
@@ -151,12 +152,14 @@ enum Elem {
     /// `m`: the instance multiplier (`M=`), applied to every device under it
     /// when flattening. `pins`: pin names when the line connects by name
     /// (`$PINS`), parallel to `nodes`; put in port order by [`Library::finish`].
-    /// `params`: parameter values given on the line other than `M` and
-    /// resistance keys, as one interned text `k=v k=v` (lower-case keys; the
-    /// same set on many instances is stored once); applied to the master by
-    /// [`Library::specialize`].
+    /// `params`: parameter values given on the line other than `M`, as one
+    /// interned text `k=v k=v` (lower-case keys; the same set on many instances
+    /// is stored once); applied to the master by [`Library::specialize`]
+    /// (resistance keys excepted: they decide a `switch`, see
+    /// [`Library::apply_cells`]).
     Inst { name: Name, nodes: Vec<Name>, master: Name, wl: Option<(f64, f64)>, m: f64, pins: Option<Box<[Name]>>, params: Option<Name> },
-    /// `X` with `Rt=`: a strap, closed (short) when rt < RT_OPEN.
+    /// `X` with `Rt=`: a strap, closed (short) when rt < RT_OPEN. Cell rules
+    /// (`short` / `switch`) also make straps (rt 0), after the selector rule.
     Strap { a: Name, b: Name, rt: f64 },
 }
 
@@ -246,6 +249,15 @@ fn lookup(n: &str, local: &HashMap<String, String>, global: &HashMap<String, Str
     }
     let v = local.get(n).or_else(|| global.get(n))?;
     eval_expr(v, &|x| lookup(x, local, global, depth + 1))
+}
+
+/// Like `lookup`, over several maps searched in order (first hit wins).
+fn lookup_layers(n: &str, layers: &[&HashMap<String, String>], depth: usize) -> Option<f64> {
+    if depth > 32 {
+        return None;
+    }
+    let v = layers.iter().find_map(|m| m.get(n))?;
+    eval_expr(v, &|x| lookup_layers(x, layers, depth + 1))
 }
 
 #[derive(Debug, Default)]
@@ -656,6 +668,212 @@ impl Library {
         self.stats.size_fail = fail;
     }
 
+    /// Custom cells (called by [`parse_all`] after [`Library::finish`]): every
+    /// instance of a master matching a `short` / `cut` / `switch` rule (see
+    /// `config`) is replaced by fixed straps between its pins, or dropped.
+    /// A switch is open when its resistance (`R`, `Rt`, `res`, `resistance`)
+    /// is 10T or more, else a short. Nothing happens without a rule: an
+    /// undefined master is listed for the user ([`Library::undefined_masters`]).
+    /// An instance a rule cannot be applied to (unknown pin, no resistance)
+    /// stays as it was, warned.
+    pub fn apply_cells(&mut self, cfg: &Config) {
+        use crate::config::CellKind;
+        let global: HashMap<String, String> = self.params.iter().cloned().collect();
+        let owners: Vec<Option<String>> = self.order.iter().cloned().map(Some).chain(std::iter::once(None)).collect();
+        // (master, kind) -> (instances, first example); and problems
+        let mut done: std::collections::BTreeMap<(String, &'static str), (usize, String)> = Default::default();
+        let mut bad: std::collections::BTreeMap<(String, String), (usize, String)> = Default::default();
+        let empty: HashMap<String, String> = HashMap::new();
+        for owner in &owners {
+            let elems = match owner {
+                Some(o) => &self.subckts[o].elems,
+                None => &self.top_elems,
+            };
+            let hit = elems.iter().any(|e| matches!(e, Elem::Inst { master, .. } if cfg.cell_rule(base_name(master)).is_some()));
+            if !hit {
+                continue;
+            }
+            let local: HashMap<String, String> = owner.as_ref().map(|o| self.subckts[o].params.iter().cloned().collect()).unwrap_or_default();
+            let elems = match owner {
+                Some(o) => std::mem::take(&mut self.subckts.get_mut(o).expect("listed subckt").elems),
+                None => std::mem::take(&mut self.top_elems),
+            };
+            let mut out = Vec::with_capacity(elems.len());
+            for e in elems {
+                enum Do {
+                    Keep,
+                    Fail(String),
+                    Drop(&'static str),
+                    Join(&'static str, Vec<usize>),
+                }
+                let Elem::Inst { name, nodes, master, params, .. } = &e else {
+                    out.push(e);
+                    continue;
+                };
+                let sub = self.subckts.get(&**master);
+                let res_on_line = params.as_deref().and_then(|p| kv_text(p).find(|(k, _)| is_res_key(k)).map(|(_, v)| v.to_string()));
+                let rule: Option<(CellKind, &[String])> = cfg.cell_rule(base_name(master)).map(|r| (r.kind, &r.pins[..]));
+                let what = (|| {
+                    let Some((kind, pins)) = rule else { return Do::Keep };
+                    // pins -> positions on the line
+                    let mut idx: Vec<usize> = vec![];
+                    for p in pins {
+                        let k = if let Ok(n) = p.parse::<usize>() {
+                            (n >= 1 && n <= nodes.len()).then(|| n - 1)
+                        } else {
+                            sub.and_then(|s| s.ports.iter().position(|q| **q == **p).or_else(|| s.ports.iter().position(|q| q.eq_ignore_ascii_case(p))))
+                                .filter(|&k| k < nodes.len())
+                        };
+                        match k {
+                            Some(k) => idx.push(k),
+                            None if sub.is_some() => return Do::Fail(format!("no pin {p}")),
+                            None => return Do::Fail(format!("pin {p}: an undefined master has no pin names, give positions (1, 2, ..)")),
+                        }
+                    }
+                    if pins.is_empty() {
+                        idx = (0..nodes.len()).collect();
+                    }
+                    match kind {
+                        CellKind::Cut => Do::Drop("cut"),
+                        CellKind::Short => Do::Join("short", idx),
+                        CellKind::Switch => {
+                            if idx.len() != 2 {
+                                return Do::Fail(format!("a switch needs two pins, {} given (list them: switch:a,b)", idx.len()));
+                            }
+                            // resistance: the line, else the master's default
+                            let raw = res_on_line
+                                .as_ref()
+                                .map(|v| v.to_string())
+                                .or_else(|| sub.and_then(|s| s.params.iter().find(|(k, _)| is_res_key(k)).map(|(_, v)| v.clone())));
+                            let Some(raw) = raw else {
+                                return Do::Fail("no resistance (R, Rt, res, resistance) on the line or as a master default".into());
+                            };
+                            let mdef: HashMap<String, String> = sub.map(|s| s.params.iter().cloned().collect()).unwrap_or_default();
+                            let layers = [&local, &mdef, &global, &empty];
+                            let Some(r) = parse_eng(&raw).or_else(|| eval_expr(&raw, &|x| lookup_layers(x, &layers, 0))) else {
+                                return Do::Fail(format!("cannot evaluate the resistance {raw}"));
+                            };
+                            if r >= RT_OPEN {
+                                Do::Drop("switch open")
+                            } else {
+                                Do::Join("switch short", idx)
+                            }
+                        }
+                    }
+                })();
+                let where_ = || format!("{}/{}", owner.as_deref().unwrap_or("(top)"), name);
+                match what {
+                    Do::Keep => {}
+                    Do::Fail(why) => {
+                        bad.entry((master.to_string(), why)).or_insert_with(|| (0, where_())).0 += 1;
+                    }
+                    Do::Drop(tag) => {
+                        done.entry((master.to_string(), tag)).or_insert_with(|| (0, where_())).0 += 1;
+                        continue;
+                    }
+                    Do::Join(tag, idx) => {
+                        done.entry((master.to_string(), tag)).or_insert_with(|| (0, where_())).0 += 1;
+                        for &k in &idx[1..] {
+                            out.push(Elem::Strap { a: nodes[idx[0]].clone(), b: nodes[k].clone(), rt: 0.0 });
+                        }
+                        continue;
+                    }
+                }
+                out.push(e);
+            }
+            match owner {
+                Some(o) => self.subckts.get_mut(o).expect("listed subckt").elems = out,
+                None => self.top_elems = out,
+            }
+        }
+        if !done.is_empty() {
+            let v: Vec<String> = done.iter().map(|((m, k), (n, w))| format!("{m} {k} {n} (e.g. {w})")).collect();
+            self.warnings.push(format!("custom cells read by rule: {}", v.join(", ")));
+        }
+        for ((m, why), (n, w)) in bad {
+            self.warnings.push(format!("custom cell {m}: {n} instance(s) left as they were ({why}), e.g. {w}"));
+        }
+    }
+
+    /// The top cell [`Library::flatten`] would use: the given one, else the
+    /// top-level lines if any, else the last subckt no one instantiates.
+    /// `None` = the top-level lines.
+    pub fn top_choice(&self, top: Option<&str>) -> Result<Option<String>, String> {
+        Ok(match top {
+            Some(t) => {
+                if !self.subckts.contains_key(t) {
+                    return Err(format!("top {t} not found"));
+                }
+                Some(t.to_string())
+            }
+            None if !self.top_elems.is_empty() => None,
+            None => {
+                let used: std::collections::HashSet<&str> = self
+                    .subckts
+                    .values()
+                    .flat_map(|s| s.elems.iter())
+                    .filter_map(|e| if let Elem::Inst { master, .. } = e { Some(self.master_of(master)) } else { None })
+                    .collect();
+                Some(
+                    self.order
+                        .iter()
+                        .rev()
+                        .find(|n| !used.contains(n.as_str()) && !self.variant_of.contains_key(n.as_str()))
+                        .ok_or("no top cell")?
+                        .clone(),
+                )
+            }
+        })
+    }
+
+    /// Instances under the top cell (see [`Library::top_choice`]) whose
+    /// master is not a defined subckt and that no rule covers (`blackbox`;
+    /// `res`, `cap`, `short`, `cut`, `switch` were already applied). These are
+    /// read as black boxes when allowed; the tools stop on them by default.
+    /// Instances are counted per line in the netlist, not per flattened copy.
+    pub fn undefined_masters(&self, top: Option<&str>, cfg: &Config) -> Result<Vec<Undefined>, String> {
+        let top = self.top_choice(top)?;
+        let mut seen: std::collections::HashSet<&str> = Default::default();
+        let mut stack: Vec<(&str, &[Elem])> = vec![match &top {
+            Some(t) => (t.as_str(), &self.subckts[t].elems[..]),
+            None => ("(top)", &self.top_elems[..]),
+        }];
+        let mut m: std::collections::BTreeMap<String, Undefined> = Default::default();
+        while let Some((owner, elems)) = stack.pop() {
+            for e in elems {
+                let Elem::Inst { name, nodes, master, params, .. } = e else { continue };
+                if let Some((k, s)) = self.subckts.get_key_value(&**master) {
+                    if seen.insert(k.as_str()) {
+                        stack.push((k.as_str(), &s.elems[..]));
+                    }
+                    continue;
+                }
+                if cfg.is_blackbox(master) {
+                    continue;
+                }
+                let x = m.entry(master.to_string()).or_insert_with(|| Undefined { master: master.to_string(), ..Default::default() });
+                x.instances += 1;
+                if !x.pins.contains(&nodes.len()) {
+                    x.pins.push(nodes.len());
+                    x.pins.sort_unstable();
+                }
+                for (k, _) in params.as_deref().into_iter().flat_map(kv_text) {
+                    if !x.params.iter().any(|q| q == k) {
+                        x.params.push(k.to_string());
+                    }
+                }
+                if x.example.is_empty() {
+                    let ps: Vec<&str> = params.as_deref().into_iter().collect();
+                    let ns: Vec<&str> = nodes.iter().map(|n| &**n).collect();
+                    x.example = format!("in {owner}: {name} {} {master}{}{}", ns.join(" "), if ps.is_empty() { "" } else { " " }, ps.join(" "));
+                }
+            }
+        }
+        let mut v: Vec<Undefined> = m.into_values().collect();
+        v.sort_by(|a, b| b.instances.cmp(&a.instances).then_with(|| a.master.cmp(&b.master)));
+        Ok(v)
+    }
+
     /// A `.GLOBAL` net that is not supply-named (a global clock or enable) and
     /// is used inside a subckt without being its port becomes an extra port of
     /// that subckt and of every subckt above it, and every instance passes it
@@ -757,7 +975,7 @@ impl Library {
             }
             for e in &m.elems {
                 if let Elem::Inst { params: Some(ps), .. } = e {
-                    for (_, t) in kv_text(ps) {
+                    for (_, t) in kv_text(ps).filter(|(k, _)| !is_res_key(k)) {
                         v.push(eval_expr(t, &|n| lookup(n, local, global, 0)).map_or(u64::MAX, f64::to_bits));
                     }
                 }
@@ -791,7 +1009,7 @@ impl Library {
                 }
                 let mut ov: Vec<(String, f64)> = vec![];
                 for (key, t) in kv_text(ps) {
-                    if !m.params.iter().any(|(mk, _)| mk == key) {
+                    if is_res_key(key) || !m.params.iter().any(|(mk, _)| mk == key) {
                         continue;
                     }
                     match eval_expr(t, &|n| lookup(n, &local, &global, 0)) {
@@ -1256,7 +1474,6 @@ impl Library {
         }
         let owners: Vec<Option<String>> = self.order.iter().cloned().map(Some).chain(std::iter::once(None)).collect();
         let mut case_fixed: std::collections::BTreeMap<(String, String), usize> = Default::default();
-        let mut unknown: std::collections::BTreeMap<String, (usize, String)> = Default::default();
         let mut mismatch: std::collections::BTreeMap<(String, usize, usize), (usize, String)> = Default::default();
         let mut ifx = Interner::default();
         let mut pins_bad: std::collections::BTreeMap<String, (usize, String)> = Default::default();
@@ -1302,10 +1519,7 @@ impl Library {
                     }
                 }
                 match sub {
-                    None => {
-                        let u = unknown.entry(master.to_string()).or_insert((0, where_));
-                        u.0 += 1;
-                    }
+                    None => {}
                     Some(m) if m.ports.len() != nodes.len() => {
                         let u = mismatch.entry((master.to_string(), nodes.len(), m.ports.len())).or_insert((0, where_));
                         u.0 += 1;
@@ -1325,25 +1539,12 @@ impl Library {
         for ((a, b), n) in case_fixed {
             self.warnings.push(format!("master {a} is not defined; using {b} (same name in another case) for {n} instance(s)"));
         }
-        // most instances first, and one summary line at the very top so that it
-        // is not lost after the first lines of a long warning list (issue #46)
-        let mut unknown: Vec<(String, (usize, String))> = unknown.into_iter().collect();
-        unknown.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then_with(|| a.0.cmp(&b.0)));
-        if !unknown.is_empty() {
-            let total: usize = unknown.iter().map(|u| u.1 .0).sum();
-            let top: Vec<String> = unknown.iter().take(5).map(|(m, (n, _))| format!("{m} ({n})")).collect();
-            let more = if unknown.len() > 5 { ", ..." } else { "" };
-            self.warnings.insert(
-                0,
-                format!("{} undefined master(s), {total} instance(s) left unresolved: {}{more}", unknown.len(), top.join(", ")),
-            );
-        }
-        for (m, (n, w)) in unknown {
-            self.warnings.push(format!("master {m} is not defined: {n} instance(s) left unresolved (empty, not analyzed, or a black box when a rule names it), e.g. {w}"));
-        }
+        // undefined masters are reported after the rules are applied (see
+        // `Library::undefined_masters`, `undefined_report`); the tools stop on
+        // them unless told to read them as black boxes
         for ((m, pins, ports), (n, w)) in mismatch {
             self.warnings.push(format!(
-                "master {m} has {ports} ports but {n} instance(s) give {pins} pins: left unresolved (empty, not analyzed), e.g. {w}"
+                "master {m} has {ports} ports but {n} instance(s) give {pins} pins: read as black boxes (pins by position, contents not used), e.g. {w}"
             ));
         }
         for (m, (n, w)) in pins_bad {
@@ -1618,26 +1819,7 @@ impl Library {
         let mut names: FxHashMap<String, u32> = FxHashMap::default();
         let top_sub: Subckt;
         let mut map = FxHashMap::default();
-        let top_name = match top {
-            Some(t) => Some(t.to_string()),
-            None if !self.top_elems.is_empty() => None,
-            None => {
-                let used: std::collections::HashSet<&str> = self
-                    .subckts
-                    .values()
-                    .flat_map(|s| s.elems.iter())
-                    .filter_map(|e| if let Elem::Inst { master, .. } = e { Some(self.master_of(master)) } else { None })
-                    .collect();
-                Some(
-                    self.order
-                        .iter()
-                        .rev()
-                        .find(|n| !used.contains(n.as_str()) && !self.variant_of.contains_key(n.as_str()))
-                        .ok_or("no top cell")?
-                        .clone(),
-                )
-            }
-        };
+        let top_name = self.top_choice(top)?;
         match &top_name {
             Some(t) => {
                 top_sub = self.subckts.get(t).ok_or(format!("top {t} not found"))?.clone();
@@ -1738,16 +1920,17 @@ impl Library {
                         Some(m) if m.ports.len() == nodes.len() => m,
                         _ => {
                             // undefined master or pin-count mismatch (warned once by
-                            // `Library::finish`): ports connected by position, nothing
-                            // inside; a black box when a rule says so
+                            // `Library::finish`): ports connected by position and read
+                            // as a black box (contents unknown, not empty): a clock
+                            // into it makes its undriven outputs `BBOX_<net>` roots
+                            // (low-confidence candidates), never a silent stop
                             let ports: Vec<(Name, u32)> =
                                 nodes.iter().enumerate().map(|(k, n)| (Name::from(k.to_string()), get(f, names, n))).collect();
                             let path = format!("{prefix}{name}");
                             f.instances.push(Instance { path: path.clone(), master: master.to_string(), ports });
-                            if cfg.is_blackbox(master) {
-                                let hub = new_net(f, names, &format!("{path}/__blackbox__"));
-                                f.blackboxes.push((hub, f.instances.len() - 1));
-                            } else {
+                            let hub = new_net(f, names, &format!("{path}/__blackbox__"));
+                            f.blackboxes.push((hub, f.instances.len() - 1));
+                            if !cfg.is_blackbox(master) {
                                 f.unresolved.push(f.instances.len() - 1);
                             }
                             continue;
@@ -2020,6 +2203,91 @@ pub fn print_warnings(w: &[String], max: usize) {
 /// Parse all netlist texts into one library. `cfg` is used only for the
 /// `nmos` / `pmos` model rules: an `X` line whose master is not a defined
 /// subckt but matches one of them is read as a MOS ([`Library::resolve_x_mos`]).
+/// One undefined master (see [`Library::undefined_masters`]).
+#[derive(Debug, Clone, Default)]
+pub struct Undefined {
+    pub master: String,
+    /// instance lines under the top cell
+    pub instances: usize,
+    /// pin counts seen (sorted)
+    pub pins: Vec<usize>,
+    /// parameter names seen on the lines (lower case, `M` left out)
+    pub params: Vec<String>,
+    /// the first instance, rebuilt: `in OWNER: NAME nodes.. MASTER k=v..`
+    pub example: String,
+}
+
+/// What the command-line tools do after parsing: `Err(report)` when masters
+/// without a definition or rule remain under the top cell and `allow` is off
+/// (stop before the analysis); with `allow`, the one-line warning to print.
+pub fn gate_undefined(lib: &Library, top: Option<&str>, cfg: &Config, allow: bool) -> Result<Option<String>, String> {
+    let u = lib.undefined_masters(top, cfg)?;
+    if u.is_empty() {
+        return Ok(None);
+    }
+    if !allow {
+        return Err(format!("stopped before the analysis.\n{}", undefined_report(&u)));
+    }
+    Ok(Some(undefined_warning(&u)))
+}
+
+/// The one-line warning when undefined masters are read as black boxes
+/// (`--allow-undefined`): most instances first, the first five by name.
+pub fn undefined_warning(u: &[Undefined]) -> String {
+    let total: usize = u.iter().map(|x| x.instances).sum();
+    let top: Vec<String> = u.iter().take(5).map(|x| format!("{} ({})", x.master, x.instances)).collect();
+    let more = if u.len() > 5 { ", ..." } else { "" };
+    format!(
+        "{} undefined master(s), {total} instance line(s) read as black boxes (contents unknown: a clock into one makes its undriven outputs BBOX_<net> roots, latches behind get review blackbox_clock): {}{more}",
+        u.len(),
+        top.join(", ")
+    )
+}
+
+/// The report the tools print when undefined masters remain: what each one
+/// looks like, then a rules-file stub with one commented line per choice, to
+/// copy into `--config` and uncomment.
+pub fn undefined_report(u: &[Undefined]) -> String {
+    use std::fmt::Write;
+    let total: usize = u.iter().map(|x| x.instances).sum();
+    let mut s = String::new();
+    let _ = writeln!(s, "{} master(s) used without a .SUBCKT definition and without a rule ({} instance line(s)):", u.len(), total);
+    for x in u {
+        let pins: Vec<String> = x.pins.iter().map(|p| p.to_string()).collect();
+        let _ = writeln!(
+            s,
+            "  {:<24} {:>6} inst  pins {:<5} params {:<16} {}",
+            x.master,
+            x.instances,
+            pins.join("/"),
+            if x.params.is_empty() { "-".to_string() } else { x.params.join(",") },
+            x.example
+        );
+    }
+    let _ = writeln!(s);
+    let _ = writeln!(s, "Tell the tool what each one is: add the netlist that defines it, or a rule to the --config file.");
+    let _ = writeln!(s, "Stub (uncomment one line per cell; patterns are regexes matching the whole name):");
+    let _ = writeln!(s);
+    for x in u {
+        let re = regex::escape(&x.master);
+        let n = x.pins.iter().copied().max().unwrap_or(0);
+        let _ = writeln!(s, "# {}  ({} inst, {} pin(s){})", x.master, x.instances, n, if x.params.is_empty() { String::new() } else { format!(", params {}", x.params.join(",")) });
+        let _ = writeln!(s, "# blackbox = {re}          # contents unknown: a clock into it makes its undriven outputs BBOX roots");
+        if n >= 2 {
+            let _ = writeln!(s, "# short:1,2 = {re}         # these pins are one net (positions 1.., or pin names if defined)");
+            let _ = writeln!(s, "# switch:1,2 = {re}        # R / Rt / res / resistance >= 10T open, else short");
+        }
+        let _ = writeln!(s, "# cut = {re}               # not connected at all");
+        if (2..=3).contains(&n) {
+            let _ = writeln!(s, "# res = {re}               # resistor between the first two pins");
+            let _ = writeln!(s, "# cap = {re}               # capacitor between the first two pins");
+        }
+    }
+    let _ = writeln!(s);
+    let _ = write!(s, "Or pass --allow-undefined to read them all as black boxes (latches behind them get review blackbox_clock).");
+    s
+}
+
 pub fn parse_all(texts: &[String], cfg: &Config) -> Result<Library, String> {
     let mut lib = Library::default();
     for t in texts {
@@ -2030,6 +2298,7 @@ pub fn parse_all(texts: &[String], cfg: &Config) -> Result<Library, String> {
     lib.finish();
     lib.specialize();
     lib.resolve_selectors();
+    lib.apply_cells(cfg);
     lib.thread_globals(cfg);
     lib.bulk_warnings(cfg);
     Ok(lib)
@@ -2397,7 +2666,7 @@ fn parse_line(line: &str, it: &mut Interner) -> Line {
                 let other: Vec<String> = params
                     .iter()
                     .filter_map(|t| t.split_once('='))
-                    .filter(|(k, _)| !k.is_empty() && !k.eq_ignore_ascii_case("m") && !is_res_key(k))
+                    .filter(|(k, _)| !k.is_empty() && !k.eq_ignore_ascii_case("m"))
                     .map(|(k, v)| format!("{}={v}", k.to_ascii_lowercase()))
                     .collect();
                 let other_params = (!other.is_empty()).then(|| it.get(&other.join(" ")));
@@ -2527,9 +2796,14 @@ XR A VDD VSS LOOPY
 ";
         let lib = super::parse_all(&[t.to_string()], &Config::default()).unwrap();
         let w = lib.warnings.join("\n");
-        for k in ["no .ENDS", "using INV", "NOSUCH is not defined", "4 ports but 1 instance(s) give 3 pins", "recursive"] {
+        for k in ["no .ENDS", "using INV", "4 ports but 1 instance(s) give 3 pins", "recursive"] {
             assert!(w.contains(k), "missing warning {k:?} in:\n{w}");
         }
+        // undefined masters are listed for the tools to stop on (not warned)
+        let u = lib.undefined_masters(Some("TOP"), &Config::default()).unwrap();
+        assert_eq!(u.len(), 1);
+        assert_eq!((u[0].master.as_str(), u[0].instances, &u[0].pins[..]), ("NOSUCH", 1, &[4][..]));
+        assert_eq!(u[0].example, "in TOP: X2 A Z VDD VSS NOSUCH");
         let f = lib.flatten(Some("TOP"), &crate::config::Config::default()).unwrap();
         // X1 flattened (2 MOS, P with W = 4 x 1u), X2 / X3 unresolved, XR empty
         assert_eq!(f.devices.len(), 2);
@@ -2554,7 +2828,8 @@ XB out in vss nmos_model
         let cfg = Config::parse("nmos = n.*\npmos = p.*\n").unwrap();
         let lib = super::parse_all(&[t.to_string()], &cfg).unwrap();
         let w = lib.warnings.join("\n");
-        assert!(!w.contains("pmos_model is not defined"), "{w}");
+        let u = lib.undefined_masters(Some("T"), &cfg).unwrap();
+        assert_eq!(u.iter().map(|x| x.master.as_str()).collect::<Vec<_>>(), ["nmos_model"], "XB only");
         assert!(w.contains("X instance(s) of pmos_model read as MOS"), "{w}");
         assert!(w.contains("nmos_model matches a MOS rule but 1 X instance(s) give 3 pins"), "{w}");
         let f = lib.flatten(Some("T"), &cfg).unwrap();
@@ -2569,7 +2844,8 @@ XB out in vss nmos_model
         assert_eq!(f.unresolved.len(), 1); // XB
         // no model rules: unchanged (undefined master)
         let lib = super::parse_all(&[t.to_string()], &Config::default()).unwrap();
-        assert!(lib.warnings.join("\n").contains("pmos_model is not defined"));
+        let u = lib.undefined_masters(Some("T"), &Config::default()).unwrap();
+        assert!(u.iter().any(|x| x.master == "pmos_model"));
         // a subckt of that name wins (flattened as usual)
         let wrap = format!("{t}.SUBCKT PMOS_MODEL d g s b\nMP d g s b pch\n.ENDS\n");
         let lib = super::parse_all(&[wrap], &cfg).unwrap();

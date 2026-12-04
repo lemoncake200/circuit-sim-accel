@@ -27,6 +27,8 @@ options:
   --env DIR              environment directory (env.json + templates)
   --out DIR              output directory for generate
   --report               include latchfind's text report in analyze output
+  --allow-undefined      read cells without a definition or a rule as black
+                         boxes (default: stop and list them with a rules stub)
 ";
 
 fn fail(msg: &str) -> ! {
@@ -81,6 +83,7 @@ fn main() {
             "--env" => env = Some(PathBuf::from(val())),
             "--out" => out = Some(PathBuf::from(val())),
             "--report" => report = true,
+            "--allow-undefined" => req.allow_undefined = true,
             other => fail(&format!("unknown option {other}\n{USAGE}")),
         }
     }

@@ -11,6 +11,7 @@ fn ams(top: &str, clocks: &[&str]) -> Result<Session, String> {
         top: top.into(),
         clocks: clocks.iter().map(|s| s.to_string()).collect(),
         rules: format!("{DIR}rules.cfg"),
+        allow_undefined: false,
     })
 }
 

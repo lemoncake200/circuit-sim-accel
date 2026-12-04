@@ -20,9 +20,11 @@
         <label>Top subckt <input id="top" placeholder="(top-level elements)"></label>
         <label>TOP clocks <input id="clocks" placeholder="CK, WCK"></label>
       </div>
-      <label>Rules file (optional) <input id="rules" placeholder="latchfind rules: supply / nmos / pmos / std_cell"></label>
+      <label>Rules file (optional) <input id="rules" placeholder="latchfind rules: supply / nmos / pmos / std_cell / blackbox / short / cut / switch"></label>
+      <label class="inline"><input type="checkbox" id="allowUndefined"> Read cells without a definition or a rule as black boxes</label>
       <button id="analyze">Analyze</button>
       <span id="status" class="muted"></span>
+      <pre id="undefined" class="error" hidden></pre>
     </section>
 
     <section id="pick" hidden>
