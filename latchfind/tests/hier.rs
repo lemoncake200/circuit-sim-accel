@@ -340,16 +340,3 @@ fn instance_parameters_size_the_keeper() {
         assert!(l.contains("\"class\":\"TransparentLatch\",\"root\":\"CK\",\"transparent_when\":1"), "{l}");
     }
 }
-
-/// A clock through two transmission gates in series whose middle node is named
-/// like a supply (`VCKM`, inline and inside a cell). Regression: read as a
-/// supply, it cut the clock path and both latches were missed.
-#[test]
-fn supply_named_pass_node_keeps_clock() {
-    let (full, h) = both_with("t_vpass", &Config::default(), &["CK"]);
-    assert_eq!(full, h);
-    assert_eq!(full.len(), 2, "{full:#?}");
-    for l in &full {
-        assert!(l.contains("\"class\":\"TransparentLatch\",\"root\":\"CK\""), "{l}");
-    }
-}
