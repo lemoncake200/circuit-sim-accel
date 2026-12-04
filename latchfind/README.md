@@ -38,8 +38,12 @@ Black box로 지정한 instance는 flatten하지 않습니다. 그 포트들은 
 hub에 묶입니다 (PLL 도달성은 통과하고, loop를 만들지 않으며, clock을 전파하지 않음).
 
 Model 패턴이 P/N을 바로 정합니다. 구조 추론은 여전히 모든 소자에 대해 실행되어, 어떤 패턴에도
-맞지 않는 소자의 종류를 정하고 불일치를 보고합니다 (`model_mismatch`). 어떤 소자의 bulk도
-아니면서 gate를 구동하는 `V*` net은 supply가 아니라 analog 신호(VREF, VCTRL)로 다룹니다.
+맞지 않는 소자의 종류를 정하고 불일치를 보고합니다 (`model_mismatch`). `supply =` 규칙(기본 `V*`)에
+맞는 net은 예외 없이 supply입니다 (구조를 보고 신호로 바꾸지 않음). gate가 supply에 묶인 MOS는 그
+supply의 rail 값(high/low, P/N의 source·bulk로 쓰인 쪽으로 정함)으로 on/off를 정합니다. 그런 쓰임이
+없어 rail 값을 모르는 supply(gate에만 쓰인 VBIAS, VREF, VCTRL)에 묶이면 on도 off도 가정하지 않고 값
+모름으로 둡니다. 그런 net은 실행 시작에 경고 한 줄로 나열합니다 (`[netlist] warning: N supply net(s)
+drive MOS gates, but no source / bulk use decides ...`, `--hier`는 `[hier] warning:`과 `master/net`).
 Standard cell instance는 종류와 함께 기록합니다 (향후: 미리 계산한 요약과 기능 교차 확인).
 
 Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집합을 따름):
@@ -235,8 +239,7 @@ flatten 크기만큼 메모리를 씁니다 (MOS 수억 개 규모에서 수십~
 - clock이 닿지 않는 자식(cell array, data path)은 아예 만들지 않습니다. 안에 홀수 loop가 있는
   자식은 clock이 logic을 거쳐 닿기만 해도 분석합니다 (enable이 clock에서 오는 timer).
 - 따로 만든 층에서도 맞게 보도록 자식 요약에서 정보를 가져옵니다: port의 rail 값(극성 추론),
-  자식 channel port가 구동하는 net(부모 pass 소자의 source), V*로 시작하지만 자식이 gate로
-  읽는 net(신호로 강등).
+  자식 channel port가 구동하는 net(부모 pass 소자의 source).
 - `--latches` 출력은 instance 트리를 따라가며 flat 이름으로 씁니다 (latch가 없는 subtree는 건너뜀).
   storage net이 port면 부모 쪽 reader의 출력도 `out`에 넣습니다.
 

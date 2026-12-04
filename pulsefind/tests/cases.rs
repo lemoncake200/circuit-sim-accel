@@ -73,8 +73,14 @@ fn both_edges_and_window() {
 fn enabled_and_bias_conditions() {
     let (_, o) = pulses("CHOP_EN");
     assert_eq!(only(&o, Kind::PulseGen).condition.as_deref(), Some("EN=1"));
-    let (_, o) = pulses("CSCHOP");
-    assert_eq!(only(&o, Kind::PulseGen).condition.as_deref(), Some("VCP=0,VCN=1"));
+    // VCP / VCN are V* (power, no exception) used only on gates: their level
+    // is unknown, so the starved delay stages are never guessed on and the
+    // chopper is not found (a warning lists VCP / VCN)
+    let (c, o) = pulses("CSCHOP");
+    assert!(o.findings.iter().all(|f| f.kind != Kind::PulseGen));
+    let mut urg: Vec<&str> = c.unknown_rail_gates.iter().map(|&n| c.flat.name(n)).collect();
+    urg.sort_unstable();
+    assert_eq!(urg, ["VCN", "VCP"]);
 }
 
 #[test]

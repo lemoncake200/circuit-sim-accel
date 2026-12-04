@@ -49,6 +49,8 @@ fn cone_leaves_unclocked_logic_closed() {
 
 /// Cases where `--hier` differs from the full flattening, with the reason.
 const HIER_KNOWN: &[(&str, &str)] = &[
+    ("port_named_vout", "flat은 child port 이름(VOUT)으로도 power를 정하지만, --hier의 부모 level은 자기 net 이름(dq)만 봄"),
+    ("lowercase_v_internal", "--hier는 power net XL/vn을 storage로 하는 DynamicLatch를 보고함 (flat은 보고하지 않음)"),
 ];
 
 /// `--hier` must give the same latch list as the full flattening.

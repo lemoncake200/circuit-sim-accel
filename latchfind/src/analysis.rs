@@ -2465,11 +2465,6 @@ impl Report {
         );
         let _ = writeln!(s, "CCCs: {} ({} opaque)", ckt.cccs.len(), ckt.tables.iter().filter(|t| t.is_none()).count());
         let _ = writeln!(s, "diode-connected nets (analog hint): {}", ckt.self_loops.len());
-        let _ = writeln!(
-            s,
-            "V* nets treated as analog signals: {:?}",
-            ckt.demoted_supplies.iter().map(nm).collect::<Vec<_>>()
-        );
         let _ = writeln!(s, "clock roots: {:?}", self.roots);
         let mut cl: Vec<_> = self.clocks.iter().collect();
         cl.sort_by_key(|(n, _)| nm(n));

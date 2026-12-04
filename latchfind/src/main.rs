@@ -152,6 +152,10 @@ fn main() {
         if timing {
             st.print_timing();
         }
+        let urg: Vec<String> = st.unknown_rail_gates.iter().cloned().collect();
+        if let Some(w) = latchfind::circuit::unknown_rail_warning(&urg) {
+            eprintln!("[hier] warning: {w}");
+        }
         if !st.unconverged_cells.is_empty() {
             eprintln!(
                 "[hier] warning: clock propagation did not settle in {} level(s) (round limit); results there may miss clocks: {}",
@@ -231,6 +235,10 @@ fn main() {
         lap("analyze", &mut t);
         (ckt, rep)
     };
+    let urg: Vec<String> = ckt.unknown_rail_gates.iter().map(|&n| ckt.flat.name(n).to_string()).collect();
+    if let Some(w) = latchfind::circuit::unknown_rail_warning(&urg) {
+        eprintln!("[netlist] warning: {w}");
+    }
     warn_free_osc(rep.free_oscillators().iter().map(|l| l.iter().map(|&n| ckt.flat.name(n).to_string()).collect()).collect());
     if ends_max > 0 {
         let ends = analysis::clock_ends(&ckt, &rep);

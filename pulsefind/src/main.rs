@@ -76,6 +76,10 @@ fn main() {
     }
     let flat = lib.flatten(top.as_deref(), &cfg).unwrap_or_else(|e| panic!("{e}"));
     let ckt = Circuit::build(flat, &cfg);
+    let urg: Vec<String> = ckt.unknown_rail_gates.iter().map(|&n| ckt.flat.name(n).to_string()).collect();
+    if let Some(w) = latchfind::circuit::unknown_rail_warning(&urg) {
+        eprintln!("[netlist] warning: {w}");
+    }
     let out = run(&ckt, &clocks, opt).unwrap_or_else(|e| panic!("{e}"));
     if out.data_skipped > 0 {
         eprintln!(
@@ -261,6 +265,10 @@ fn run_hier(lib: &cdl::Library, t0: std::time::Instant, top: Option<&str>, cfg: 
     let mut out = std::io::BufWriter::new(so.lock());
     let st = pulsefind::hier::run(lib, top, cfg, clocks, opt, open_all, all, &mut out).unwrap_or_else(|e| panic!("{e}"));
     let _ = out.flush();
+    let urg: Vec<String> = st.hier.unknown_rail_gates.iter().cloned().collect();
+    if let Some(w) = latchfind::circuit::unknown_rail_warning(&urg) {
+        eprintln!("[hier] warning: {w}");
+    }
     if timing {
         eprintln!(
             "[pulsefind --hier] {} latches, {} derived roots shown ({} derived root instances); {} cells analyzed, largest level {} devices / {} nets, {} children expanded, {} unconverged",

@@ -324,6 +324,7 @@ pulse로 열리고 닫히면 그 root의 latch로 찾습니다 (테스트 `gated
 | window 입력 24개 초과, loop net 10개 초과, 또는 loop에 opaque CCC | 판정 불가(Undetermined). 짝수 / 혼합 parity면 storage로 보고 `undetermined_loop`. 홀수면 발진기 후보이고, TOP clock이 닿으면 카운터로 볼 수 있음. pulsefind에서는 clock이 닿는 이런 홀수 loop가 `ODDLOOPk` root가 되어 뒤 latch에 `unclassified_odd_loop`가 붙음 | 코드 |
 | capacitor 결합 (AC coupling, RC 미분기 pulse) | logic edge가 없으므로 결합 노드를 `ACPULSE_<net>` root로 보고 저신뢰 후보(`ac_coupled_clock`)로 냄. pulse 폭과 극성은 알 수 없음 | redteam `rc_differentiator` |
 | R + C 노드(RC 지연)가 들어간 ring oscillator | analog 노드에서 loop를 끊으므로 발진기로 보지 않음. clock이 ring을 따라 그냥 전파되어 뒤 latch는 찾지만 root가 OSC가 아니라 TOP clock(`CK`) | 합성 |
+| `supply =` 규칙(기본 `V*`)에 맞는 이름의 신호 (VCO 제어 전압 `VCTRL`, 이름이 `V`로 시작하는 port / 내부 net) | 예외 없이 supply로 읽음(구조로 신호로 바꾸지 않음). 그 net을 지나는 clock / data는 끊기고, 그 net이 storage나 입력인 latch는 놓침. supply의 high/low는 P/N의 source·bulk로 쓰인 쪽으로 정하고, 그런 쓰임이 없는 supply(gate에만 쓰인 VBIAS, VREF, VCTRL)에 gate가 묶인 MOS는 on/off를 가정하지 않음(값 모름): 합성 예제에서는 그 소자를 지나는 clock / pulse가 멈춤. 그런 net은 경고 한 줄(`supply net(s) drive MOS gates, but no source / bulk use decides ...`)에 나열 | redteam `diff_ring_vco`, `diff_receiver`, `cml_divider`, `dcc_integrator`, `port_named_vout`, `lowercase_v_internal`, pulsefind CSCHOP |
 | pulse 폭 | ps가 아니라 단(stage) 수. 짧은 pulse가 살아남는지는 알 수 없음 | pulsefind README |
 | domino / precharge 노드로 만든 pulse, 지연 경로 안의 loop(Schmitt), RC 같은 analog 지연으로 만든 pulse | pulse로 판정하지 않음 | pulsefind README |
 | side 입력이 6개를 넘거나 side logic CCC 입력이 4개를 넘는 pulse 경로 | 열거하지 못하고 `size_limited` | pulsefind README |
