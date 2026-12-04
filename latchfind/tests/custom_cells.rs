@@ -152,9 +152,10 @@ fn switch_by_resistance() {
         assert_eq!(same(&r).len(), n, "{tail}");
     }
     // without a rule: listed for the user (the line is not guessed to be a
-    // switch), except at 10T or more, which is open whatever the cell
+    // switch); at 10T or more the element itself is listed (open or short?)
     assert_eq!(parse(&switch_net("EMS R=1"), BASE).undefined(), ["EMS"]);
-    assert!(parse(&switch_net("EMS R=10T"), BASE).undefined().is_empty());
+    assert_eq!(parse(&switch_net("EMS R=10T"), BASE).undefined(), ["TOP/XS"]);
+    assert!(parse(&switch_net("EMS R=10T"), &format!("{BASE}open_10t = TOP/XS\n")).undefined().is_empty());
     // three pins: say which two, the resistance from the line or the master's default
     let three = |tail: &str| switch_net(tail).replace("XS ckm ckr", "XS ckm ckr VSS");
     let r = parse(&three("EMSEL R=10T"), &format!("{BASE}switch:1,2 = EMSEL\n"));
