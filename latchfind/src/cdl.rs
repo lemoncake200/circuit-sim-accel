@@ -35,6 +35,9 @@
 //! resolve through `Flat::net`). A subckt made only of `Rt` resistors (an EM
 //! selector cell) keeps only its single lowest-`Rt` closed resistor.
 //! An unparseable `Rt` becomes an ordinary finite resistor.
+//! The same threshold opens a two-terminal resistor: an `R` line whose value
+//! (positional, `R=` / `value=`, or an expression) is 10T or more, and a
+//! two-node `X` line with such an `R=`, are dropped (counted in one warning).
 //!
 //! A MOS with drain == source is a MOS capacitor and is recorded as a `Cap`
 //! between gate and drain.
@@ -194,6 +197,9 @@ struct SizeExpr {
     m: Option<String>,
     nfin: Option<String>,
     nf: Option<String>,
+    /// resistance of an `R` line or a two-node `X` line with `R=`: at or
+    /// above [`RT_OPEN`] the element is dropped (open)
+    r: Option<String>,
 }
 
 /// Counts of what the reader skipped or guessed, for one warning line each.
@@ -212,6 +218,8 @@ struct ParseStats {
     orphan_plus: usize,
     /// sizes that could not be evaluated: (count, first example)
     size_fail: (usize, String),
+    /// two-terminal resistors of `RT_OPEN` or more, dropped: (count, first example)
+    open_res: (usize, String),
 }
 
 /// Value of parameter `n` (lower case): the subckt's own default first, then
@@ -512,6 +520,14 @@ impl Library {
                         let o = owner(&cur);
                         self.stats.directives.entry(d).or_insert_with(|| (0, format!("in {o}: {ex}"))).0 += 1;
                     }
+                    Line::OpenRes(n) => {
+                        let o = owner(&cur);
+                        let st = &mut self.stats.open_res;
+                        if st.0 == 0 {
+                            st.1 = format!("{o}/{n}");
+                        }
+                        st.0 += 1;
+                    }
                     Line::Bad(m) => {
                         let o = owner(&cur);
                         let b = &mut self.stats.bad;
@@ -554,7 +570,9 @@ impl Library {
                 }
                 None => (&mut self.top_elems, std::mem::take(&mut self.top_exprs), HashMap::new()),
             };
-            for (k, x) in exprs {
+            let mut drop_: Vec<usize> = vec![];
+            for (k, x) in &exprs {
+                let k = *k;
                 let mut bad: Vec<String> = vec![];
                 let mut ev = |key: &str, o: &Option<String>| -> Option<f64> {
                     let t = o.as_ref()?;
@@ -565,6 +583,9 @@ impl Library {
                     v
                 };
                 let (w, l, m, nfin, nf) = (ev("W", &x.w), ev("L", &x.l), ev("M", &x.m), ev("nfin", &x.nfin), ev("nf", &x.nf));
+                if ev("R", &x.r).is_some_and(|r| r >= RT_OPEN) {
+                    drop_.push(k as usize);
+                }
                 let (sw, sl) = size_of(w, l, m, nfin, nf);
                 let e = &mut elems[k as usize];
                 if !bad.is_empty() {
@@ -583,10 +604,22 @@ impl Library {
                         if wl.is_some() {
                             *wl = Some((sw, sl));
                         }
-                        *im = m.filter(|&m| m > 0.0).unwrap_or(1.0);
+                        if x.m.is_some() {
+                            *im = m.filter(|&m| m > 0.0).unwrap_or(1.0);
+                        }
                     }
                     Elem::Strap { .. } => {}
                 }
+            }
+            for k in drop_.into_iter().rev() {
+                let e = elems.remove(k);
+                let st = &mut self.stats.open_res;
+                if st.0 == 0 {
+                    if let Elem::Dev { name, .. } | Elem::Inst { name, .. } = &e {
+                        st.1 = format!("{}/{name}", owner.as_deref().unwrap_or("(top)"));
+                    }
+                }
+                st.0 += 1;
             }
         }
         self.stats.size_fail = fail;
@@ -699,6 +732,9 @@ impl Library {
                 "{} device/instance size(s) could not be evaluated (read as 1; strength comparisons involving them are unreliable), e.g. {}",
                 st.size_fail.0, st.size_fail.1
             ));
+        }
+        if st.open_res.0 > 0 {
+            w.push(format!("{} resistor(s) of 10T or more read as open (not connected), e.g. {}", st.open_res.0, st.open_res.1));
         }
         if st.no_w.0 > 0 {
             w.push(format!("{} MOS without W= (read as W=1; strength comparisons involving them are unreliable), e.g. {}", st.no_w.0, st.no_w.1));
@@ -1630,6 +1666,8 @@ enum Line {
     Directive(String, String),
     /// malformed line (skipped)
     Bad(String),
+    /// resistor of [`RT_OPEN`] or more (open, dropped): element name
+    OpenRes(String),
 }
 
 const NO_W: u8 = 1;
@@ -1851,7 +1889,23 @@ fn parse_line(line: &str, it: &mut Interner) -> Line {
             };
             (e, x, flags)
         }
-        'r' | 'c' if toks.len() >= 3 => (
+        'r' if toks.len() >= 3 => {
+            // value: `R=` / `value=`, else the first plain number after the nodes
+            let v = toks[3..]
+                .iter()
+                .filter_map(|t| t.split_once('='))
+                .find(|(k, _)| k.eq_ignore_ascii_case("r") || k.eq_ignore_ascii_case("value"))
+                .map(|(_, v)| v)
+                .or_else(|| toks[3..].iter().copied().find(|t| !t.contains('=') && (parse_eng(t).is_some() || t.starts_with(['\'', '{']))));
+            let x = match v.map(|v| (v, parse_eng(v))) {
+                Some((_, Some(r))) if r >= RT_OPEN => return Line::OpenRes(toks[0].to_string()),
+                Some((v, None)) => Some(Box::new(SizeExpr { r: Some(v.to_string()), ..Default::default() })),
+                _ => None,
+            };
+            let e = Elem::Dev { name: it.get(toks[0]), kind: DevKind::Res, nodes: toks[1..3].iter().map(|s| it.get(s)).collect(), w: 1.0, l: 1.0, model: it.get("") };
+            (e, x, 0)
+        }
+        'c' if toks.len() >= 3 => (
             Elem::Dev {
                 name: it.get(toks[0]),
                 kind: if first == 'r' { DevKind::Res } else { DevKind::Cap },
@@ -1925,6 +1979,17 @@ fn parse_line(line: &str, it: &mut Interner) -> Line {
                     .filter(|&m| m > 0.0)
                     .unwrap_or(1.0);
                 let wl = (nodes.len() == 4 && pins.is_none()).then_some((w, l));
+                // a two-terminal resistor written as X (`XR1 a b rmodel R=10T`)
+                let mut x = x;
+                if nodes.len() == 2 && pins.is_none() {
+                    if let Some(v) = params.iter().filter_map(|t| t.split_once('=')).find(|(k, _)| k.eq_ignore_ascii_case("r")).map(|(_, v)| v) {
+                        match parse_eng(v) {
+                            Some(r) if r >= RT_OPEN => return Line::OpenRes(toks[0].to_string()),
+                            Some(_) => {}
+                            None => x.get_or_insert_with(Default::default).r = Some(v.to_string()),
+                        }
+                    }
+                }
                 (Elem::Inst { name: it.get(toks[0]), nodes, master: it.get(&master), wl, m, pins, params: other_params }, x, 0)
             }
         }
@@ -2168,5 +2233,32 @@ XB2 a VDD VSS B M=2
         assert!(lib.warnings.is_empty(), "{:?}", lib.warnings);
         let _ = std::fs::remove_dir_all(&d);
     }
-}
 
+    /// Two-terminal resistors of 10T or more are open (dropped); smaller ones stay.
+    #[test]
+    fn resistor_of_10t_is_open() {
+        let t = "\
+.PARAM rbig=10T rsm=1k
+.SUBCKT T a b c
+R1 a b 10T
+R2 a b R=1e13
+R3 a b rpoly '2*rbig'
+R4 a b 9.9T
+R5 a c 1k
+R6 b c R=rsm
+XR7 a b RM R=10T
+XR8 a b RM r=rbig
+XR9 a b c RM R=10T
+.ENDS
+.SUBCKT RM a b c
+R1 a b 1k
+.ENDS
+";
+        let lib = super::parse_all(&[t.to_string()], &Config::default()).unwrap();
+        let w = lib.warnings.join("\n");
+        assert!(w.contains("5 resistor(s) of 10T or more read as open"), "{w}");
+        let f = lib.flatten(Some("T"), &Config::default()).unwrap();
+        let names: Vec<&str> = f.devices.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["R4", "R5", "R6", "XR9/R1"]);
+    }
+}
