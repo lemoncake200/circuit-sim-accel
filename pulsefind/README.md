@@ -23,6 +23,11 @@ cargo test
      (예: `EN=1`)을 기록합니다. Stem은 clock net뿐 아니라 data net도 됩니다(`--data-depth`,
      address-transition detector 등). Mux select, tri-state enable처럼 latchfind가 극성 edge를
      주지 않는 CCC 입력→출력 쌍도 binate edge로 따라갑니다. 게이트 모양에 대한 특례는 없습니다.
+     stem의 edge에 pulse가 생기면 폭(단 수)이나 stem 종류(clock / data)와 상관없이 모두 root입니다
+     (2026-12-04 R7 정리: 이전에는 data에서 만든 3단 미만 pulse를 root로 쓰지 않았음). Side 입력은 작은
+     앞단 logic을 region에 넣어 정하므로 clock과 그 반전처럼 서로 묶인 net에 불가능한 값 조합을 주지
+     않습니다. 극성이 다른 가지가 만나도 unit delay에서 pulse가 생기지 않으면(같은 길이) root가 아니고
+     latch에 `possible_glitch`만 붙입니다.
    - **self-timed one-shot**: 홀수 cycle이 있는 loop로, 모든 상수 입력에서 안정되고
      (여러 지연 배정, inertial) clock 입력이 토글하면 펄스를 내는 것.
    - TOP clock에서 도달하지 않는 free-running **oscillator**.
@@ -50,9 +55,9 @@ cargo test
      뜨는지나 폭의 정상 여부가 아님. ctrl phase를 모르는 것도 같은 이유로 코드를 달지 않고
      ctrl의 `inverted: null`로만 나옵니다).
    - `size_limited`: side 입력이 너무 많아 열거하지 못함. `free_oscillator`: TOP clock과 무관한 발진기.
-   - `unconfirmed_pulse` / `possible_glitch` / `unclassified_odd_loop`: root로 쓰지 않은 애매한
+   - `possible_glitch` / `unclassified_odd_loop`: root로 쓰지 않은 애매한
      검출 결과가 storage를 거치지 않고 이 latch의 ctrl net에 도달함 (예: gated clock의 enable에
-     생기는 hazard).
+     만나는 같은 길이의 가지).
    - `unclassified_odd_loop`는 clock이 닿지만 너무 커서 pulse / 발진을 확인하지 못한 홀수 loop에도 붙습니다.
      이 loop는 버리지 않고 `ODDLOOPk` root로 만들어 뒤 latch를 저신뢰 후보로 냅니다.
    - 저신뢰 후보 코드 `opaque_ccc`, `blackbox_clock`은 latchfind와 같습니다

@@ -96,8 +96,9 @@ fn non_pulses() {
     assert!(o.findings.iter().all(|f| f.kind != Kind::PulseGen));
     let (_, o) = pulses("GATE");
     assert!(o.findings.is_empty());
+    // a one-stage chop is a pulse too (R7: no width threshold)
     let (_, o) = pulses("HAZARD");
-    assert_eq!(only(&o, Kind::PulseGen).confidence, "low");
+    assert_eq!(only(&o, Kind::PulseGen).confidence, "high");
 }
 
 #[test]
@@ -293,14 +294,16 @@ fn mode_dependent_pulse_controls_its_latch() {
     assert!(o.findings.iter().any(|f| f.condition.as_deref() == Some("EN=1")));
 }
 
+/// A data hazard on a clock enable (GB = NAND(A, !A)) is a pulse (R7, any
+/// width): the latch is controlled by CK and by that pulse.
 #[test]
-fn hazard_on_a_clock_enable_is_tagged_on_its_latch() {
+fn hazard_on_a_clock_enable_controls_its_latch() {
     let (c, o) = paths("HAZARD");
     assert_eq!(o.latches.len(), 1, "{:#?}", o.latches);
     let l = &o.latches[0];
-    assert_eq!(l.root, "CK");
     assert_eq!(names(&c, &l.data), ["DI"]);
-    assert!(l.review.iter().any(|r| r.starts_with("unconfirmed_pulse: net GB")), "{:?}", l.review);
+    assert_eq!(l.root, "multi");
+    assert!(o.derived.iter().any(|d| d.name.starts_with("PULSE")), "{:?}", o.derived);
 }
 
 #[test]

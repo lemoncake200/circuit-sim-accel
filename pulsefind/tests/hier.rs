@@ -60,8 +60,9 @@ fn hier(extra: &str, top: &str, clocks: &[String], open_all: bool) -> BTreeSet<K
                 v.sort();
                 v
             };
-            // a ctrl driven by a root other than a TOP clock
-            let derived = l.split("\"root\":\"").skip(2).any(|r| !clocks.iter().any(|c| r.starts_with(&format!("{c}\""))));
+            // a ctrl driven by a root other than a TOP clock (several roots: null)
+            let derived = l.split("\"root\":\"").skip(2).any(|r| !clocks.iter().any(|c| r.starts_with(&format!("{c}\""))))
+                || l.split("\"ctrl\":").nth(1).is_some_and(|c| c.contains("\"root\":null"));
             (list(l, "storage"), list(l, "input"), ctrl, derived)
         })
         .collect()
@@ -88,10 +89,10 @@ fn hier_matches_flat() {
     for (text, top, clocks) in cases {
         let clocks: Vec<String> = clocks.iter().map(|s| s.to_string()).collect();
         let f = flat(text, top, &clocks);
-        // a pulse made from data (ATD) needs its gate cells expanded, which only
-        // --hier-open-all does when no clock reaches them
+        // a pulse made from data (ATD, the HAZARD enable) needs its gate cells
+        // expanded, which only --hier-open-all does when no clock reaches them
         for open_all in [false, true] {
-            if *top == "ATD" && !open_all {
+            if (*top == "ATD" || *top == "HAZARD") && !open_all {
                 continue;
             }
             let h = hier(text, top, &clocks, open_all);

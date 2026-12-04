@@ -71,8 +71,8 @@ pub fn select_roots(findings: &[Finding], rep: &Report) -> Vec<(usize, String, b
     let mut out = vec![];
     for (i, f) in findings.iter().enumerate() {
         let (name, clear_osc) = match f.kind {
-            // a pulse made from a data net becomes a root only when it is clearly intentional
-            Kind::PulseGen if f.from_clock || f.confidence == "high" => {
+            // R7: every pulse is a root (from a clock or a data net, any width)
+            Kind::PulseGen => {
                 np += 1;
                 (format!("PULSE{}", np - 1), false)
             }
@@ -212,14 +212,14 @@ impl Output {
     }
 }
 
-/// Unrooted findings whose verdict is uncertain: a possible glitch or pulse that was not
-/// made a clock root, an unclassified odd loop, or anything cut by a size limit.
+/// Unrooted findings whose verdict is uncertain: a reconvergence that made no pulse
+/// under unit delays (possible glitch), an unclassified odd loop, or anything cut by
+/// a size limit.
 fn ambiguous(f: &Finding, rooted: bool) -> Option<&'static str> {
     if rooted {
         return None;
     }
     match f.kind {
-        Kind::PulseGen => Some("unconfirmed_pulse"),
         Kind::RedundantNoPulse => Some("possible_glitch"),
         Kind::OddLoopStable => Some("unclassified_odd_loop"),
         _ if f.limited => Some("size_limited"),

@@ -87,7 +87,6 @@ pub struct Options {
     /// detectors); 0 disables.
     pub data_depth: usize,
     pub max_side: usize,
-    pub min_width_intentional: u32,
     /// Most reconvergence points examined from non-clock stems per analyzed
     /// circuit (a level with `--hier`); 0 = no limit. Random logic that a data
     /// stem fans into has a reconvergence at almost every gate, and each one is
@@ -103,7 +102,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { depth: 48, data_depth: 16, max_side: 6, min_width_intentional: 3, data_budget: 20_000, latch_only: true }
+        Options { depth: 48, data_depth: 16, max_side: 6, data_budget: 20_000, latch_only: true }
     }
 }
 
@@ -256,7 +255,7 @@ impl<'a> Detector<'a> {
     // ---------------- A/B ----------------
     fn open_loop(&self) -> Vec<Finding> {
         let ckt = self.ckt;
-        let mut best: BTreeMap<u32, ((u8, u8, u32), Finding)> = BTreeMap::new();
+        let mut best: BTreeMap<u32, ((u8, u8, u8, u8, u32), Finding)> = BTreeMap::new();
         let nn = ckt.flat.net_names.len() as u32;
         let mut stems: Vec<(u32, usize)> = (0..nn)
             .filter(|&n| !self.in_loop(n) && !ckt.flat.is_supply[n as usize] && self.g.fanout[n as usize].len() >= 2)
@@ -349,7 +348,9 @@ impl<'a> Detector<'a> {
                     self.data_used.set(self.data_used.get() + 1);
                 }
                 if let Some(f) = self.reconv(s, r, &bitsm, opposite) {
-                    let key = (rank(&f), f.from_clock as u8, self.stage[s as usize].min(10_000));
+                    // which stem to report for a net: a pulse under every side
+                    // input first, then on more edges, then the nearest stem
+                    let key = (rank(&f), f.from_clock as u8, f.condition.is_none() as u8, f.pulses.len() as u8, self.stage[s as usize].min(10_000));
                     let keep = match best.get(&r) {
                         Some((k, _)) => key > *k,
                         None => true,
@@ -393,12 +394,13 @@ impl<'a> Detector<'a> {
             v.dedup();
             v
         };
-        // Pull small non-clock side logic into the region (a few stages), so that e.g. EN
-        // and its inverted copy are one side input, and tie-offs become constants.
+        // Pull small side logic into the region (a few stages), so that e.g. EN and
+        // its inverted copy are one side input (a clock and its inverted copy too:
+        // never set to opposite-impossible values), and tie-offs become constants.
         for _ in 0..4 {
             let mut grew = false;
             for x in side_of(&region) {
-                if self.is_clock(x) || self.in_loop(x) {
+                if self.in_loop(x) {
                     continue;
                 }
                 let Some(c) = ckt.ccc_of[x as usize] else { continue };
@@ -486,14 +488,12 @@ impl<'a> Detector<'a> {
         if !enumerate {
             detail += " (not enumerated: X)";
         }
-        let minw = pulses.iter().map(|p| p.width).min().unwrap_or(0);
+        // R7: branches of opposite parity meet and a stem edge makes a pulse on
+        // the output (in some mode): a pulse generator, whatever its width
         let (kind, confidence) = if opposite && !pulses.is_empty() {
-            if minw >= self.opt.min_width_intentional {
-                (Kind::PulseGen, "high")
-            } else {
-                (Kind::PulseGen, "low")
-            }
+            (Kind::PulseGen, "high")
         } else if opposite && dep_modes == 0 {
+            // no pulse under unit delays (equally long branches): not a root
             (Kind::RedundantNoPulse, "low")
         } else if opposite {
             (Kind::BinateLogic, "n/a")
