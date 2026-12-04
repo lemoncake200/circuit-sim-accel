@@ -54,7 +54,13 @@ Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집�
 - 크기: `M` 줄의 `W`, `L`, `M`(병렬 개수). `X` 줄의 `M=`은 그 아래 모든 MOS의 W에 곱합니다 (flatten할 때).
   값은 접미사 있는 숫자(`1u`, `0.5um`, `2MEG`, `1e-6`)나 식입니다. 식(`W='2*wp'`, `W={k*wn}`, `max(..)`)은
   `.PARAM` 값과 그 subckt의 parameter 기본값(`.SUBCKT INV a y wp=1u`, `PARAM: wp=1u`)으로 계산합니다.
-  instance 줄에서 준 parameter 값(`XI1 a y INV wp=2u`)은 **적용하지 않습니다** (master를 한 번만 분석하므로; 경고).
+  instance 줄에서 준 parameter 값(`XI1 a y INV wn=0.2u wp=0.4u`, 부모 parameter로 쓴 식 `wn=kw` 포함)도 적용합니다.
+  그 값으로 크기(또는 그 master가 자식에게 넘기는 parameter 값)가 바뀌는 master는 값마다 변형을 하나 만들고
+  (`INV wn=2e-7 wp=4e-7`, 이름에 공백이 들어가 netlist 이름과 겹치지 않음) instance가 그 변형을 가리킵니다.
+  flat은 그 크기로 펼치고, `--hier`는 변형마다 한 번 분석합니다(`[in INV wn=...]`처럼 보임). 크기를 바꾸지 않는 값과
+  master가 선언하지 않은 key(`GEOMOD`, `nf_n` 등)는 무시합니다. 이름 규칙(`std_cell`, `blackbox`, `open`)과 amsplan의
+  master 출력은 원래 이름을 씁니다. 적용한 instance / 변형 수를 경고 한 줄로 알리고, 변형이 10만 개를 넘으면 나머지는
+  기본값으로 두고 경고합니다. **이전에는** 적용하지 않아 강도 비교(keeper 대 write)가 틀릴 수 있었습니다.
   계산할 수 없는 크기는 1로 읽고 경고합니다. `W`가 없고 `nfin`이 있으면 `W = nfin × nf`(fin 개수 단위)로 읽고 경고합니다.
   `=` 앞뒤의 공백(`W = 1u`)도 됩니다.
 - 노드 `0`은 SPICE ground입니다: 모든 층에서 같은 net이고 supply로 봅니다.

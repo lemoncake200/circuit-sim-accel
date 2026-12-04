@@ -402,7 +402,7 @@ flat과 `--hier` 모두 검사합니다 (테스트 `same_circuit_in_other_syntax
 | MOS bulk인데 `supply =` 규칙에 맞지 않는 net (`GND`, shield / dummy supply) | 경고 한 줄 (bulk 개수 순 5개). 신호로 읽히므로 실제 supply이면 그 위 gate가 rail을 잃고 clock이 조용히 멈춤. **이전에는** 경고 없음 | 테스트 `bulk_net_outside_supply_rule_is_warned` |
 | 한 cell에 clock buffer와 VDD-VSS 사이 큰 clamp NMOS(power clamp, dummy)가 같이 있음 | 두 supply 사이 소자는 rail 값(어느 쪽이 high) 추정에 쓰지 않음 (bulk만 셈). **이전에는** `--hier`가 그 cell에서 VDD를 low로 읽어 clock이 멈추고 뒤 latch를 **놓침** (flat은 정상) | 테스트 `straps_and_clamps_on_clock_path` |
 | `X` 줄의 `M=` (병렬 instance) | 그 아래 MOS의 W에 곱함. **이전에는** 무시 | 단위 테스트 `instance_multiplier_scales_devices` |
-| instance 줄의 parameter 값 (`XI1 a y INV wp=2u`) | **적용하지 않음** (master는 한 번만 분석). master가 parameter를 선언했으면 경고 | 단위 테스트 `unread_input_is_warned` |
+| instance 줄의 parameter 값 (`XI1 a y INV WN=0.2u WP=0.35u`, 부모 parameter로 준 식 `WN=kw` 포함) | 적용함. 그 값으로 크기가 바뀌는 master는 값마다 변형(`INV wn=2e-7 wp=3.5e-7`)을 만들어 flat은 그 크기로 펼치고 `--hier`는 변형마다 한 번 분석. 크기를 바꾸지 않는 값과 master가 선언하지 않은 key(`GEOMOD` 등)는 무시. 몇 개를 적용했는지 경고 한 줄. 이름 규칙(`std_cell`, `blackbox`, `open`)과 amsplan 출력은 원래 master 이름. **이전에는** 적용하지 않아 master 기본 크기로 분석: keeper / write 강도 비교가 틀려 jam latch가 `ClockedOther`(root / phase 없음)로 나옴 | 테스트 `instance_parameters_size_the_keeper`, 단위 테스트 `instance_parameters_size_a_variant` |
 | 계산할 수 없는 크기, `W` 없는 MOS (`nfin`만 있으면 `nfin × nf`) | 1(또는 fin 수)로 읽고 경고. 그 소자가 낀 강도 비교는 믿을 수 없음 | 같은 테스트 |
 | `D`, `Q`, `L`, `V`, `I`, `E`~`H` 등 다른 소자, `.LIB`, `.CONNECT` 등 지시어 | 읽지 않음. 종류별 개수와 예를 경고 (`.MODEL`, `.OPTION`, `.TEMP`, `.END`는 경고 없음) | 같은 테스트 (`ignored.cdl`) |
 | 형식이 틀린 줄 (노드가 모자란 `M` / `R` / `C`, master 없는 `X`) | 건너뛰고 경고. **이전에는** 한 줄 때문에 전체 실행이 실패 | 단위 테스트 `unread_input_is_warned` |
