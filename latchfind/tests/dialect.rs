@@ -47,7 +47,7 @@ fn same_circuit_in_other_syntax() {
         ("pins.cdl", vec![]),
         ("crlf.cdl", vec![]),
         ("ground.cdl", vec![]),
-        ("open_res.cdl", vec!["6 resistor(s) of 10T or more read as open (not connected), e.g. TOP/R1"]),
+        ("open_res.cdl", vec!["8 resistor(s) of 10T or more read as open (not connected), e.g. TOP/R1"]),
         ("ignored.cdl", vec!["element lines not read (no MOS/R/C/X): D 1", "L 1", "Q 1", "directives not read: .connect 1"]),
     ] {
         let (f, h, w) = run(file);
