@@ -422,6 +422,23 @@ opaque CCC hub 수정 뒤, 그리고 펼쳐도 opaque로 남는 자식을 펼치
 pulsefind `--hier` 512 Mb: 55 s, peak 2,701 MB → 21 s, peak 250 MB. 정답 비교 표(태그별 보고 수, pulse root 수)는
 수정 전과 같습니다. `pulse:CK` 1,044개 중 1,043개를 latch로 내고 그중 pulse root가 붙은 것은 895개입니다.
 
+규칙 단순화(#76) 뒤 더 큰 용량 (`--rx-tail enable`, 4 core, 합성에서만 확인). 큰 용량에서 시간 대부분은 BANK 층(8 Gb에서
+net 214만 개, 자식 779개)이었고, 그 안에서 자식 context를 만들 때 포트 수에 비례하는 선형 탐색(context 포트, gate된 src class,
+root 이름)과 결과를 쓸 때 box 포트마다 하던 선형 탐색이 컸습니다. hash / 이진 탐색으로 바꾼 뒤 (출력은 byte 단위로 같음):
+
+| 용량 | latchfind 전 → 후 | pulsefind 전 → 후 | 찾아야 할 latch 중 놓침 |
+| --- | --- | --- | --- |
+| 64 Mb | 2.5 s → 1.8 s, peak 116 MB | 5.7 s → 4.8 s, peak 117 MB | 46 |
+| 512 Mb | 7.6 s → 5.0 s, peak 224 MB | 20 s → 13 s, peak 258 MB | 46 |
+| 1 Gb | 13.5 s → 8.1 s, peak 391 MB | 39 s → 23 s, peak 459 MB | 46 |
+| 2 Gb | 38 s → 16 s, peak 700 MB | 73 s → 48 s, peak 843 MB | 46 |
+| 4 Gb | 66 s → 38 s, peak 1,311 MB | 167 s → 108 s, peak 1,550 MB | 46 |
+| 8 Gb | 123 s → 81 s, peak 2,462 MB | 346 s → 214 s, peak 2,988 MB | 46 |
+
+남은 시간: latchfind 8 Gb에서 BANK 층 한 context가 약 29 s(flatten 4.5 s, 자식 8.6 s, 마무리 8.9 s 등 net 수에 비례)이고
+context가 2개, BANK summary가 13 s입니다. pulsefind는 sense amp latch 수백만 줄(4 Gb에서 1.8 GB)을 쓰는 데 남은 시간의
+약 40%를 씁니다.
+
 안 펼침 수정에서 바뀐 출력 (합성에서만 확인): gen_chip 기본 / gen_stress 기본의 latch 출력은 수정 전과 같습니다.
 gen_ddr3의 IO sense amp latch(512개, `pulse:CK`, 계속 찾음)는 storage가 모든 용량에서 sense amp 안의 두 node로
 같아졌습니다(전에는 64 Mb에서 MIO / GIO까지 묶인 loop였고 512 Mb에서는 두 node). data는 이제 MIO / MIOB와 tail node입니다
