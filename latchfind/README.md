@@ -445,9 +445,11 @@ pulsefind `--hier` 512 Mb: 55 s, peak 2,701 MB → 21 s, peak 250 MB. 정답 비
 
 안 펼침 수정에서 바뀐 출력 (합성에서만 확인): gen_chip 기본 / gen_stress 기본의 latch 출력은 수정 전과 같습니다.
 gen_ddr3의 IO sense amp latch(512개, `pulse:CK`, 계속 찾음)는 storage가 모든 용량에서 sense amp 안의 두 node로
-같아지고(전에는 64 Mb에서 MIO / GIO까지 묶인 loop였고 512 Mb에서는 두 node), data는 비게 되었습니다(전에는 큰 용량에서
-array 제어 신호 BLEQ / IOSW / SANEN 등 opaque CCC의 입력). MIO / MIOB는 ctrl에 root 없이 나옵니다. 작은 칩에서는
-sense amp의 pulsefind `out`에 이웃 bit line과 MIO가 나옵니다(64 Mb 이상에서 전에도 그랬음).
+같아졌습니다(전에는 64 Mb에서 MIO / GIO까지 묶인 loop였고 512 Mb에서는 두 node). data는 이제 MIO / MIOB와 tail node입니다
+(전에는 용량에 따라 tail node, 또는 opaque CCC의 입력인 array 제어 신호 BLEQ / IOSW / SANEN 등이었고 MIO / MIOB는 ctrl에
+root 없이 나왔음). 규칙: opaque CCC 위의 net(`hint_analog`)인 control 입력 중 clock root나 위상이 정해지지 않은 것은, 다른
+control이 남아 있으면 data로 옮깁니다. pulsefind에서는 MIO에 write driver를 거친 clock이 닿아 `samples_clock` review가
+붙습니다. 작은 칩에서는 sense amp의 pulsefind `out`에 이웃 bit line과 MIO가 나옵니다(64 Mb 이상에서 전에도 그랬음).
 
 이 칩에서 처음 드러난 문제 (모두 합성 예에서 확인, 실제 칩 결과 아님):
 

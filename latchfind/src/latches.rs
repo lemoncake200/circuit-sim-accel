@@ -99,17 +99,33 @@ pub fn latches(ckt: &Circuit, rep: &Report, include_unclocked: bool) -> Vec<Latc
             }
             let set: HashSet<u32> = core.nets.iter().copied().collect();
             let cccs: BTreeSet<usize> = core.nets.iter().filter_map(|&n| ckt.ccc_of[n as usize]).collect();
-            let ctrl_set: HashSet<u32> = core.clock_inputs.iter().copied().collect();
+            // a control input on a net of an opaque CCC (`Circuit::hint_analog`:
+            // the bit / IO lines an IO sense amp reads) without a definite clock
+            // root or phase is where data enters, not a control, as long as a
+            // real control remains
+            let opaque_in = |n: u32| {
+                ckt.hint_analog.get(n as usize).copied().unwrap_or(false) && {
+                    let c = rep.clocks[&n];
+                    c.root == MULTI || c.phase.is_none()
+                }
+            };
+            let moved: Vec<u32> = if core.clock_inputs.iter().any(|&n| !opaque_in(n)) {
+                core.clock_inputs.iter().copied().filter(|&n| opaque_in(n)).collect()
+            } else {
+                vec![]
+            };
+            let ctrl_set: HashSet<u32> = core.clock_inputs.iter().copied().filter(|n| !moved.contains(n)).collect();
             let ctrl: Vec<CtrlNet> = core
                 .clock_inputs
                 .iter()
+                .filter(|n| !moved.contains(n))
                 .map(|&n| {
                     let c: Clk = rep.clocks[&n];
                     CtrlNet { net: n, root: (c.root != MULTI).then_some(c.root), inverted: c.phase }
                 })
                 .collect();
             // data via channel: far side of devices gated by a ctrl net
-            let mut data: BTreeSet<u32> = BTreeSet::new();
+            let mut data: BTreeSet<u32> = moved.iter().copied().collect();
             for &c in &cccs {
                 for &d in &ckt.cccs[c].devs {
                     let dv = &devs[d];
