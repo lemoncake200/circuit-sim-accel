@@ -78,8 +78,9 @@ impl Config {
         Ok(c)
     }
 
+    /// Supply-named net; node `0` (SPICE ground) always is.
     pub fn is_supply(&self, net: &str) -> bool {
-        self.supply.iter().any(|r| r.is_match(net))
+        net == "0" || self.supply.iter().any(|r| r.is_match(net))
     }
 
     /// Some(true) = PMOS, Some(false) = NMOS, None = unknown model.

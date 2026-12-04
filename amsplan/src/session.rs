@@ -108,16 +108,17 @@ impl Session {
                 std::fs::read_to_string(&req.rules).map_err(|e| format!("{}: {e}", req.rules))?;
             Config::parse(&t).map_err(|e| format!("{}: {e}", req.rules))?
         };
-        let mut texts = Vec::with_capacity(req.netlists.len());
-        for p in &req.netlists {
-            texts.push(std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?);
-        }
+        // `.INCLUDE`, non-UTF-8 comments; netlist problems are warned on stderr
+        let (texts, read_warn) = cdl::read_netlists(&req.netlists)?;
+        cdl::print_warnings(&read_warn, 40);
         let top = if req.top.trim().is_empty() {
             None
         } else {
             Some(req.top.trim())
         };
-        let flat = cdl::load(&texts, top, &cfg)?;
+        let lib = cdl::parse_all(&texts, &cfg)?;
+        cdl::print_warnings(&lib.warnings, 40);
+        let flat = lib.flatten(top, &cfg)?;
         drop(texts);
         let ckt = Circuit::build(flat, &cfg);
         let rep = analysis::analyze(&ckt, &req.clocks)?;

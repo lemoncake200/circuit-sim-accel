@@ -349,6 +349,36 @@ black box cell을 다시 묶을 수 없어 뺐습니다. 나머지에서 latch /
   clock이 걸린 홀수 ring은 root별로 따로 고정했을 때도 상태를 유지하는지 보고 분주기로 판정합니다.
 - TSPC flop의 각 단이 따로 cell일 때 동적 latch(`DynamicLatch`)를 놓치던 문제 (precharge 값을 port로 넘김).
 
+### CDL 읽기 (netlist 문법)
+
+latchfind / pulsefind / amsplan이 같은 reader(`latchfind/src/cdl.rs`)를 씁니다. 2026-12-04에 실제 CDL에 나올 만한
+문법을 합성 netlist로 점검했습니다. 같은 회로를 다른 문법으로 쓴 파일들이 기준 파일과 같은 latch 목록을 내는지
+flat과 `--hier` 모두 검사합니다 (테스트 `same_circuit_in_other_syntax`, `tests/netlists/dialect/`). 자세한 문법은
+[latchfind/README.md](latchfind/README.md).
+
+| 문법 | 결과 | 근거 |
+| --- | --- | --- |
+| `+` 이어지는 줄(사이에 주석 / 빈 줄), `*` 주석, `$` 주석(`$[pch]`, `$X=`), 탭, 대소문자 섞인 지시어, `.ENDS 이름`, `.END`, CRLF, UTF-8 BOM | 정상 | 테스트 `same_circuit_in_other_syntax` |
+| 이름 안의 `$` (`net$1`) | 정상. **이전에는** `$`부터 주석으로 잘라 net이 잘못 합쳐지거나 master를 못 찾음 | 같은 테스트 (`names.cdl`) |
+| `/INV` (`/`와 master를 붙여 씀) | 정상. **이전에는** master `/INV`를 못 찾아 그 instance를 비워 둠 (경고는 있었음) | 같은 테스트 |
+| `W='2*wp'`, `W=wp`, `W={k*wn}`, `W = 1u`, `.PARAM`, subckt parameter 기본값 | 계산함. **이전에는** 식을 숫자로 못 읽어 W=1(1 m)로 두거나 `2*wp`를 2로 읽음 (경고 없음). jam latch처럼 강도 비교로 정하는 회로 판정이 바뀔 수 있었음 | 같은 테스트 (`params.cdl`), 단위 테스트 `numbers_and_expressions` |
+| `$PINS` (pin 이름으로 연결) | 정상. **이전에는** 주석으로 버려 pin 수 불일치로 instance를 비워 둠 | 같은 테스트 (`pins.cdl`) |
+| 노드 `0` | ground(global, supply). **이전에는** cell마다 따로인 이름 없는 신호 net | 같은 테스트 (`ground.cdl`) |
+| supply가 아닌 `.GLOBAL` net을 cell 안에서 port 없이 씀 (global clock) | 계층을 따라 port로 넘김. **이전에는** `--hier`에서 연결이 끊겨 그 clock의 latch를 **전부 놓침** (flat은 정상) | 테스트 `global_clock_inside_cells` |
+| `X` 줄의 `M=` (병렬 instance) | 그 아래 MOS의 W에 곱함. **이전에는** 무시 | 단위 테스트 `instance_multiplier_scales_devices` |
+| instance 줄의 parameter 값 (`XI1 a y INV wp=2u`) | **적용하지 않음** (master는 한 번만 분석). master가 parameter를 선언했으면 경고 | 단위 테스트 `unread_input_is_warned` |
+| 계산할 수 없는 크기, `W` 없는 MOS (`nfin`만 있으면 `nfin × nf`) | 1(또는 fin 수)로 읽고 경고. 그 소자가 낀 강도 비교는 믿을 수 없음 | 같은 테스트 |
+| `D`, `Q`, `L`, `V`, `I`, `E`~`H` 등 다른 소자, `.LIB`, `.CONNECT` 등 지시어 | 읽지 않음. 종류별 개수와 예를 경고 (`.MODEL`, `.OPTION`, `.TEMP`, `.END`는 경고 없음) | 같은 테스트 (`ignored.cdl`) |
+| 형식이 틀린 줄 (노드가 모자란 `M` / `R` / `C`, master 없는 `X`) | 건너뛰고 경고. **이전에는** 한 줄 때문에 전체 실행이 실패 | 단위 테스트 `unread_input_is_warned` |
+| 중첩 `.SUBCKT` 정의 | 지원하지 않음. 앞 subckt를 닫고(경고), 짝 없는 `.ENDS`도 경고 | 같은 테스트 |
+| `.INCLUDE` 경로의 `$VAR` / `${VAR}` / `~` | 환경 변수로 펼침. 없는 변수는 경고하고 건너뜀 | 단위 테스트 `include_with_env_var` |
+| net 이름 대소문자 (`VDD`와 `vdd`) | 다른 net으로 봄 (Virtuoso 회로도처럼 구분) | 코드 |
+| iterated instance (`XI0<3:0>`를 펼치지 않은 채로 씀), bus 반복(`<*2>A`), 간격 있는 bus(`A<0:6:2>`) | 펼치지 않음. pin 수가 안 맞으면 기존 경고(instance 비움) | 코드 |
+| amsplan의 analog netlist 추출 (`analog.cdl`) | 위 주석 / `/INV` / `$PINS` / 대소문자 master / `.INCLUDE` / 비 UTF-8을 같은 규칙으로 처리. **이전에는** `+` 앞의 주석 줄에서 이어지는 줄을 놓치고, master 대소문자가 다르면 하위 subckt를 빠뜨림 | 테스트 `cdlindex::dialect` |
+
+실제 칩 CDL로는 이 점검을 하지 않았습니다. 실제 netlist에서는 실행 시작의 `[netlist] warning:` 줄을 먼저 보십시오.
+읽지 못한 것은 모두 거기에 개수와 예가 나옵니다.
+
 ### 성능 관련 (결과와 별개)
 
 - 분주 cell(`DIV2`처럼 loop가 cell 안)로 이어진 카운터는 단마다 round 한 번입니다 (12단에서 11 round). 합성 확인.
