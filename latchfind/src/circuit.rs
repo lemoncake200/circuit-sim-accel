@@ -396,10 +396,17 @@ impl Circuit {
         stats.components = roots.len();
 
         // ---------------- 2. rail values
+        // A device with both channel terminals on supplies (power clamp, power
+        // switch, dummy) says nothing about which supply is high: only its bulk
+        // votes. Otherwise a level with a few big clamp NMOS from VDD to VSS and
+        // one clock buffer read VDD as low (`--hier`), and the clock stopped.
         let mut pc = vec![0i64; nn];
         for &d in &mos {
             if let Some(p) = is_p[d] {
-                for &t in [devs[d].pins[0], devs[d].pins[2], devs[d].pins[3]].iter() {
+                let (a, b) = (devs[d].pins[0], devs[d].pins[2]);
+                let bridge = sup[a as usize] && sup[b as usize] && a != b;
+                let terms: &[u32] = if bridge { &devs[d].pins[3..4] } else { &[a, b, devs[d].pins[3]] };
+                for &t in terms.iter() {
                     if sup[t as usize] {
                         pc[t as usize] += if p { 1 } else { -1 };
                     }

@@ -1,0 +1,60 @@
+* Netlist shapes that broke clock tracing (each one a separate clock and latch).
+* CK1: the clock reaches the latch through a strap-only cell whose two
+*      straps form a chain over an internal node (EMCHAIN). The old rule kept
+*      only the lowest-Rt strap of such a cell: the chain was cut, latch missed.
+* CK2: two independent straps in one strap-only cell (EMDUAL) carry the clock
+*      and its complement: the second one was dropped, ctrl half missing.
+* CK3: a 2-input selector (EMSEL, IN1 closed with the lower Rt) picks CK3;
+*      the other input (a static net) must stay unconnected.
+* CK4: the clock buffer cell also holds big power clamp NMOS (VDD to VSS).
+*      Per-cell analysis (--hier) counted them as evidence that VDD is low.
+.SUBCKT EMCHAIN A B
+XR1 A M RES Rt=0.1
+XR2 M B RES Rt=0.2
+.ENDS
+.SUBCKT EMDUAL A B C D
+XR1 A B RES Rt=0.1
+XR2 C D RES Rt=0.2
+.ENDS
+.SUBCKT EMSEL I1 I2 O
+XR1 I1 O RES Rt=0.1
+XR2 I2 O RES Rt=1k
+.ENDS
+.SUBCKT TGLAT D CK CKB Q VDD VSS
+MN1 D CK n1 VSS m0 W=1u L=0.1u
+MP1 D CKB n1 VDD m0 W=2u L=0.1u
+XI1 n1 n2 VDD VSS INV
+XI2 n2 n3 VDD VSS INV
+MN2 n3 CKB n1 VSS m0 W=1u L=0.1u
+MP2 n3 CK n1 VDD m0 W=2u L=0.1u
+XO n2 Q VDD VSS INV
+.ENDS
+.SUBCKT CKBUFC A Y VDD VSS
+MP1 n A VDD VDD m0 W=2u L=0.1u
+MN1 n A VSS VSS m0 W=1u L=0.1u
+MP2 Y n VDD VDD m0 W=2u L=0.1u
+MN2 Y n VSS VSS m0 W=1u L=0.1u
+MC1 VDD G VSS VSS m0 W=50u L=0.1u
+MC2 VDD G VSS VSS m0 W=50u L=0.1u
+MC3 VDD G VSS VSS m0 W=50u L=0.1u
+MC4 VDD G VSS VSS m0 W=50u L=0.1u
+MC5 VDD G VSS VSS m0 W=50u L=0.1u
+MR G VSS VSS VSS m0 W=1u L=1u
+.ENDS
+.SUBCKT TOP CK1 CK2 CK3 CK4 D1 D2 D3 D4 Q1 Q2 Q3 Q4 STATIC VDD VSS
+XA1 CK1 a1 VDD VSS INV
+XE1 a1 a2 EMCHAIN
+XA2 a2 a3 VDD VSS INV
+XL1 D1 a2 a3 Q1 VDD VSS TGLAT
+XB1 CK2 b1 VDD VSS INV
+XB2 b1 b1b VDD VSS INV
+XE2 b1 b2 b1b b2b EMDUAL
+XL2 D2 b2 b2b Q2 VDD VSS TGLAT
+XC1 CK3 c1 VDD VSS INV
+XE3 c1 STATIC c2 EMSEL
+XC2 c2 c3 VDD VSS INV
+XL3 D3 c2 c3 Q3 VDD VSS TGLAT
+XD1 CK4 d1 VDD VSS CKBUFC
+XD2 d1 d2 VDD VSS INV
+XL4 D4 d1 d2 Q4 VDD VSS TGLAT
+.ENDS
