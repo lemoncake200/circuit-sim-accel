@@ -25,6 +25,8 @@ short:t1,t3 = RSW.*                # custom cell: 이 pin들을 한 net으로
 cut      = DUMMY_.*                # custom cell: 연결 없음
 switch   = EM.*                    # custom cell: R / Rt / res / resistance >= 10T open, 아니면 short
 switch:1,3 = EMSEL.*               # ... 이 두 pin 사이 (이름 또는 1부터 센 위치)
+open_10t  = FUSEBOX/R.*            # 10T 이상 소자: open (CELL/소자 이름)
+short_10t = OPT/XR1                # ... short (처음 두 node를 한 net으로)
 ```
 
 Custom cell 규칙(`short` / `cut` / `switch`)은 맞는 master의 모든 instance를 고정된 연결(short strap)로 바꾸거나
@@ -78,11 +80,14 @@ Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집�
   open으로 둡니다 (`I1-O Rt=0.1`, `I2-O Rt=1k`이면 `I1-O`만). 이미 묶인 strap과 `Rt`가 같아 순서를 정할 수 없으면
   닫힌 채로 두고 경고합니다. **이전에는** cell마다 가장 작은 strap 하나만 남겨, 내부 node를 지나는 strap 사슬
   (`A-M`, `M-B`)이나 한 cell 안의 독립 strap 두 개(`A-B`, `C-D`)가 끊겼습니다 (그 길의 clock과 latch를 놓침).
-  일반 `R` 소자는 유한 저항으로 남습니다. 단 저항값이 10T 이상이면 open(연결 없음)으로 보고 버립니다:
+  일반 `R` 소자는 유한 저항으로 남습니다. 단 저항값이 10T 이상인 소자는 open인지 short인지 도구가 정하지 않습니다:
   `R` 줄의 값(`R1 a b 10T`, `R=1e13`, 모델 이름 뒤의 값, 식 `'2*rbig'`)과, 저항 같은 parameter
   (`R`, `Rt`, `res`, `resistance`, 대소문자 무관)가 붙은 `X` 줄입니다. `X` 줄은 pin 수와 cell 이름을 보지 않습니다
   (metal option cell `XEM a b EMSW R=10T`, pin 3개 selector `XEM a b c EMSEL Rt=20T`). 10T 미만이면 그 `X` 줄은
-  보통 instance입니다 (pin 2~3개의 `Rt=` 줄은 위의 strap). 버린 개수를 경고 줄로 알립니다.
+  보통 instance입니다 (pin 2~3개의 `Rt=` 줄은 위의 strap). 10T 이상인 `X` instance는 master의 cell 규칙이
+  정하고, 그 밖의 소자(`Rt` strap 포함)는 `open_10t` / `short_10t = CELL/소자` 규칙(CELL은 그 줄이 있는 subckt,
+  밖이면 `(top)`)이 정합니다. 규칙 없는 소자가 남으면 정의 없는 cell처럼 분석 전에 멈추고 목록과 초안을 보여 줍니다
+  (`--allow-undefined`면 open으로 읽고 경고).
 - drain == source인 MOS는 MOS 커패시터입니다 (gate-drain 사이 cap으로 기록).
 - MOS bulk로 쓰였는데 `supply =` 규칙에 맞지 않는 net은 경고 한 줄로 알립니다 (개수가 많은 것부터 5개). 그런 net은
   신호로 읽히므로, 규칙 밖 이름의 supply(`GND`, shield / dummy supply 등)가 있으면 그 위의 gate가 rail을 잃고 clock이
