@@ -309,7 +309,7 @@ mux 출력)도 같은 규칙입니다. `--hier`는 cell 경계에서 `src`를 �
 | `samples_clock` | data 입력이 다른 root의 clock (clock을 data로 받는 위상 검출기, CDC) | 테스트 `clock_as_latch_data` |
 | `blackbox_clock` | clock이 들어가는 black box의 구동원 없는 출력(`BBOX_<net>` root)이 ctrl. 진짜 clock이면 그 net을 `--clock`에 주는 것이 정확함 | redteam `blackboxed_pll` |
 
-pulsefind는 여기에 `from_data_net`, `size_limited`, `unclassified_odd_loop`, `free_oscillator`, 확인되지 않은 pulse 표시를
+pulsefind는 여기에 `from_data_net`, `size_limited`, `unclassified_odd_loop`, `free_oscillator`, `possible_glitch`를
 더합니다 ([pulsefind/README.md](pulsefind/README.md)). 없앤 코드: `keeper_half_latch`, `ac_coupled_clock`, `dynamic_ctrl`,
 `sampled_loop`, `undetermined_loop` (2026-12-04, 크기 비교 / capacitor / 샘플링 규칙을 없애면서).
 
