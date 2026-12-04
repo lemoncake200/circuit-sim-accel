@@ -39,7 +39,9 @@ hub에 묶입니다 (PLL 도달성은 통과하고, loop를 만들지 않으며,
 
 P / N은 model 규칙(`nmos` / `pmos`)으로만 정합니다. 어느 규칙에도 맞지 않는 MOS model이 있으면 정의 없는 cell과
 같이 분석 전에 멈추고 `# nmos = ..` / `# pmos = ..` 초안을 보여 줍니다 (`--allow-undefined`면 그 MOS는 on / off를 모르는
-X 소자). `supply =` 규칙(기본 `V*`)에 맞는 net은 예외 없이 supply입니다 (구조를 보고 신호로 바꾸지 않음). supply의
+X 소자). 원래 이름(net을 만든 곳의 이름: TOP의 port와 net, cell 안에서 만든 net, `.GLOBAL`)이 `supply =` 규칙(기본 `V*`)에 맞는
+net은 예외 없이 supply입니다 (구조를 보고 신호로 바꾸지 않음). cell port 이름은 따지지 않습니다: 부모의 `dq`가 cell port
+`VOUT`에 연결되면 신호입니다 (`--hier`는 모든 instance에서 supply에 연결된 port만 supply로 봄). supply의
 rail 값은 bulk로 정합니다: PMOS bulk에만 쓰이면 high, NMOS bulk에만 쓰이면 low, 둘 다이면 값 모름. 어느 bulk에도
 쓰이지 않으면 source / drain으로 정합니다: PMOS에만 쓰이면 high, NMOS에만 쓰이면 low, 둘 다이거나 gate에만 쓰이면
 값 모름 (channel 양 끝이 모두 supply인 clamp / power switch MOS는 세지 않음). `--hier`도 cell 밖 연결까지 합친 전체

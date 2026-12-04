@@ -536,7 +536,8 @@ pub fn all() -> Vec<Case> {
             top: "P_VPORT",
             clocks: &["CK"],
             rules: None,
-            status: Known("V* 이름 port에 묶인 net은 power(예외 없음): 그 net이 입력인 latch의 입력을 찾지 못함"),
+            // a net is a supply by its original name (dq), not by a cell port's name
+            status: Pass,
             check: |c| vec![c.supply("dq", false), c.latch("XL/N1", Some("CK"), Some(true)), c.latch_input("XL/N1", "dq")],
         },
         Case {
@@ -556,7 +557,7 @@ pub fn all() -> Vec<Case> {
             top: "P_GND",
             clocks: &["CK"],
             rules: None,
-            status: Pass,
+            status: Known("supply는 원래 이름으로 정함: TOP의 GND는 `supply =`에 맞지 않아 신호 (cell port 이름 VSS로 power가 되지 않음). bulk 경고에 GND가 나오므로 `supply =`에 넣으면 됨"),
             check: |c| vec![c.supply("GND", true), c.latch("XL/N1", Some("CK"), Some(true))],
         },
         Case {

@@ -146,6 +146,9 @@ pub struct RailMasks {
     pub nets: FxHashMap<String, FxHashMap<String, u8>>,
     /// `.GLOBAL` nets (and `0`) by name -> bits
     pub global: FxHashMap<String, u8>,
+    /// master -> which ports are supplies (by original name: every instance
+    /// connects the port to a supply); see [`Library::flatten_level`]
+    pub ports: FxHashMap<String, Vec<bool>>,
 }
 
 impl RailMasks {
@@ -1504,99 +1507,86 @@ impl Library {
             root.insert(n.to_string(), n.to_string());
             true
         };
-        // supply by name: ports, MOS pins, instance pins (or a supply-named child port)
-        let seed = |ports: &[Name], elems: &[Elem]| -> FxHashMap<String, String> {
-            let mut root: FxHashMap<String, String> = FxHashMap::default();
-            for p in ports {
-                if cfg.is_supply(p) {
-                    mark(p, &mut root);
-                }
-            }
-            for e in elems {
-                match e {
-                    Elem::Dev { kind: DevKind::Mos, nodes, .. } => {
-                        for n in nodes {
-                            if cfg.is_supply(n) {
-                                mark(n, &mut root);
-                            }
-                        }
-                    }
-                    Elem::Inst { nodes, master, .. } => {
-                        let cp = self.subckts.get(&**master).map(|c| c.ports.as_slice()).unwrap_or(&[]);
-                        for (k, n) in nodes.iter().enumerate() {
-                            if cfg.is_supply(n) || cp.get(k).is_some_and(|p| cfg.is_supply(p)) {
-                                mark(n, &mut root);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            root
-        };
         // closed straps between a supply and another name merge them
-        let straps = |elems: &[Elem], root: &mut FxHashMap<String, String>| -> bool {
-            let mut any = false;
-            loop {
-                let mut changed = false;
-                for e in elems {
-                    if let Elem::Strap { a, b, rt } = e {
-                        if *rt >= RT_OPEN || !root.contains_key(&**a) && !root.contains_key(&**b) {
-                            continue;
-                        }
-                        changed |= mark(a, root);
-                        changed |= mark(b, root);
-                        let (ra, rb) = (find(root, a).unwrap(), find(root, b).unwrap());
-                        if ra != rb {
-                            let (lo, hi) = if ra < rb { (ra, rb) } else { (rb, ra) };
-                            root.insert(hi, lo);
-                            changed = true;
-                        }
-                    }
-                }
-                if !changed {
-                    break;
-                }
-                any = true;
-            }
-            any
-        };
-        // A flat net is a supply when any of its names is (at any depth): spread
-        // the supply marks through instance pins, up and down, to a fixpoint.
-        let mut roots: FxHashMap<&str, FxHashMap<String, String>> = FxHashMap::default();
-        for &m in &order {
-            if let Some((ports, elems)) = elems_of(m) {
-                roots.insert(m, seed(ports, elems));
-            }
-        }
-        loop {
+        let straps = |elems: &[Elem], root: &mut FxHashMap<String, String>| loop {
             let mut changed = false;
-            for &m in &order {
-                let Some((_, elems)) = elems_of(m) else { continue };
-                if let Some(r) = roots.get_mut(m) {
-                    changed |= straps(elems, r);
-                }
-                for e in elems {
-                    let Elem::Inst { nodes, master, .. } = e else { continue };
-                    let Some(c) = self.subckts.get(&**master) else { continue };
-                    if cfg.is_blackbox(master) || !roots.contains_key(&**master) {
+            for e in elems {
+                if let Elem::Strap { a, b, rt } = e {
+                    if *rt >= RT_OPEN || !root.contains_key(&**a) && !root.contains_key(&**b) {
                         continue;
                     }
-                    for (k, n) in nodes.iter().enumerate().take(c.ports.len()) {
-                        let p = &*c.ports[k];
-                        let up = roots[&**master].contains_key(p);
-                        let here = roots[m].contains_key(&**n);
-                        if up && !here {
-                            changed |= mark(n, roots.get_mut(m).unwrap());
-                        } else if here && !up {
-                            changed |= mark(p, roots.get_mut(&**master).unwrap());
-                        }
+                    changed |= mark(a, root);
+                    changed |= mark(b, root);
+                    let (ra, rb) = (find(root, a).unwrap(), find(root, b).unwrap());
+                    if ra != rb {
+                        let (lo, hi) = if ra < rb { (ra, rb) } else { (rb, ra) };
+                        root.insert(hi, lo);
+                        changed = true;
                     }
                 }
             }
             if !changed {
                 break;
             }
+        };
+        // A net is a supply when its original name is (the name where it is
+        // made: the top's ports and nets, a cell's own nets, `.GLOBAL`s): a
+        // cell port is a supply where every instance connects it to one.
+        // Parents first: (name -> root) per master and its ports' flags.
+        let mut roots: FxHashMap<&str, FxHashMap<String, String>> = FxHashMap::default();
+        let mut ports_sup: FxHashMap<String, Vec<bool>> = FxHashMap::default();
+        for &m in order.iter().rev() {
+            let Some((ports, elems)) = elems_of(m) else { continue };
+            if !m.is_empty() && cfg.is_blackbox(m) {
+                continue;
+            }
+            let flags: Vec<bool> = if top.as_deref() == Some(m) || m.is_empty() {
+                ports.iter().map(|p| cfg.is_supply(p)).collect()
+            } else {
+                ports_sup.get(m).cloned().unwrap_or_else(|| vec![false; ports.len()])
+            };
+            let is_port: crate::fx::FxHashSet<&str> = ports.iter().map(|p| &**p).collect();
+            let mut root: FxHashMap<String, String> = FxHashMap::default();
+            for (p, &f) in ports.iter().zip(&flags) {
+                if f {
+                    mark(p, &mut root);
+                }
+            }
+            let own = |n: &str| !is_port.contains(n) && cfg.is_supply(n);
+            for e in elems {
+                match e {
+                    Elem::Dev { nodes, .. } | Elem::Inst { nodes, .. } => {
+                        for n in nodes {
+                            if own(n) {
+                                mark(n, &mut root);
+                            }
+                        }
+                    }
+                    Elem::Strap { a, b, .. } => {
+                        for n in [a, b] {
+                            if own(n) {
+                                mark(n, &mut root);
+                            }
+                        }
+                    }
+                }
+            }
+            straps(elems, &mut root);
+            for e in elems {
+                let Elem::Inst { nodes, master, .. } = e else { continue };
+                let Some(c) = self.subckts.get(&**master) else { continue };
+                if cfg.is_blackbox(master) {
+                    continue;
+                }
+                let here: Vec<bool> = (0..c.ports.len()).map(|k| nodes.get(k).is_some_and(|n| root.contains_key(&**n))).collect();
+                match ports_sup.get_mut(&**master) {
+                    Some(v) => v.iter_mut().zip(&here).for_each(|(a, b)| *a &= *b),
+                    None => {
+                        ports_sup.insert(master.to_string(), here);
+                    }
+                }
+            }
+            roots.insert(m, root);
         }
         let mut global: FxHashMap<String, u8> = FxHashMap::default();
         // subtree bits per master port (bottom-up)
@@ -1679,7 +1669,7 @@ impl Library {
             let table: FxHashMap<String, u8> = l.root.keys().map(|n| (n.clone(), total(n))).collect();
             nets.insert(m.to_string(), table);
         }
-        RailMasks { nets, global }
+        RailMasks { nets, global, ports: ports_sup }
     }
 
     /// The masters under `top` in post order (children first), `top` last;
@@ -1727,8 +1717,12 @@ impl Library {
     /// and a child's known rail port gives it to the parent net. A gate cell
     /// alone (NAND2 with equal sizing) cannot orient its polarity classes; its
     /// instances in a parent that can tell VDD from VSS can. First value wins.
-    /// Only supply-named nets on both sides (a signal port tied high is not a rail).
-    pub fn spread_rails(&self, rails: &mut FxHashMap<String, Vec<(u16, bool)>>, is_supply: &dyn Fn(&str) -> bool) {
+    /// Only supplies on both sides, by original name (`masks`, see
+    /// [`Library::rail_masks`]; a signal port tied high is not a rail).
+    pub fn spread_rails(&self, rails: &mut FxHashMap<String, Vec<(u16, bool)>>, masks: &RailMasks) {
+        let empty = FxHashMap::default();
+        let sup_net = |owner: Option<&str>, n: &str| masks.nets.get(owner.unwrap_or("")).unwrap_or(&empty).contains_key(n);
+        let sup_port = |m: &str, k: usize| masks.ports.get(m).and_then(|v| v.get(k)).copied().unwrap_or(false);
         for _ in 0..64 {
             let mut changed = false;
             let mut owners: Vec<(Option<&str>, &Vec<Elem>)> = self.order.iter().filter_map(|n| self.subckts.get(n).map(|s| (Some(n.as_str()), &s.elems))).collect();
@@ -1761,7 +1755,7 @@ impl Library {
                         let have = rails.get(&**master);
                         let cports = self.subckts.get(&**master).map(|c| c.ports.as_slice()).unwrap_or(&[]);
                         for (k, x) in nodes.iter().enumerate() {
-                            if !is_supply(x) || !cports.get(k).is_some_and(|p| is_supply(p)) {
+                            if k >= cports.len() || !sup_net(name, x) || !sup_port(master, k) {
                                 continue;
                             }
                             if let Some(&h) = known.get(&**x) {
@@ -1774,7 +1768,7 @@ impl Library {
                 }
                 if let Some(n) = name {
                     for (k, p) in self.subckts[n].ports.iter().enumerate() {
-                        if !is_supply(p) {
+                        if !sup_net(name, p) {
                             continue;
                         }
                         if let Some(&h) = known.get(&**p) {
@@ -1932,6 +1926,14 @@ impl Library {
     /// contents absent). Pure-strap cells (EM) are always expanded, and so is the
     /// whole subtree of an instance whose master matches a config `open` rule.
     pub fn flatten_with(&self, top: Option<&str>, cfg: &Config, open: &dyn Fn(&str, &str, &[&str]) -> Open) -> Result<Flat, String> {
+        self.flatten_level(top, cfg, open, None)
+    }
+
+    /// Like `flatten_with`; a net is a supply by its original name (where it is
+    /// made), so a cell built alone takes which of its ports are supplies from
+    /// its instances: `port_sup` ([`RailMasks::ports`]), or, if `None`, the
+    /// ports' own names (the top of a run).
+    pub fn flatten_level(&self, top: Option<&str>, cfg: &Config, open: &dyn Fn(&str, &str, &[&str]) -> Open, port_sup: Option<&[bool]>) -> Result<Flat, String> {
         let mut f = Flat::default();
         let mut names: FxHashMap<String, u32> = FxHashMap::default();
         let top_sub: Subckt;
@@ -1940,9 +1942,9 @@ impl Library {
         match &top_name {
             Some(t) => {
                 top_sub = self.subckts.get(t).ok_or(format!("top {t} not found"))?.clone();
-                for p in &top_sub.ports {
+                for (k, p) in top_sub.ports.iter().enumerate() {
                     let id = new_net(&mut f, &mut names, p);
-                    if cfg.is_supply(p) {
+                    if port_sup.map_or_else(|| cfg.is_supply(p), |v| v.get(k).copied().unwrap_or(false)) {
                         f.is_supply[id as usize] = true;
                     }
                     map.insert(p.clone(), id);
@@ -1988,8 +1990,8 @@ impl Library {
         // nets local to this instance: `prefix + name` is unique to it, so they
         // need no global name lookup (one string per net, not one per pin)
         let local: std::cell::RefCell<FxHashMap<&'s str, u32>> = Default::default();
-        // a net's supply flag is set once, when the net is made here (ports were
-        // marked by the parent: by its own name there, or this port's name)
+
+
         let get = |f: &mut Flat, names: &mut FxHashMap<String, u32>, n: &'s str| -> u32 {
             if let Some(&id) = local.borrow().get(n) {
                 return id;
@@ -2053,26 +2055,16 @@ impl Library {
                             continue;
                         }
                     };
-                    // per master once: rule answers and which ports are supply-named
+                    // per master once: rule answers
                     let known = sup.borrow().master.get(&**master).cloned();
-                    let (std_type, blackbox, open_rule, sup_ports) = known.unwrap_or_else(|| {
-                        let v = (
-                            cfg.std_cell_type(master).map(str::to_string),
-                            cfg.is_blackbox(master),
-                            cfg.is_open(master),
-                            std::rc::Rc::new(m.ports.iter().map(|p| cfg.is_supply(p)).collect::<Vec<bool>>()),
-                        );
+                    let (std_type, blackbox, open_rule) = known.unwrap_or_else(|| {
+                        let v = (cfg.std_cell_type(master).map(str::to_string), cfg.is_blackbox(master), cfg.is_open(master));
                         sup.borrow_mut().master.insert(master.to_string(), v.clone());
                         v
                     });
-                    let mut ids: Vec<u32> = Vec::with_capacity(nodes.len());
-                    for (k, n) in nodes.iter().enumerate() {
-                        let id = get(f, names, n);
-                        if sup_ports[k] {
-                            f.is_supply[id as usize] = true;
-                        }
-                        ids.push(id);
-                    }
+                    // a port's own name does not make the net a supply (the
+                    // net's original name, outside, decides)
+                    let ids: Vec<u32> = nodes.iter().map(|n| get(f, names, n)).collect();
                     let path = format!("{prefix}{name}");
                     f.instances.push(Instance {
                         path: path.clone(),
@@ -2113,9 +2105,8 @@ impl Library {
 #[derive(Default)]
 struct Memo {
     supply: FxHashMap<String, bool>,
-    /// master -> (std cell type, black box, `open` rule, supply-named ports)
-    #[allow(clippy::type_complexity)]
-    master: FxHashMap<String, (Option<String>, bool, bool, std::rc::Rc<Vec<bool>>)>,
+    /// master -> (std cell type, black box, `open` rule)
+    master: FxHashMap<String, (Option<String>, bool, bool)>,
 }
 
 /// Merge nets joined by closed straps and renumber densely.
