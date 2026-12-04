@@ -336,10 +336,12 @@ impl Structure {
         // Loop structure is computed on *logic* edges only: edges leaving an analog
         // node (RC / loop-filter node, opaque or diode-connected CCC) are cut. They
         // still count for clock-influence reachability (PLL detection).
+        // (and at nets a flat build puts in an opaque CCC through closed
+        // children or outside this cell: `Circuit::hint_analog`)
         let analog = ckt.analog_nets();
         let adj: Vec<Vec<u32>> = (0..nn)
             .map(|n| {
-                if analog[n] {
+                if analog[n] || ckt.hint_analog.get(n).copied().unwrap_or(false) {
                     return vec![];
                 }
                 let mut v: Vec<u32> =

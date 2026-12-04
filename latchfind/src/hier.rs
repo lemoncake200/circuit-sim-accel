@@ -357,8 +357,9 @@ pub struct Hier<'a> {
     passive: std::cell::RefCell<FxHashMap<String, bool>>,
     /// Summary edges per master (see `box_edges`).
     medges: std::cell::RefCell<FxHashMap<String, std::rc::Rc<MasterEdges>>>,
-    /// (master, context, ports that reach a latch control outside) -> result
-    memo: FxHashMap<(String, Ctx, Vec<u16>), usize>,
+    /// (master, context, ports that reach a latch control outside, ports on
+    /// an opaque CCC outside) -> result
+    memo: FxHashMap<(String, Ctx, Vec<u16>, Vec<u16>), usize>,
     results: Vec<CellResult>,
     include_unclocked: bool,
     want_report: bool,
@@ -720,14 +721,16 @@ impl<'a> Hier<'a> {
             }
         }
         let specs = clocks.to_vec();
-        h.top = h.cell(top, FxHashSet::default(), vec![], &|ckt: &Circuit| {
+        h.top = h.cell(top, FxHashSet::default(), vec![], vec![], &|ckt: &Circuit| {
             Seeds::from_specs(ckt, &specs).map_err(|e| format!("{e} (with --hier, --clock names a net of the top cell)"))
         })?;
         Ok(h)
     }
 
-    fn child(&mut self, master: &str, ctx: &Ctx, ctrl_out: Vec<u16>) -> Result<usize, String> {
-        let key = (master.to_string(), ctx.clone(), ctrl_out);
+    /// `opaque_in`: ports on a net that a flat build puts in an opaque CCC
+    /// outside (see `Circuit::hint_analog`).
+    fn child(&mut self, master: &str, ctx: &Ctx, ctrl_out: Vec<u16>, opaque_in: Vec<u16>) -> Result<usize, String> {
+        let key = (master.to_string(), ctx.clone(), ctrl_out, opaque_in);
         if let Some(&r) = self.memo.get(&key) {
             return Ok(r);
         }
@@ -735,7 +738,7 @@ impl<'a> Hier<'a> {
         let data0: FxHashSet<String> =
             ctx.iter().filter_map(|(_, c)| if let PortCtx::Clock { slot, from_data: true, .. } = c { Some(format!("@{slot}")) } else { None }).collect();
         let ctx2 = ctx.clone();
-        let r = self.cell(Some(master), data0, key.2.clone(), &move |ckt: &Circuit| {
+        let r = self.cell(Some(master), data0, key.2.clone(), key.3.clone(), &move |ckt: &Circuit| {
             let mut s = Seeds { roots: (0..nslots).map(|i| format!("@{i}")).collect(), ..Default::default() };
             for &(k, c) in &ctx2 {
                 let Some(&n) = ckt.flat.top_ports.get(k as usize) else {
@@ -771,6 +774,8 @@ impl<'a> Hier<'a> {
         mut data_roots: FxHashSet<String>,
         // ports whose net reaches a latch control outside (see `LevelHook::ctrl_only`)
         ctrl_out: Vec<u16>,
+        // ports on a net of an opaque CCC outside (see `child`)
+        opaque_in: Vec<u16>,
         base: &dyn Fn(&Circuit) -> Result<Seeds, String>,
     ) -> Result<usize, String> {
         self.stats.cells += 1;
@@ -814,7 +819,26 @@ impl<'a> Hier<'a> {
             self.stats.max_devices = self.stats.max_devices.max(flat.devices.len());
             self.stats.max_nets = self.stats.max_nets.max(flat.net_names.len());
             let hints = summary::level_hints(&flat, &self.sums, master.and_then(|m| self.sums.get(m)), &self.chan_ports);
-            let ckt = Circuit::build_hinted(flat, self.cfg, self.cache, &hints);
+            let mut ckt = Circuit::build_hinted(flat, self.cfg, self.cache, &hints);
+            // nets a flat build puts in a CCC too large to tabulate through
+            // closed children (sense amps on a shared drive node): analog here
+            // too, and no reason to expand those children (see `wanted_opens`)
+            {
+                let mut port = vec![false; ckt.flat.net_names.len()];
+                for &n in &ckt.flat.top_ports {
+                    port[n as usize] = true;
+                }
+                let top = master.is_none();
+                ckt.hint_analog = summary::opaque_hint(&ckt, &self.sums, &|n| port[n as usize], &|n| !top && port[n as usize]);
+                for &k in &opaque_in {
+                    if let Some(&n) = ckt.flat.top_ports.get(k as usize) {
+                        if ckt.hint_analog.is_empty() {
+                            ckt.hint_analog = vec![false; ckt.flat.net_names.len()];
+                        }
+                        ckt.hint_analog[n as usize] = true;
+                    }
+                }
+            }
             for &g in &ckt.unknown_rail_gates {
                 self.stats.unknown_rail_gates.insert(format!("{name}/{}", ckt.flat.name(g)));
             }
@@ -1146,7 +1170,7 @@ impl<'a> Hier<'a> {
     fn probe_pol(&mut self, master: &str, co: Vec<u16>, a: u16, b: u16) -> Result<crate::circuit::Pol, String> {
         use crate::circuit::Pol;
         let ctx: Ctx = vec![(a, PortCtx::Clock { slot: 0, phase: Some(true), dynamic: false, pre: None, from_data: false })];
-        let r = self.child(master, &ctx, co)?;
+        let r = self.child(master, &ctx, co, vec![])?;
         self.stats.probed += 1;
         Ok(match self.results[r].outputs.iter().find(|o| o.0 == b).map(|o| &o.1) {
             Some(PortOut::Clock { root: RootRef::Ctx(0), phase: Some(true), .. }) => Pol::Pos,
@@ -1205,6 +1229,7 @@ impl<'a> Hier<'a> {
             }
         }
         let small = |i: usize| self.sizes.get(&f.instances[i].master).is_some_and(|&n| n <= OPEN_LIMIT);
+        let opaque = |n: u32| ckt.hint_analog.get(n as usize).copied().unwrap_or(false);
         // nets with exactly one complete static gate output on them (a closed
         // child's port, or a gate of this level) and no other device to a rail:
         // every pass device leaving such a net is cut there in a flat build too,
@@ -1285,7 +1310,20 @@ impl<'a> Hier<'a> {
         // loops through closed children (their summary `reach` pairs, any polarity:
         // an XOR in a ring has no fixed parity) that a clock touches or reaches
         let adj = summary::reach_graph(ckt, &self.sums);
-        let comps = crate::analysis::tarjan(&adj);
+        // loops are cut at nets of an opaque CCC (as loop structure is, see
+        // `Circuit::analog_nets`): a ring through one is not made whole by
+        // expanding, the CCC stays opaque
+        let comps = if ckt.hint_analog.is_empty() {
+            crate::analysis::tarjan(&adj)
+        } else {
+            let mut cut = adj.clone();
+            for (n, v) in cut.iter_mut().enumerate().take(nn) {
+                if opaque(n as u32) {
+                    v.clear();
+                }
+            }
+            crate::analysis::tarjan(&cut)
+        };
         // (past the nets: hub nodes of large children, see `summary::reach_graph`)
         let mut comp = vec![u32::MAX; adj.len()];
         for (k, c) in comps.iter().enumerate() {
@@ -1666,7 +1704,21 @@ impl<'a> Hier<'a> {
                 } else {
                     inst.ports.iter().enumerate().filter(|&(_, &(_, p))| !sup[p as usize] && ctrl[p as usize]).map(|(k, _)| k as u16).collect()
                 };
-                let r = self.child(&master, &ctx, co)?;
+                // ports on a net of an opaque CCC here, except plain pass
+                // inputs (a flop's D through a TG): the storage behind one is
+                // analyzed as driven from that net, not as part of its CCC
+                let op: Vec<u16> = if ckt.hint_analog.is_empty() {
+                    vec![]
+                } else {
+                    let pass = self.sums.get(&master).map(|s| s.pass_in.as_slice()).unwrap_or(&[]);
+                    inst.ports
+                        .iter()
+                        .enumerate()
+                        .filter(|&(k, &(_, p))| ckt.hint_analog[p as usize] && !pass.contains(&(k as u16)))
+                        .map(|(k, _)| k as u16)
+                        .collect()
+                };
+                let r = self.child(&master, &ctx, co, op)?;
                 // the child's port values, in this level's roots
                 for (k, po) in self.results[r].outputs.clone() {
                     // a context port comes back as it went in

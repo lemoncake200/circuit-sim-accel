@@ -105,6 +105,12 @@ pub struct Circuit {
     /// Supply nets on a MOS gate whose rail value (high / low) no source or
     /// bulk use decides: those devices are evaluated as unknown.
     pub unknown_rail_gates: Vec<u32>,
+    /// Nets of this level that a flat build puts in a CCC too large to
+    /// tabulate, known from closed children's channel groups (see
+    /// `summary::opaque_hint`) or from the parent (a port on such a net);
+    /// empty when there are none. Loop structure is cut there, as at the
+    /// analog nets of an opaque CCC of this level (see `Structure::new`).
+    pub hint_analog: Vec<bool>,
 }
 
 /// Warning text for supplies on MOS gates with an undecided rail value.
@@ -713,6 +719,7 @@ impl Circuit {
             self_loops: FxHashSet::default(),
             static_driver: driver,
             unknown_rail_gates,
+            hint_analog: vec![],
         };
         ckt.build_tables_and_edges(cache);
         ckt

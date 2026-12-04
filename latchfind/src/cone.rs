@@ -97,7 +97,7 @@ pub fn run(
 
 const STATE_MAGIC: &[u8; 4] = b"LFS1";
 /// Bump when the summary rules change (old files are then ignored).
-const STATE_VERSION: u32 = 10; // 10: unknown_gates
+const STATE_VERSION: u32 = 11; // 10: unknown_gates, 11: chan_groups, drv_ports
 
 impl ConeState {
     pub fn save(&self, path: &str) -> std::io::Result<()> {
@@ -141,6 +141,20 @@ impl ConeState {
             for n in &s.unknown_gates {
                 w.write_all(&(n.len() as u32).to_le_bytes())?;
                 w.write_all(n.as_bytes())?;
+            }
+            w.write_all(&(s.chan_groups.len() as u32).to_le_bytes())?;
+            for g in &s.chan_groups {
+                for v in [&g.nodes, &g.gates] {
+                    w.write_all(&(v.len() as u32).to_le_bytes())?;
+                    for &a in v {
+                        w.write_all(&a.to_le_bytes())?;
+                    }
+                }
+                w.write_all(&g.internal.to_le_bytes())?;
+            }
+            w.write_all(&(s.drv_ports.len() as u32).to_le_bytes())?;
+            for &a in &s.drv_ports {
+                w.write_all(&a.to_le_bytes())?;
             }
         }
         w.flush()
@@ -199,7 +213,25 @@ impl ConeState {
                     let len = r.u32()? as usize;
                     unknown_gates.push(String::from_utf8(r.take(len)?.to_vec()).map_err(|_| ())?);
                 }
-                st.summaries.insert(h, CellSummary { osc, paths, reach, rails, static_out, pass_in, ctrl_in, comb_reach, unknown_gates });
+                let mut chan_groups = vec![];
+                for _ in 0..r.u32()? {
+                    let mut g = [vec![], vec![]];
+                    for v in &mut g {
+                        for _ in 0..r.u32()? {
+                            v.push(r.u16()?);
+                        }
+                    }
+                    let [nodes, gates] = g;
+                    chan_groups.push(crate::summary::ChanGroup { nodes, gates, internal: r.u16()? });
+                }
+                let mut drv_ports = vec![];
+                for _ in 0..r.u32()? {
+                    drv_ports.push(r.u16()?);
+                }
+                st.summaries.insert(
+                    h,
+                    CellSummary { osc, paths, reach, rails, static_out, pass_in, ctrl_in, comb_reach, unknown_gates, chan_groups, drv_ports },
+                );
             }
             Ok(st)
         };
