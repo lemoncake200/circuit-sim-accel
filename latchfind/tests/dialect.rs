@@ -33,6 +33,8 @@ fn run(file: &str) -> (Vec<String>, Vec<String>, String) {
 
 #[test]
 fn same_circuit_in_other_syntax() {
+    let crlf = std::fs::read(format!("{}crlf.cdl", dir())).unwrap();
+    assert!(crlf.starts_with("\u{feff}".as_bytes()) && crlf.windows(2).any(|w| w == b"\r\n"), "crlf.cdl lost its CRLF / BOM");
     let (base, base_h, w) = run("base.cdl");
     assert_eq!(base.len(), 3, "{base:#?}");
     assert_eq!(base, base_h);
