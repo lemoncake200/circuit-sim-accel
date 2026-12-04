@@ -13,6 +13,12 @@ use std::sync::Arc;
 use crate::fx::{FxHashMap, FxHashSet};
 
 pub const MAX_CCC_INPUTS: usize = 14;
+/// An untabulated CCC with more input x output pairs than this gets its
+/// influence edges through one added hub net (inputs -> hub -> outputs) instead
+/// of one edge per pair: a sense-amp strip whose local IO switches join every
+/// strip of a mat column through the main IO lines is one CCC of thousands of
+/// inputs and outputs, and the pairs grew with the square of the subarray count.
+pub const OPAQUE_HUB_PAIRS: usize = 1 << 16;
 /// A path must be this many times stronger to win a fight (ratioed logic).
 pub const RATIO: f64 = 2.0;
 /// Strength of a resistor from a rail into a CCC: weaker than any MOS.
@@ -898,13 +904,9 @@ impl Circuit {
         let cc = &self.cccs[c];
         let k = cc.inputs.len();
         if k > MAX_CCC_INPUTS {
-            let mut edges = vec![];
-            for ii in 0..k {
-                for oi in 0..cc.outputs.len() {
-                    edges.push((ii as u16, oi as u16, Pol::Unk, false));
-                }
-            }
-            return Shape { table: None, edges, z_outs: vec![], self_outs: vec![] };
+            // influence edges are made in `build_tables_and_edges` (all pairs, or
+            // through a hub net when there are many)
+            return Shape { table: None, edges: vec![], z_outs: vec![], self_outs: vec![] };
         }
         let outs: Vec<usize> = cc.outputs.iter().map(|o| cc.local[o]).collect();
         let no = outs.len();
@@ -957,6 +959,7 @@ impl Circuit {
     fn build_tables_and_edges(&mut self, cache: &mut CccCache) {
         let mut tables = Vec::with_capacity(self.cccs.len());
         let mut edges = vec![];
+        let mut hubs: Vec<usize> = vec![];
         for c in 0..self.cccs.len() {
             let sig = self.signature(c);
             let shape = match cache.get(&sig) {
@@ -974,10 +977,45 @@ impl Circuit {
             for &oi in &shape.self_outs {
                 self.self_loops.insert(cc.outputs[oi as usize]);
             }
-            for &(ii, oi, pol, weak) in &shape.edges {
-                edges.push(Edge { from: cc.inputs[ii as usize], to: cc.outputs[oi as usize], pol, weak });
+            if shape.table.is_none() {
+                // untabulated: every input may influence every output
+                if cc.inputs.len() * cc.outputs.len() > OPAQUE_HUB_PAIRS {
+                    hubs.push(c);
+                } else {
+                    for &i in &cc.inputs {
+                        for &o in &cc.outputs {
+                            edges.push(Edge { from: i, to: o, pol: Pol::Unk, weak: false });
+                        }
+                    }
+                }
+            } else {
+                for &(ii, oi, pol, weak) in &shape.edges {
+                    edges.push(Edge { from: cc.inputs[ii as usize], to: cc.outputs[oi as usize], pol, weak });
+                }
             }
             tables.push(shape.table.clone());
+        }
+        // hub nets past the netlist's nets: analog members of their CCC (so no
+        // loop closes through them), never supplies, no rail
+        for &c in &hubs {
+            let h = self.flat.net_names.len() as u32;
+            let cc = &self.cccs[c];
+            let name = format!("{}#opaque_hub", self.flat.net_names[cc.outputs[0] as usize]);
+            self.flat.net_names.push(name);
+            self.flat.is_supply.push(false);
+            self.rail.push(None);
+            self.gate_used.push(false);
+            self.ccc_of.push(Some(c));
+            self.can_be_z.push(false);
+            self.static_driver.push(false);
+            self.out_adj.push(vec![]);
+            self.in_adj.push(vec![]);
+            for &i in &cc.inputs {
+                edges.push(Edge { from: i, to: h, pol: Pol::Unk, weak: false });
+            }
+            for &o in &cc.outputs {
+                edges.push(Edge { from: h, to: o, pol: Pol::Unk, weak: false });
+            }
         }
         let n_logic = edges.len();
         for &(hub, inst) in &self.flat.blackboxes {
