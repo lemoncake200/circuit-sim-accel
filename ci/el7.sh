@@ -79,9 +79,11 @@ done
 
 echo "--- smoke: release binaries on a test netlist"
 nl="$root/latchfind/tests/netlists/cells.cdl $root/amsplan/tests/netlists/pipeline.cdl"
-"$root/latchfind/target/release/latchfind" $nl --top TOP --clock CK --report | tail -5
+# P / N come only from the model rules (the test netlists use pch / nch)
+rules=$root/amsplan/tests/netlists/models.rules
+"$root/latchfind/target/release/latchfind" $nl --top TOP --clock CK --config "$rules" --report | tail -5
 "$root/amsplan/target/release/amsplan" analyze $(for f in $nl; do printf -- '--netlist %s ' "$f"; done) \
-    --top TOP --clock CK | head -5
+    --top TOP --clock CK --rules "$rules" | head -5
 "$root/amsplan/target/release/mlsweb" --help | head -1
 
 echo "--- package"
