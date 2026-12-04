@@ -28,6 +28,11 @@ pub struct AnalyzeRequest {
     /// Optional latchfind rules file (`supply = ...`, `nmos = ...`); empty = defaults.
     #[serde(default)]
     pub rules: String,
+    /// Read masters without a definition or a rule as black boxes. Off (the
+    /// default): stop before the analysis with the list of such masters and a
+    /// rules-file stub (`latchfind --check`).
+    #[serde(default)]
+    pub allow_undefined: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -118,6 +123,9 @@ impl Session {
         };
         let lib = cdl::parse_all(&texts, &cfg)?;
         cdl::print_warnings(&lib.warnings, 40);
+        if let Some(w) = cdl::gate_undefined(&lib, top, &cfg, req.allow_undefined)? {
+            eprintln!("[netlist] warning: {w}");
+        }
         let flat = lib.flatten(top, &cfg)?;
         drop(texts);
         let ckt = Circuit::build(flat, &cfg);

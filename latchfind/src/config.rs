@@ -14,7 +14,20 @@
 //! std_cell       = SG_.*              # untyped standard cell
 //! blackbox       = ARRAY_.*|ANA_.*    # subckts not flattened (cell arrays, analog macros)
 //! open           = PLL_.*|DLL_.*      # --cone: always expand (clocks generated behind storage)
+//! short:t1,t3    = RSW.*              # custom cells: these pins are one net (rest not connected)
+//! cut            = DUMMY_.*           # custom cells: not connected at all
+//! switch         = EM.*               # custom cells: R / Rt / res / resistance >= 10T open, else short
+//! switch:1,3     = EMSEL.*            # ... between these pins (name or 1-based position)
 //! ```
+//!
+//! Cell rules (`short`, `cut`, `switch`) apply to every instance of a matching
+//! master, defined or not; the instance's contents are not used. Pins are the
+//! master's port names, or 1-based positions on the instance line; without a
+//! pin list, `short` joins all pins and `switch` needs exactly two. A `switch`
+//! takes its resistance from the instance line, else from the master's
+//! parameter default. See `cdl::Library::apply_cells`. A master that is neither
+//! defined nor covered by a rule makes the tools stop and list it with a stub of
+//! these lines (`latchfind --check`), unless `--allow-undefined` is given.
 //!
 //! A black-boxed instance is not flattened. Its ports are tied to one hub net
 //! by influence-only edges: PLL / clock reachability passes through it, but it
@@ -46,6 +59,24 @@ pub struct Config {
     /// `--cone` mode: subckts always expanded (e.g. PLL/DLL, whose output clock
     /// is generated behind storage and is not reached by clock propagation).
     pub open: Vec<Regex>,
+    /// Custom cells: `short` / `cut` / `switch` rules, first match wins.
+    pub cells: Vec<CellRule>,
+}
+
+/// What a custom cell is (see the module doc).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CellKind {
+    Short,
+    Cut,
+    Switch,
+}
+
+#[derive(Debug, Clone)]
+pub struct CellRule {
+    pub kind: CellKind,
+    /// port names or 1-based positions; empty = default (see the module doc)
+    pub pins: Vec<String>,
+    pub re: Regex,
 }
 
 fn whole(p: &str) -> Result<Regex, String> {
@@ -54,7 +85,7 @@ fn whole(p: &str) -> Result<Regex, String> {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { supply: vec![whole("[Vv].*").unwrap()], nmos: vec![], pmos: vec![], std_cell: vec![], blackbox: vec![], res: vec![], cap: vec![], open: vec![] }
+        Config { supply: vec![whole("[Vv].*").unwrap()], nmos: vec![], pmos: vec![], std_cell: vec![], blackbox: vec![], res: vec![], cap: vec![], open: vec![], cells: vec![] }
     }
 }
 
@@ -78,6 +109,19 @@ impl Config {
                 "cap" => c.cap.push(re),
                 "open" => c.open.push(re),
                 k if k.starts_with("std_cell.") => c.std_cell.push((k["std_cell.".len()..].to_string(), re)),
+                k if ["short", "cut", "switch"].contains(&k.split(':').next().unwrap_or("").trim()) => {
+                    let (kind, pins) = k.split_once(':').unwrap_or((k, ""));
+                    let kind = match kind.trim() {
+                        "short" => CellKind::Short,
+                        "cut" => CellKind::Cut,
+                        _ => CellKind::Switch,
+                    };
+                    let pins: Vec<String> = pins.split([',', ' ']).map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).collect();
+                    if kind == CellKind::Cut && !pins.is_empty() {
+                        return Err(format!("line {}: cut takes no pin list", no + 1));
+                    }
+                    c.cells.push(CellRule { kind, pins, re });
+                }
                 other => return Err(format!("line {}: unknown key {other}", no + 1)),
             }
         }
@@ -105,6 +149,11 @@ impl Config {
 
     pub fn is_open(&self, subckt: &str) -> bool {
         self.open.iter().any(|r| r.is_match(subckt))
+    }
+
+    /// The first custom-cell rule matching a master name.
+    pub fn cell_rule(&self, master: &str) -> Option<&CellRule> {
+        self.cells.iter().find(|r| r.re.is_match(master))
     }
 
     pub fn is_blackbox(&self, subckt: &str) -> bool {

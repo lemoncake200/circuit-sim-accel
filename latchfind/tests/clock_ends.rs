@@ -57,12 +57,19 @@ fn run(net: &str, rules: &str) -> ((usize, Vec<String>), (usize, Vec<String>)) {
 
 #[test]
 fn undefined_resistor_cell_cuts_the_clock_and_is_named() {
+    // the undefined cell is read as a black box (what the tools do with
+    // --allow-undefined; by default they stop and list it): the clock stops there (an
+    // end), and the undriven output ckr becomes BBOX_ckr, so the latch is
+    // still listed as a low-confidence candidate (review blackbox_clock)
     let ((n, e), (hn, he)) = run(RSW, "nmos = nch_.*\npmos = pch_.*\n");
-    assert_eq!((n, hn), (0, 0));
-    assert_eq!(e.len(), 1, "{e:?}");
+    assert_eq!((n, hn), (1, 1));
+    // (the second end: BBOX_ckr makes the other undriven pin, sns, a BBOX root
+    // too, which stops at XR2)
+    assert!(e.len() == 2 && e[1].starts_with("sns: goes into XS/XR2"), "{e:?}");
     assert!(e[0].starts_with("CK (0 step(s) from the root): goes into XS/XR1 (rppoly), an undefined"), "{e:?}");
-    assert_eq!(he.len(), 1, "{he:?}");
-    assert!(he[0].starts_with("CK: XS/t1: goes into XS/XR1 (rppoly), an undefined") && he[0].ends_with("[in RSW]"), "{he:?}");
+    // `--hier` expands the small RSW into TOP (its contents are black boxes)
+    assert_eq!(he.len(), 2, "{he:?}");
+    assert!(he[0].starts_with("CK: CK (0 step(s) from the root): goes into XS/XR1 (rppoly), an undefined") && he[1].starts_with("BBOX_sns: sns:"), "{he:?}");
     // with a `res` rule the resistors connect and the latch is found, no ends
     let ((n, e), (hn, he)) = run(RSW, "nmos = nch_.*\npmos = pch_.*\nres = rppoly\n");
     assert_eq!((n, hn), (1, 1));

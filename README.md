@@ -102,9 +102,35 @@ cap      = cmim.*|cfmom.*           # ... 커패시터로
 std_cell.INV = SG_INV.*|C_INV.*    # 종류별 standard gate (subckt 이름)
 blackbox = ARRAY_.*|ANA_.*         # flatten하지 않음: cell array, analog macro
 open     = PLL_.*|DLL_.*           # --hier / --cone에서 항상 펼침 (아래 참고)
+short:t1,t3 = RSW.*                # custom cell: 이 pin들을 한 net으로 (나머지 pin은 연결 없음)
+cut      = DUMMY_.*                # custom cell: 아무 데도 연결하지 않음
+switch   = EM.*                    # custom cell(pin 2개): R / Rt / res / resistance가 10T 이상이면 open, 아니면 short
+switch:1,3 = EMSEL.*               # ... 이 두 pin 사이 (pin 이름 또는 1부터 센 위치)
 ```
 
 - `blackbox`: 내용을 보지 않고 port끼리 도달 관계만 남깁니다. amsplan의 영역 탐색도 여기서 멈춥니다.
+- `short` / `cut` / `switch`: 정의가 없거나 내용을 믿을 수 없는 cell(저항 스위치, metal option 등)을 사용자가 정합니다.
+  맞는 master의 모든 instance에 적용하고, 정의가 있어도 내용은 쓰지 않습니다. pin은 master의 port 이름이나 instance 줄의
+  위치(1부터)입니다. 정의 없는 master는 이름이 없으므로 위치로 씁니다. pin 목록이 없으면 `short`는 모든 pin을 묶고
+  `switch`는 pin이 정확히 2개여야 합니다. `switch`의 저항은 instance 줄의 값, 없으면 master의 parameter 기본값입니다.
+  적용하지 못한 instance(없는 pin, 저항 없음)는 그대로 두고 경고합니다.
+
+#### 정의 없는 cell: 먼저 묻습니다
+
+`.SUBCKT` 정의도 규칙도 없는 master가 top 아래에 하나라도 있으면 latchfind / pulsefind / amsplan(GUI, mlsweb 포함)은
+**분석 전에 멈추고** 목록과 규칙 파일 초안을 보여 줍니다 (종료 코드 3). 내용을 모르는 cell을 추측해서 읽으면 clock이 끊기거나
+엉뚱하게 이어져 latch를 조용히 놓칠 수 있기 때문입니다 (이전에는 빈 cell로 읽어 그 cell을 지나는 연결이 끊겼습니다).
+
+```
+latchfind $N --check        # 목록과 초안만 출력 (남은 것이 없으면 종료 코드 0)
+```
+
+목록에는 master마다 instance 줄 수, pin 수, parameter 이름, 첫 instance 줄이 나오고, 이어서 cell마다
+`# blackbox = ..`, `# short:1,2 = ..`, `# switch:1,2 = ..`, `# cut = ..`(pin 2~3개면 `# res` / `# cap`도) 주석 줄이 나옵니다.
+cell마다 맞는 줄 하나의 주석을 풀어 `--config` 파일에 넣거나, 정의가 든 netlist를 추가하면 됩니다.
+`--allow-undefined`를 주면 멈추지 않고 남은 cell을 모두 black box로 읽습니다 (clock이 들어가면 구동원 없는 출력이
+`BBOX_<net>` root가 되고 그 뒤 latch는 review `blackbox_clock`인 저신뢰 후보). GUI에서는 같은 목록이 Analyze 아래에
+나오고 "black box로 읽기" 체크박스가 `--allow-undefined`입니다.
 - `open`: 선택 사항. 항상 펼칠 subckt. `--hier`는 clock이 닿는 PLL(링 VCO)을 이름 규칙 없이 찾지만(합성 테스트 t_pll_sub로 확인), 소자 256개가 넘으면서 clock loop가 지나가는 cell이 경계 메모(`boundary_loop`)로 남으면 여기에 넣어 펼칩니다.
 
 ### 3. latchfind: clock tree와 latch 찾기
@@ -119,6 +145,8 @@ latchfind $N --clock CK --latches latches.jsonl --hier --cache chip.cache --timi
 | 옵션 | 뜻 |
 | --- | --- |
 | `--clock NET` | TOP clock net (반복 가능). `CK_t:CK_c`는 차동 쌍 (root 하나, `CK_c`는 반전) |
+| `--check` | netlist만 읽고 정의도 규칙도 없는 master 목록과 규칙 파일 초안을 출력하고 끝냄 (위 참고) |
+| `--allow-undefined` | 정의도 규칙도 없는 master를 black box로 읽고 계속 (기본은 멈춤; pulsefind도 같음) |
 | `--latches FILE` | clock되는 latch마다 한 줄: `ctrl`(net, root, inverted), `data`, `storage`, `out`, `class`, `transparent_when`, `review` |
 | `--all` | `--latches`에 clock 없는 bistable(SR latch)도 포함 |
 | `--report` | loop / clock 리포트 출력 (`--latches`가 없으면 기본). `(mode: ...)` 표시는 정적 입력(POL/mode pin)에 따라 one-shot과 latch가 바뀌는 loop |
@@ -131,14 +159,13 @@ latchfind $N --clock CK --latches latches.jsonl --hier --cache chip.cache --timi
 
 netlist는 여러 파일로 줄 수 있고 `.INCLUDE` / `.INC`는 읽는 파일 기준 상대 경로로 한 번씩 읽습니다. UTF-8이 아닌 바이트,
 `PARAM:` 뒤 parameter, MOS `M=`(W에 곱함)을 처리합니다. 다음은 멈추지 않고 `[netlist] warning:` 한 줄(개수와 예 하나)을 남깁니다:
-정의되지 않은 subckt, port 수가 다른 instance(위치 순서로 연결), 같은 이름의 subckt 중복(뒤의 정의 사용), 대소문자만 다른
-subckt 이름(이름이 하나뿐이면 그것으로 연결), 자기 자신을 포함하는 재귀 instance(제거), `.ENDS` 누락. 정의가 없는 instance는
-`blackbox` 규칙에 맞으면 black box, 아니면 비어 있는 것으로 봅니다. 정의되지 않은 master가 있으면 경고 목록 맨 앞에 개수와 instance가
-많은 master 5개를 한 줄로 요약합니다(경고가 40줄을 넘어도 보이도록).
+port 수가 다른 instance(black box로 읽음, pin은 위치 순서), 같은 이름의 subckt 중복(뒤의 정의 사용), 대소문자만 다른
+subckt 이름(이름이 하나뿐이면 그것으로 연결), 자기 자신을 포함하는 재귀 instance(제거), `.ENDS` 누락. 정의되지 않은 subckt는
+경고가 아니라 위의 "정의 없는 cell" 목록으로 멈춥니다.
 `XM1 d g s b pmos_model l=..`처럼 `X`로 시작하는 MOS 줄(nettran 형식)은 노드가 4개이고 master가 정의된 subckt가 아니며
 `nmos` / `pmos` 규칙 중 하나에만 맞으면 MOS로 읽고, 몇 개를 그렇게 읽었는지 경고 한 줄로 알립니다. 같은 방식으로 `res` / `cap`
 규칙에 맞는 `X` 줄(노드 2개, 또는 3번째가 substrate인 3개)은 앞의 두 노드 사이 저항 / 커패시터로 읽습니다. 규칙이 없으면 이런
-`X` 줄은 비어 있는 instance가 되어 그 cell을 지나는 연결(예: 저항으로 된 clock 경로)이 끊깁니다. `--hier`가 라운드 한도(64)에 닿은 계층이 있으면 이름과 함께
+`X` 줄의 master도 정의 없는 cell 목록에 올라 실행이 멈춥니다. `--hier`가 라운드 한도(64)에 닿은 계층이 있으면 이름과 함께
 항상 경고합니다.
 
 출력 예 (`--latches`, 한 줄):
@@ -376,10 +403,11 @@ flat과 `--hier` 모두 검사합니다 (테스트 `same_circuit_in_other_syntax
 | 계산할 수 없는 크기, `W` 없는 MOS (`nfin`만 있으면 `nfin × nf`) | 1(또는 fin 수)로 읽고 경고. 그 소자가 낀 강도 비교는 믿을 수 없음 | 같은 테스트 |
 | `D`, `Q`, `L`, `V`, `I`, `E`~`H` 등 다른 소자, `.LIB`, `.CONNECT` 등 지시어 | 읽지 않음. 종류별 개수와 예를 경고 (`.MODEL`, `.OPTION`, `.TEMP`, `.END`는 경고 없음) | 같은 테스트 (`ignored.cdl`) |
 | 형식이 틀린 줄 (노드가 모자란 `M` / `R` / `C`, master 없는 `X`) | 건너뛰고 경고. **이전에는** 한 줄 때문에 전체 실행이 실패 | 단위 테스트 `unread_input_is_warned` |
+| 정의 없는 master (`XS a b c RSW`, `.SUBCKT RSW`가 어디에도 없음) | 분석 전에 멈추고 목록 + 규칙 초안 출력. `short` / `cut` / `switch` / `blackbox` / `res` / `cap` 규칙이나 `--allow-undefined`(black box)로 진행. **이전에는** 빈 cell로 읽어(경고만) 그 cell을 지나는 clock이 끊기고 뒤의 latch를 목록에도 없이 놓침 (이슈 #61의 저항 스위치) | 테스트 `custom_cells.rs` |
 | 중첩 `.SUBCKT` 정의 | 지원하지 않음. 앞 subckt를 닫고(경고), 짝 없는 `.ENDS`도 경고 | 같은 테스트 |
 | `.INCLUDE` 경로의 `$VAR` / `${VAR}` / `~` | 환경 변수로 펼침. 없는 변수는 경고하고 건너뜀 | 단위 테스트 `include_with_env_var` |
 | net 이름 대소문자 (`VDD`와 `vdd`) | 다른 net으로 봄 (Virtuoso 회로도처럼 구분) | 코드 |
-| iterated instance (`XI0<3:0>`를 펼치지 않은 채로 씀), bus 반복(`<*2>A`), 간격 있는 bus(`A<0:6:2>`) | 펼치지 않음. pin 수가 안 맞으면 기존 경고(instance 비움) | 코드 |
+| iterated instance (`XI0<3:0>`를 펼치지 않은 채로 씀), bus 반복(`<*2>A`), 간격 있는 bus(`A<0:6:2>`) | 펼치지 않음. pin 수가 안 맞으면 경고하고 black box로 읽음 | 코드 |
 | amsplan의 analog netlist 추출 (`analog.cdl`) | 위 주석 / `/INV` / `$PINS` / 대소문자 master / `.INCLUDE` / 비 UTF-8을 같은 규칙으로 처리. **이전에는** `+` 앞의 주석 줄에서 이어지는 줄을 놓치고, master 대소문자가 다르면 하위 subckt를 빠뜨림 | 테스트 `cdlindex::dialect` |
 
 실제 칩 CDL로는 이 점검을 하지 않았습니다. 실제 netlist에서는 실행 시작의 `[netlist] warning:` 줄을 먼저 보십시오.

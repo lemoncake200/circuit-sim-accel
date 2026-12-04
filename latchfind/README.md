@@ -21,7 +21,18 @@ cap    = cmim.*|cfmom.*            # X 줄 커패시터
 std_cell.INV   = SG_INV.*|C_INV.*  # 종류별 standard gate (subckt 이름)
 std_cell.NAND2 = SG_ND2.*
 blackbox = ARRAY_.*|ANA_.*         # flatten하지 않음: cell array, analog macro
+short:t1,t3 = RSW.*                # custom cell: 이 pin들을 한 net으로
+cut      = DUMMY_.*                # custom cell: 연결 없음
+switch   = EM.*                    # custom cell: R / Rt / res / resistance >= 10T open, 아니면 short
+switch:1,3 = EMSEL.*               # ... 이 두 pin 사이 (이름 또는 1부터 센 위치)
 ```
+
+Custom cell 규칙(`short` / `cut` / `switch`)은 맞는 master의 모든 instance를 고정된 연결(short strap)로 바꾸거나
+버립니다. 정의가 있어도 내용은 쓰지 않습니다 (`cdl::Library::apply_cells`). 자세한 뜻은 루트 README.
+
+정의도 규칙도 없는 master가 top 아래에 남으면 실행은 분석 전에 멈추고(종료 코드 3) 목록과 규칙 파일 초안을
+출력합니다 (`cdl::Library::undefined_masters`, `cdl::undefined_report`). `--check`는 그 목록만 출력하고,
+`--allow-undefined`는 남은 것을 black box로 읽고 계속합니다.
 
 Black box로 지정한 instance는 flatten하지 않습니다. 그 포트들은 influence-only 간선으로
 hub에 묶입니다 (PLL 도달성은 통과하고, loop를 만들지 않으며, clock을 전파하지 않음).
@@ -68,9 +79,8 @@ Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집�
   d == s면 MOS 커패시터). 이름 규칙만으로 정하며 `XM` 같은 접두는 보지 않습니다. 같은 이름의 subckt가
   있으면(대소문자 무관) 그 subckt를 펼칩니다. 규칙에 맞는데 노드 수가 4가 아니면 경고를 남기고 instance로 둡니다.
 - 같은 방식으로 `res` / `cap` 규칙에 맞는 `X` 줄(노드 2개, 또는 3번째가 substrate인 3개, 위치로 연결)은 앞의 두
-  노드 사이 저항 / 커패시터입니다 (`XR1 a b rppoly l=..`). 규칙이 없으면 정의 안 된 instance로 남아 비어 있고, 그
-  cell을 지나는 연결이 끊깁니다 (예: 저항 스위치 cell 안의 clock 경로, 이슈 #61). 한 master가 여러 규칙에 맞으면
-  경고하고 instance로 둡니다.
+  노드 사이 저항 / 커패시터입니다 (`XR1 a b rppoly l=..`). 규칙이 없으면 정의 없는 master로 목록에 올라 실행이
+  멈춥니다 (위). 한 master가 여러 규칙에 맞으면 경고하고 instance로 둡니다.
 - 커패시터는 net이 떠 있을 수 있을 때만(loop filter, dynamic node) 그 net을 analog로 만듭니다;
   복원되는 logic net(latch 노드, clock 선)에 붙은 cap은 loop를 끊지 않습니다.
 

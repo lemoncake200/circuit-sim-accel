@@ -16,6 +16,7 @@ fn session() -> Session {
         top: "TOP".into(),
         clocks: vec!["CK".into()],
         rules: String::new(),
+        allow_undefined: false,
     })
     .unwrap()
 }
@@ -212,6 +213,7 @@ fn boxed_session() -> Session {
         top: "TOP".into(),
         clocks: vec!["CK".into()],
         rules: format!("{m}/tests/netlists/blackbox.rules"),
+        allow_undefined: false,
     })
     .unwrap()
 }

@@ -103,6 +103,8 @@ pulsefind chip.cdl --top TOP --clock CK --clock WCK --hier --timing > out.jsonl
   Q를 거쳐 D로 오는 것도 재수렴으로 보고 flop 수만 개를 펼쳤습니다 (flop 2만 개 층: 소자 48만 개 층).
   gate cell로 만든 chop(지연 cell + NAND)은 이렇게 한 층에서 보입니다. 그 밖의 자식은 상자로 두고
   자식 문맥마다 한 번 분석합니다 (pulse generator가 자기 cell 안에 있으면 그 cell에서 찾음).
+- 정의도 규칙도 없는 cell이 있으면 latchfind와 같이 분석 전에 멈추고 목록과 규칙 초안을 출력합니다
+  (`latchfind --check`). `--allow-undefined`를 주면 그 cell들을 black box로 읽고 계속합니다 (flat, `--hier` 모두).
 - `--hier-open-all`: clock이 닿지 않는 작은 자식까지 펼칩니다. clock이 닿는 cell 안에서 data
   net으로 만든 pulse(address-transition detector)를 찾을 때 씁니다. clock이 전혀 닿지 않는 cell은
   `--hier`에서 분석하지 않으므로, 그런 cell 안의 data pulse는 flat 실행으로만 찾습니다.

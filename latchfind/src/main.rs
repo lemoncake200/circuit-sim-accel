@@ -3,7 +3,7 @@ use std::time::Instant;
 
 const USAGE: &str = "usage: latchfind FILE.cdl... [--top SUBCKT] [--config rules.cfg] --clock CK [--clock WCK]
                  [--latches OUT.jsonl|-] [--all] [--report] [--timing] [--cache FILE] [--cone] [--hier [--profile FILE]]
-                 [--clock-ends N]
+                 [--clock-ends N] [--check] [--allow-undefined]
   --clock     TOP clock net; CK_t:CK_c declares a differential pair (one root, CK_c inverted)
   --latches   write one JSON line per clocked latch (data / ctrl / storage / out nets)
   --all       also list unclocked bistables (SR latches) in --latches
@@ -12,6 +12,12 @@ const USAGE: &str = "usage: latchfind FILE.cdl... [--top SUBCKT] [--config rules
               latch (undefined cell, black box, nothing reads it, gates whose
               outputs are not clock-like); first N per root, nearest the root
               first (default 5, 0 = off)
+  --check     read the netlist, list the masters used without a definition
+              or a rule (with a --config stub to fill in), and exit
+              (0 = none left, 3 = some left)
+  --allow-undefined  read masters without a definition or a rule as black
+              boxes instead of stopping (by default the run stops before the
+              analysis and prints the --check list)
   --timing    per-phase wall time on stderr
   --cache     CCC shape cache file: loaded if present, saved after the run
               (unchanged cells are not re-evaluated on the next run); with --cone
@@ -42,6 +48,7 @@ fn main() {
     let mut use_hier = false;
     let mut profile: Option<String> = None;
     let mut ends_max: usize = 5;
+    let (mut check, mut allow_undefined) = (false, false);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -59,6 +66,8 @@ fn main() {
             "--cache" => cache_path = Some(args.next().expect("--cache FILE")),
             "--cone" => use_cone = true,
             "--hier" => use_hier = true,
+            "--check" => check = true,
+            "--allow-undefined" => allow_undefined = true,
             "--profile" => profile = Some(args.next().expect("--profile FILE")),
             "--clock-ends" => {
                 ends_max = args.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| fail("--clock-ends N (a number, 0 = off)"))
@@ -90,6 +99,22 @@ fn main() {
     lib.warnings.splice(0..0, read_warn);
     cdl::print_warnings(&lib.warnings, 40);
     lap("parse", &mut t);
+    let undefined = lib.undefined_masters(top.as_deref(), &cfg).unwrap_or_else(|e| fail(&e));
+    if check {
+        if undefined.is_empty() {
+            println!("every master under the top cell is defined or covered by a rule");
+            return;
+        }
+        println!("{}", cdl::undefined_report(&undefined));
+        std::process::exit(3);
+    }
+    if !undefined.is_empty() {
+        if !allow_undefined {
+            eprintln!("latchfind: stopped before the analysis.\n{}", cdl::undefined_report(&undefined));
+            std::process::exit(3);
+        }
+        eprintln!("[netlist] warning: {}", cdl::undefined_warning(&undefined));
+    }
     let mut cache = match &cache_path {
         Some(p) => CccCache::load(p).unwrap_or_else(|e| panic!("{p}: {e}")),
         None => CccCache::default(),

@@ -2603,7 +2603,12 @@ pub fn clock_ends(ckt: &Circuit, rep: &Report) -> Vec<ClockEnd> {
             touch.entry(n).or_default().push((0, i));
         }
     }
+    // an undefined master is in both lists: reported once, as undefined
+    let undefined: std::collections::HashSet<usize> = f.unresolved.iter().copied().collect();
     for &(_, i) in &f.blackboxes {
+        if undefined.contains(&i) {
+            continue;
+        }
         for &(_, n) in &f.instances[i].ports {
             touch.entry(n).or_default().push((1, i));
         }
@@ -2733,7 +2738,7 @@ impl EndInfo {
     /// One line: `net (k steps from the root): reason`.
     pub fn line(&self, net: &str, depth: u32) -> String {
         let why = match self {
-            EndInfo::Unresolved { inst, master } => format!("goes into {inst} ({master}), an undefined / unresolved cell: nothing inside"),
+            EndInfo::Unresolved { inst, master } => format!("goes into {inst} ({master}), an undefined / unresolved cell (read as a black box: only its undriven outputs become BBOX roots)"),
             EndInfo::BlackBox { inst, master } => format!("goes into black box {inst} ({master}): clocks do not pass black boxes"),
             EndInfo::NoReader => "nothing reads it".to_string(),
             EndInfo::NotPropagated { inst, dev, outs } => {

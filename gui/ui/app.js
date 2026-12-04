@@ -74,7 +74,9 @@ async function analyze() {
     top: $("top").value.trim(),
     clocks: splitList($("clocks").value),
     rules: $("rules").value.trim(),
+    allow_undefined: $("allowUndefined").checked,
   };
+  $("undefined").hidden = true;
   $("analyze").disabled = true;
   setStatus("analyzing…");
   try {
@@ -86,7 +88,15 @@ async function analyze() {
     setStatus(`done in ${((performance.now() - t0) / 1000).toFixed(2)} s`);
     renderSummary();
   } catch (err) {
-    setStatus(String(err), true);
+    const msg = String(err);
+    // undefined cells: the full list and a rules-file stub to fill in
+    if (msg.includes("stopped before the analysis")) {
+      setStatus("cells without a definition: add their netlist or a rule (list below), or tick the black-box option", true);
+      $("undefined").textContent = msg;
+      $("undefined").hidden = false;
+    } else {
+      setStatus(msg, true);
+    }
   } finally {
     $("analyze").disabled = false;
   }
