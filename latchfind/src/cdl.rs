@@ -4,10 +4,29 @@
 //! `config::Config` interpret (supply nets, MOS model -> N/P, standard cells).
 //! No other name is ever looked at by the analysis.
 //!
-//! Supported: `.SUBCKT/.ENDS`, `.GLOBAL`, `+` continuation, `*` full-line and
-//! `$` inline comments (everything from `$` to end of line), `M` (d g s b model
-//! params), `R`, `C`, `X` (with or without `/`), bus ports `A<3:0>` (expanded to
-//! ordered bits `A<3>..A<0>`, also in instance node lists).
+//! Supported: `.SUBCKT/.ENDS`, `.GLOBAL`, `.PARAM`, `+` continuation (comment
+//! and blank lines may sit between), `*` full-line comments, `$` inline
+//! comments (a `$` at the line start or after white space, outside quotes, up to
+//! the end of the line; a `$` inside a name such as `net$1` is part of the
+//! name), `M` (d g s b model params), `R`, `C`, `X` (master after `/`, `/ M` or
+//! `/M`, or last), `$PINS pin=net ...` (instance pins by name), bus ports
+//! `A<3:0>` (expanded to ordered bits `A<3>..A<0>`, also in instance node lists),
+//! a UTF-8 byte order mark, CRLF line ends, white space around `=`.
+//!
+//! Sizes: `W`, `L`, `M` (multiplier) on `M` lines; `M` on an `X` instance
+//! multiplies every device under it (flattening). A value may be a number with
+//! an engineering suffix or an expression (quoted or not) over `.PARAM` values
+//! and the subckt's own parameter defaults (`.SUBCKT name ports k=v` or
+//! `PARAM: k=v`). Parameter values given on an instance line are not applied
+//! (each master is analyzed once): warned. A size that cannot be evaluated is
+//! warned and read as 1. A MOS without `W` but with `nfin` gets `W = nfin * nf`
+//! (fins as width units), warned.
+//!
+//! Node `0` is the SPICE ground: global, and a supply. A `.GLOBAL` net that is
+//! not supply-named and is used inside a subckt without being its port is
+//! threaded through the hierarchy as an extra port (see
+//! [`Library::thread_globals`]), so that per-cell analysis (`--hier`) keeps it
+//! connected.
 //!
 //! Metal straps / EM resistors: an `X` line carrying an `Rt=` parameter is a
 //! resistor, not an instance. `Rt >= 10T` is an open (dropped); a smaller value
@@ -24,7 +43,13 @@
 //! matches a `nmos` / `pmos` rule (e.g. `XM1 d g s b pmos_model l=..`, the
 //! nettran style) is read as a MOS, like an `M` line. Decided only through
 //! those rules, after all files are read (see [`parse_all`]).
-//! Ignored: `D`, `Q`, `L`, `I`, `V`, other dot-directives.
+//!
+//! Not read, and counted in one warning each (never silently): other element
+//! letters (`D`, `Q`, `L`, `V`, `I`, `E`..`H`, ...), dot directives other than
+//! the above (`.MODEL`, `.OPTION(S)`, `.END`, `.INCLUDE` are handled or
+//! harmless), malformed lines (skipped), a `.ENDS` with no open subckt (nested
+//! `.SUBCKT` definitions are not supported), subckts with nothing inside that
+//! are instantiated.
 
 use crate::config::Config;
 use crate::fx::FxHashMap;
@@ -115,7 +140,11 @@ enum Elem {
     /// `wl`: (w * m, l) from the parameters when the line has exactly four
     /// nodes, kept so that an `X` MOS (master matching a model rule) can become
     /// a device in [`Library::resolve_x_mos`].
-    Inst { name: Name, nodes: Vec<Name>, master: Name, wl: Option<(f64, f64)> },
+    /// `m`: the instance multiplier (`M=`), applied to every device under it
+    /// when flattening. `pins`: pin names when the line connects by name
+    /// (`$PINS`), parallel to `nodes`; put in port order by [`Library::finish`].
+    /// `params`: the line gives parameter values other than `M` (not applied).
+    Inst { name: Name, nodes: Vec<Name>, master: Name, wl: Option<(f64, f64)>, m: f64, pins: Option<Box<[Name]>>, params: bool },
     /// `X` with `Rt=`: a strap, closed (short) when rt < RT_OPEN.
     Strap { a: Name, b: Name, rt: f64 },
 }
@@ -149,6 +178,50 @@ pub fn expand_bus(tok: &str) -> Vec<String> {
 struct Subckt {
     ports: Vec<Name>,
     elems: Vec<Elem>,
+    /// Parameter defaults (`k=v` on `.SUBCKT`, `.PARAM` inside), lower-case keys.
+    params: Vec<(String, String)>,
+    /// Sizes not given as plain numbers: (index in `elems`, expressions),
+    /// evaluated by [`Library::eval_sizes`].
+    exprs: Vec<(u32, Box<SizeExpr>)>,
+}
+
+/// `W` / `L` / `M` (and `nfin` / `nf`) of one line as written, when one of them
+/// is not a plain number.
+#[derive(Debug, Clone, Default)]
+struct SizeExpr {
+    w: Option<String>,
+    l: Option<String>,
+    m: Option<String>,
+    nfin: Option<String>,
+    nf: Option<String>,
+}
+
+/// Counts of what the reader skipped or guessed, for one warning line each.
+#[derive(Debug, Default)]
+struct ParseStats {
+    /// element letter -> (lines, first example)
+    ignored: std::collections::BTreeMap<char, (usize, String)>,
+    /// dot directive -> (lines, first example)
+    directives: std::collections::BTreeMap<String, (usize, String)>,
+    /// malformed lines: (count, first examples)
+    bad: (usize, Vec<String>),
+    stray_ends: (usize, String),
+    /// MOS with no `W` (nfin used / nothing), first example
+    no_w: (usize, String),
+    nfin_w: (usize, String),
+    orphan_plus: usize,
+    /// sizes that could not be evaluated: (count, first example)
+    size_fail: (usize, String),
+}
+
+/// Value of parameter `n` (lower case): the subckt's own default first, then
+/// `.PARAM`; a value may refer to other parameters.
+fn lookup(n: &str, local: &HashMap<String, String>, global: &HashMap<String, String>, depth: usize) -> Option<f64> {
+    if depth > 32 {
+        return None;
+    }
+    let v = local.get(n).or_else(|| global.get(n))?;
+    eval_expr(v, &|x| lookup(x, local, global, depth + 1))
 }
 
 #[derive(Debug, Default)]
@@ -156,39 +229,211 @@ pub struct Library {
     subckts: HashMap<String, Subckt>,
     order: Vec<String>,
     top_elems: Vec<Elem>,
+    top_exprs: Vec<(u32, Box<SizeExpr>)>,
     globals: Vec<String>,
+    /// `.PARAM` values outside any subckt, lower-case keys (later wins).
+    params: Vec<(String, String)>,
+    stats: ParseStats,
     /// Netlist problems found while reading (`parse_all` / `Library::finish`):
     /// undefined masters, pin-count mismatches, duplicate or unterminated
     /// subckts, recursive instances. The run goes on; these are for the user.
     pub warnings: Vec<String>,
 }
 
+/// A number with an optional engineering suffix (`1u`, `0.5um`, `2MEG`, `1e-6`,
+/// `3mil`): the whole text must be one number. `None` for anything else (an
+/// expression or a parameter name; see [`eval_expr`]).
 pub fn parse_eng(s: &str) -> Option<f64> {
-    let t = s.trim().to_ascii_lowercase();
-    let end = t
-        .char_indices()
-        .find(|(_, c)| !(c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+' || *c == 'e'))
-        .map(|(i, _)| i)
-        .unwrap_or(t.len());
-    // 'e' may have been eaten as exponent even if it is not one; good enough here.
-    let (num, suf) = t.split_at(end);
-    let v: f64 = num.parse().ok()?;
+    let t = s.trim().as_bytes();
+    match number(t, 0) {
+        Some((v, end)) if end == t.len() => Some(v),
+        _ => None,
+    }
+}
+
+/// Number at `b[i..]`: digits, `.`, exponent, then letters as a unit suffix.
+/// Returns the value and the end index.
+fn number(b: &[u8], mut i: usize) -> Option<(f64, usize)> {
+    let start = i;
+    while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.') {
+        i += 1;
+    }
+    if i == start || !b[start..i].iter().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    // exponent only when digits follow (`1e-6`, not `1meg`)
+    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+        let mut j = i + 1;
+        if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
+            j += 1;
+        }
+        if j < b.len() && b[j].is_ascii_digit() {
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            i = j;
+        }
+    }
+    let v: f64 = std::str::from_utf8(&b[start..i]).ok()?.parse().ok()?;
+    let s0 = i;
+    while i < b.len() && (b[i].is_ascii_alphabetic() || b[i] == b'_') {
+        i += 1;
+    }
+    let suf = std::str::from_utf8(&b[s0..i]).ok()?.to_ascii_lowercase();
     let m = if suf.starts_with("meg") {
         1e6
+    } else if suf.starts_with("mil") {
+        25.4e-6
     } else {
         match suf.chars().next() {
+            Some('a') => 1e-18,
             Some('f') => 1e-15,
             Some('p') => 1e-12,
             Some('n') => 1e-9,
             Some('u') => 1e-6,
             Some('m') => 1e-3,
             Some('k') => 1e3,
+            Some('x') => 1e6,
             Some('g') => 1e9,
             Some('t') => 1e12,
+            // unit-only suffix (`1F`... is femto above; `5V`, `2s`, `1ohm`)
             _ => 1.0,
         }
     };
-    Some(v * m)
+    Some((v * m, i))
+}
+
+/// Evaluate a SPICE parameter expression: numbers with suffixes, names looked
+/// up by `env` (case-insensitive: lower-case is passed), `+ - * / ^ **`,
+/// parentheses, unary minus, and `min max abs sqrt pow exp log int floor ceil`.
+/// Surrounding quotes or braces are dropped. `None` when anything is unknown.
+pub fn eval_expr(s: &str, env: &dyn Fn(&str) -> Option<f64>) -> Option<f64> {
+    let s = s.trim();
+    let s = s.strip_prefix(['\'', '"', '{']).unwrap_or(s);
+    let s = s.strip_suffix(['\'', '"', '}']).unwrap_or(s);
+    let mut p = Ex { b: s.as_bytes(), i: 0, env, depth: 0 };
+    let v = p.sum()?;
+    p.ws();
+    (p.i == p.b.len() && v.is_finite()).then_some(v)
+}
+
+struct Ex<'a> {
+    b: &'a [u8],
+    i: usize,
+    env: &'a dyn Fn(&str) -> Option<f64>,
+    depth: usize,
+}
+
+impl Ex<'_> {
+    fn ws(&mut self) {
+        while self.i < self.b.len() && self.b[self.i].is_ascii_whitespace() {
+            self.i += 1;
+        }
+    }
+    fn eat(&mut self, c: &[u8]) -> bool {
+        self.ws();
+        if self.b[self.i..].starts_with(c) {
+            self.i += c.len();
+            true
+        } else {
+            false
+        }
+    }
+    fn sum(&mut self) -> Option<f64> {
+        self.depth += 1;
+        if self.depth > 64 {
+            return None;
+        }
+        let mut v = self.prod()?;
+        loop {
+            if self.eat(b"+") {
+                v += self.prod()?;
+            } else if self.eat(b"-") {
+                v -= self.prod()?;
+            } else {
+                self.depth -= 1;
+                return Some(v);
+            }
+        }
+    }
+    fn prod(&mut self) -> Option<f64> {
+        let mut v = self.pow()?;
+        loop {
+            self.ws();
+            if self.b[self.i..].starts_with(b"**") {
+                return Some(v);
+            }
+            if self.eat(b"*") {
+                v *= self.pow()?;
+            } else if self.eat(b"/") {
+                v /= self.pow()?;
+            } else {
+                return Some(v);
+            }
+        }
+    }
+    fn pow(&mut self) -> Option<f64> {
+        let v = self.unary()?;
+        if self.eat(b"**") || self.eat(b"^") {
+            return Some(v.powf(self.pow()?));
+        }
+        Some(v)
+    }
+    fn unary(&mut self) -> Option<f64> {
+        if self.eat(b"-") {
+            return Some(-self.unary()?);
+        }
+        if self.eat(b"+") {
+            return self.unary();
+        }
+        self.atom()
+    }
+    fn atom(&mut self) -> Option<f64> {
+        self.ws();
+        if self.eat(b"(") {
+            let v = self.sum()?;
+            return self.eat(b")").then_some(v);
+        }
+        let c = *self.b.get(self.i)?;
+        if c.is_ascii_digit() || c == b'.' {
+            let (v, end) = number(self.b, self.i)?;
+            self.i = end;
+            return Some(v);
+        }
+        if !(c.is_ascii_alphabetic() || c == b'_') {
+            return None;
+        }
+        let st = self.i;
+        while self.i < self.b.len() && (self.b[self.i].is_ascii_alphanumeric() || self.b[self.i] == b'_' || self.b[self.i] == b'.') {
+            self.i += 1;
+        }
+        let name = std::str::from_utf8(&self.b[st..self.i]).ok()?.to_ascii_lowercase();
+        if self.eat(b"(") {
+            let mut args = vec![self.sum()?];
+            while self.eat(b",") {
+                args.push(self.sum()?);
+            }
+            if !self.eat(b")") {
+                return None;
+            }
+            let a = args[0];
+            return match (name.as_str(), args.len()) {
+                ("min", 2) => Some(a.min(args[1])),
+                ("max", 2) => Some(a.max(args[1])),
+                ("pow" | "pwr", 2) => Some(a.powf(args[1])),
+                ("abs", 1) => Some(a.abs()),
+                ("sqrt", 1) => Some(a.sqrt()),
+                ("exp", 1) => Some(a.exp()),
+                ("log" | "ln", 1) => Some(a.ln()),
+                ("log10", 1) => Some(a.log10()),
+                ("int", 1) => Some(a.trunc()),
+                ("floor", 1) => Some(a.floor()),
+                ("ceil", 1) => Some(a.ceil()),
+                _ => None,
+            };
+        }
+        (self.env)(&name)
+    }
 }
 
 impl Library {
@@ -201,33 +446,80 @@ impl Library {
     }
 
     fn parse_chunked(&mut self, text: &str, target: usize) -> Result<(), String> {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let chunks = split_chunks(text, target);
         let parsed = par_map(&chunks, |c| {
             let mut it = Interner::default();
-            logical_lines(c).iter().map(|l| parse_line(l, &mut it)).collect::<Result<Vec<Line>, String>>()
+            let (lines, orphans) = logical_lines(c);
+            (lines.iter().map(|l| parse_line(l, &mut it)).collect::<Vec<Line>>(), orphans)
         });
         let mut cur: Option<(String, Subckt)> = None;
-        for part in parsed {
-            for line in part? {
+        for (part, orphans) in parsed {
+            self.stats.orphan_plus += orphans;
+            for line in part {
+                let owner = |cur: &Option<(String, Subckt)>| cur.as_ref().map_or("(top)".to_string(), |c| c.0.clone());
                 match line {
                     Line::Skip => {}
-                    Line::Subckt(name, ports) => {
+                    Line::Subckt(name, ports, params) => {
                         if let Some((n, s)) = cur.take() {
                             self.warnings.push(format!("subckt {n}: no .ENDS before .SUBCKT {name} (closed there)"));
                             self.add_subckt(n, s);
                         }
-                        cur = Some((name, Subckt { ports, elems: vec![] }))
+                        cur = Some((name, Subckt { ports, params, ..Default::default() }))
                     }
-                    Line::Ends => {
-                        if let Some((n, s)) = cur.take() {
-                            self.add_subckt(n, s);
+                    Line::Ends => match cur.take() {
+                        Some((n, s)) => self.add_subckt(n, s),
+                        None => {
+                            let e = &mut self.stats.stray_ends;
+                            if e.0 == 0 {
+                                e.1 = format!("after {}", self.order.last().map_or("(start)", |s| s.as_str()));
+                            }
+                            e.0 += 1;
+                        }
+                    },
+                    Line::Global(g) => self.globals.extend(g),
+                    Line::Param(kv) => match &mut cur {
+                        Some((_, s)) => s.params.extend(kv),
+                        None => self.params.extend(kv),
+                    },
+                    Line::Elem(e, x, flags) => {
+                        let o = if flags != 0 { owner(&cur) } else { String::new() };
+                        let (elems, exprs) = match &mut cur {
+                            Some((_, s)) => (&mut s.elems, &mut s.exprs),
+                            None => (&mut self.top_elems, &mut self.top_exprs),
+                        };
+                        if flags != 0 {
+                            let name = match &e {
+                                Elem::Dev { name, .. } | Elem::Inst { name, .. } => name.to_string(),
+                                Elem::Strap { .. } => String::new(),
+                            };
+                            let st = if flags & NO_W != 0 { &mut self.stats.no_w } else { &mut self.stats.nfin_w };
+                            if st.0 == 0 {
+                                st.1 = format!("{o}/{name}");
+                            }
+                            st.0 += 1;
+                        }
+                        if let Some(x) = x {
+                            exprs.push((elems.len() as u32, x));
+                        }
+                        elems.push(e);
+                    }
+                    Line::Ignored(c, ex) => {
+                        let o = owner(&cur);
+                        self.stats.ignored.entry(c).or_insert_with(|| (0, format!("{o}/{ex}"))).0 += 1;
+                    }
+                    Line::Directive(d, ex) => {
+                        let o = owner(&cur);
+                        self.stats.directives.entry(d).or_insert_with(|| (0, format!("in {o}: {ex}"))).0 += 1;
+                    }
+                    Line::Bad(m) => {
+                        let o = owner(&cur);
+                        let b = &mut self.stats.bad;
+                        b.0 += 1;
+                        if b.1.len() < 3 {
+                            b.1.push(format!("in {o}: {m}"));
                         }
                     }
-                    Line::Global(g) => self.globals.extend(g),
-                    Line::Elem(e) => match &mut cur {
-                        Some((_, s)) => s.elems.push(e),
-                        None => self.top_elems.push(e),
-                    },
                 }
             }
         }
@@ -243,6 +535,176 @@ impl Library {
             self.warnings.push(format!("subckt {n} defined twice: the later definition is used"));
         } else {
             self.order.push(n);
+        }
+    }
+
+    /// Evaluate the sizes kept as text by the reader (called by [`parse_all`]
+    /// first): parameter names and expressions in `W` / `L` / `M` / `nfin` /
+    /// `nf`, with the subckt's parameter defaults and `.PARAM` values. A size that
+    /// cannot be evaluated is left out (`W`, `L`, `M` = 1) and counted.
+    pub fn eval_sizes(&mut self) {
+        let global: HashMap<String, String> = self.params.iter().cloned().collect();
+        let owners: Vec<Option<String>> = self.order.iter().cloned().map(Some).chain(std::iter::once(None)).collect();
+        let mut fail = std::mem::take(&mut self.stats.size_fail);
+        for owner in &owners {
+            let (elems, exprs, local) = match owner {
+                Some(o) => {
+                    let s = self.subckts.get_mut(o).expect("listed subckt");
+                    (&mut s.elems, std::mem::take(&mut s.exprs), s.params.iter().cloned().collect::<HashMap<String, String>>())
+                }
+                None => (&mut self.top_elems, std::mem::take(&mut self.top_exprs), HashMap::new()),
+            };
+            for (k, x) in exprs {
+                let mut bad: Vec<String> = vec![];
+                let mut ev = |key: &str, o: &Option<String>| -> Option<f64> {
+                    let t = o.as_ref()?;
+                    let v = eval_expr(t, &|n| lookup(n, &local, &global, 0));
+                    if v.is_none() {
+                        bad.push(format!("{key}={t}"));
+                    }
+                    v
+                };
+                let (w, l, m, nfin, nf) = (ev("W", &x.w), ev("L", &x.l), ev("M", &x.m), ev("nfin", &x.nfin), ev("nf", &x.nf));
+                let (sw, sl) = size_of(w, l, m, nfin, nf);
+                let e = &mut elems[k as usize];
+                if !bad.is_empty() {
+                    if fail.0 == 0 {
+                        let name = match e {
+                            Elem::Dev { name, .. } | Elem::Inst { name, .. } => name.to_string(),
+                            Elem::Strap { .. } => String::new(),
+                        };
+                        fail.1 = format!("{}/{name} {}", owner.as_deref().unwrap_or("(top)"), bad.join(" "));
+                    }
+                    fail.0 += 1;
+                }
+                match e {
+                    Elem::Dev { w, l, .. } => (*w, *l) = (sw, sl),
+                    Elem::Inst { wl, m: im, .. } => {
+                        if wl.is_some() {
+                            *wl = Some((sw, sl));
+                        }
+                        *im = m.filter(|&m| m > 0.0).unwrap_or(1.0);
+                    }
+                    Elem::Strap { .. } => {}
+                }
+            }
+        }
+        self.stats.size_fail = fail;
+    }
+
+    /// A `.GLOBAL` net that is not supply-named (a global clock or enable) and
+    /// is used inside a subckt without being its port becomes an extra port of
+    /// that subckt and of every subckt above it, and every instance passes it
+    /// on by name (called by [`parse_all`] last). The connectivity is the same
+    /// as before; per-cell analysis (`--hier`) now sees the net at the cell
+    /// boundary instead of a disconnected local net.
+    pub fn thread_globals(&mut self, cfg: &Config) {
+        let mut gs: Vec<String> = vec![];
+        for g in &self.globals {
+            if g != "0" && !cfg.is_supply(g) && !gs.contains(g) {
+                gs.push(g.clone());
+            }
+        }
+        if gs.is_empty() {
+            return;
+        }
+        fn need(lib: &Library, name: &str, gs: &[String], memo: &mut HashMap<String, Vec<usize>>, depth: usize) -> Vec<usize> {
+            if let Some(v) = memo.get(name) {
+                return v.clone();
+            }
+            let Some(sub) = lib.subckts.get(name) else { return vec![] };
+            let mut hit = vec![false; gs.len()];
+            let mark = |hit: &mut Vec<bool>, n: &str| {
+                if let Some(i) = gs.iter().position(|g| g == n) {
+                    hit[i] = true;
+                }
+            };
+            for e in &sub.elems {
+                match e {
+                    Elem::Dev { nodes, .. } => nodes.iter().for_each(|n| mark(&mut hit, n)),
+                    Elem::Strap { a, b, .. } => {
+                        mark(&mut hit, a);
+                        mark(&mut hit, b);
+                    }
+                    Elem::Inst { nodes, master, .. } => {
+                        nodes.iter().for_each(|n| mark(&mut hit, n));
+                        if depth < 200 {
+                            for i in need(lib, master, gs, memo, depth + 1) {
+                                hit[i] = true;
+                            }
+                        }
+                    }
+                }
+            }
+            let v: Vec<usize> = (0..gs.len()).filter(|&i| hit[i] && !sub.ports.iter().any(|p| **p == *gs[i])).collect();
+            memo.insert(name.to_string(), v.clone());
+            v
+        }
+        let mut memo = HashMap::new();
+        for n in self.order.clone() {
+            need(self, &n, &gs, &mut memo, 0);
+        }
+        memo.retain(|_, v| !v.is_empty());
+        if memo.is_empty() {
+            return;
+        }
+        let names: Vec<Name> = gs.iter().map(|g| Name::from(g.as_str())).collect();
+        for (n, v) in &memo {
+            let s = self.subckts.get_mut(n).expect("listed subckt");
+            s.ports.extend(v.iter().map(|&i| names[i].clone()));
+        }
+        let all = self.subckts.values_mut().flat_map(|s| s.elems.iter_mut()).chain(self.top_elems.iter_mut());
+        for e in all {
+            if let Elem::Inst { nodes, master, .. } = e {
+                if let Some(v) = memo.get(&**master) {
+                    nodes.extend(v.iter().map(|&i| names[i].clone()));
+                }
+            }
+        }
+        let used: Vec<&str> = (0..gs.len()).filter(|i| memo.values().any(|v| v.contains(i))).map(|i| gs[i].as_str()).collect();
+        self.warnings.push(format!(
+            "{} non-supply .GLOBAL net(s) ({}) used inside subckts: passed through {} subckt(s) as extra ports",
+            used.len(),
+            used.join(", "),
+            memo.len()
+        ));
+    }
+
+    /// One warning line per kind of input the reader skipped or guessed.
+    fn stats_warnings(&mut self) {
+        let st = std::mem::take(&mut self.stats);
+        let w = &mut self.warnings;
+        if !st.ignored.is_empty() {
+            let v: Vec<String> = st.ignored.iter().map(|(c, (n, e))| format!("{c} {n} (e.g. {e})")).collect();
+            w.push(format!("element lines not read (no MOS/R/C/X): {}", v.join(", ")));
+        }
+        if !st.directives.is_empty() {
+            let v: Vec<String> = st.directives.iter().map(|(d, (n, e))| format!("{d} {n} ({e})")).collect();
+            w.push(format!("directives not read: {}", v.join(", ")));
+        }
+        if st.bad.0 > 0 {
+            w.push(format!("{} malformed line(s) skipped, e.g. {}", st.bad.0, st.bad.1.join(" | ")));
+        }
+        if st.stray_ends.0 > 0 {
+            w.push(format!(
+                "{} .ENDS with no open subckt ({}): nested .SUBCKT definitions are not supported, the lines between may sit in the wrong subckt",
+                st.stray_ends.0, st.stray_ends.1
+            ));
+        }
+        if st.orphan_plus > 0 {
+            w.push(format!("{} '+' continuation line(s) at the start of a file continue nothing: dropped", st.orphan_plus));
+        }
+        if st.size_fail.0 > 0 {
+            w.push(format!(
+                "{} device/instance size(s) could not be evaluated (read as 1; strength comparisons involving them are unreliable), e.g. {}",
+                st.size_fail.0, st.size_fail.1
+            ));
+        }
+        if st.no_w.0 > 0 {
+            w.push(format!("{} MOS without W= (read as W=1; strength comparisons involving them are unreliable), e.g. {}", st.no_w.0, st.no_w.1));
+        }
+        if st.nfin_w.0 > 0 {
+            w.push(format!("{} MOS without W= but with nfin: width read as nfin * nf (fin count), e.g. {}", st.nfin_w.0, st.nfin_w.1));
         }
     }
 
@@ -270,7 +732,7 @@ impl Library {
                 None => &mut self.top_elems,
             };
             for e in elems.iter_mut() {
-                let Elem::Inst { name, nodes, master, wl } = e else { continue };
+                let Elem::Inst { name, nodes, master, wl, .. } = e else { continue };
                 if !is_model(master) {
                     continue;
                 }
@@ -314,6 +776,9 @@ impl Library {
         let mut unknown: std::collections::BTreeMap<String, (usize, String)> = Default::default();
         let mut mismatch: std::collections::BTreeMap<(String, usize, usize), (usize, String)> = Default::default();
         let mut ifx = Interner::default();
+        let mut pins_bad: std::collections::BTreeMap<String, (usize, String)> = Default::default();
+        let mut overrides: std::collections::BTreeMap<String, (usize, String)> = Default::default();
+        let mut empty: std::collections::BTreeMap<String, (usize, String)> = Default::default();
         for owner in &owners {
             let elems = match owner {
                 Some(o) => std::mem::take(&mut self.subckts.get_mut(o).expect("listed subckt").elems),
@@ -321,7 +786,7 @@ impl Library {
             };
             let mut elems = elems;
             for e in &mut elems {
-                let Elem::Inst { name, nodes, master, .. } = e else { continue };
+                let Elem::Inst { name, nodes, master, pins, params, .. } = e else { continue };
                 if !self.subckts.contains_key(&**master) {
                     if let Some(Some(t)) = lower.get(&master.to_lowercase()) {
                         *case_fixed.entry((master.to_string(), t.clone())).or_default() += 1;
@@ -329,7 +794,32 @@ impl Library {
                     }
                 }
                 let where_ = format!("{}/{}", owner.as_deref().unwrap_or("(top)"), name);
-                match self.subckts.get(&**master) {
+                let sub = self.subckts.get(&**master);
+                if let Some(pn) = pins.take() {
+                    if let Some(m) = sub {
+                        // by name -> port order; an unlisted port is left open
+                        let mut by: HashMap<&str, &Name> = HashMap::new();
+                        for (p, n) in pn.iter().zip(nodes.iter()) {
+                            by.insert(&**p, n);
+                        }
+                        let mut out = Vec::with_capacity(m.ports.len());
+                        let mut open = 0;
+                        for p in &m.ports {
+                            match by.remove(&**p) {
+                                Some(n) => out.push(n.clone()),
+                                None => {
+                                    open += 1;
+                                    out.push(ifx.get(&format!("{name}:{p}:open")));
+                                }
+                            }
+                        }
+                        if open > 0 || !by.is_empty() {
+                            pins_bad.entry(master.to_string()).or_insert((0, where_.clone())).0 += 1;
+                        }
+                        *nodes = out;
+                    }
+                }
+                match sub {
                     None => {
                         let u = unknown.entry(master.to_string()).or_insert((0, where_));
                         u.0 += 1;
@@ -338,7 +828,14 @@ impl Library {
                         let u = mismatch.entry((master.to_string(), nodes.len(), m.ports.len())).or_insert((0, where_));
                         u.0 += 1;
                     }
-                    _ => {}
+                    Some(m) => {
+                        if *params && !m.params.is_empty() {
+                            overrides.entry(master.to_string()).or_insert((0, where_.clone())).0 += 1;
+                        }
+                        if m.elems.is_empty() {
+                            empty.entry(master.to_string()).or_insert((0, where_)).0 += 1;
+                        }
+                    }
                 }
             }
             match owner {
@@ -370,6 +867,18 @@ impl Library {
                 "master {m} has {ports} ports but {n} instance(s) give {pins} pins: left unresolved (empty, not analyzed), e.g. {w}"
             ));
         }
+        for (m, (n, w)) in pins_bad {
+            self.warnings.push(format!("$PINS of {n} instance(s) of {m} leave a port open or name a pin {m} does not have (ignored), e.g. {w}"));
+        }
+        for (m, (n, w)) in overrides {
+            self.warnings.push(format!(
+                "{n} instance(s) of {m} give parameter values: not applied (sizes use the defaults of {m}; each master is analyzed once), e.g. {w}"
+            ));
+        }
+        for (m, (n, w)) in empty {
+            self.warnings.push(format!("subckt {m} has nothing inside: {n} instance(s) connect nothing (an empty stub, not analyzed), e.g. {w}"));
+        }
+        self.stats_warnings();
         // recursive instances: a back edge of a depth-first walk over masters
         let idx: HashMap<&str, usize> = self.order.iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
         let mut color = vec![0u8; self.order.len()];
@@ -563,8 +1072,9 @@ impl Library {
     }
 
     /// `.GLOBAL` net: same name at every level.
+    /// Node `0` (SPICE ground) is always global.
     pub fn is_global(&self, n: &str) -> bool {
-        self.globals.iter().any(|g| g == n)
+        n == "0" || self.globals.iter().any(|g| g == n)
     }
 
     pub fn has(&self, name: &str) -> bool {
@@ -666,11 +1176,11 @@ impl Library {
                     f.top_ports.push(id);
                 }
             }
-            None => top_sub = Subckt { ports: vec![], elems: self.top_elems.clone() },
+            None => top_sub = Subckt { ports: vec![], elems: self.top_elems.clone(), ..Default::default() },
         }
         let mut shorts = vec![];
         let sup = std::cell::RefCell::new(Memo::default());
-        self.inst(&mut f, &mut names, &top_sub, "", &map, &sup, 0, cfg, &mut shorts, open, false)?;
+        self.inst(&mut f, &mut names, &top_sub, "", &map, &sup, 0, cfg, &mut shorts, open, false, 1.0)?;
         merge_shorts(&mut f, &shorts);
         Ok(f)
     }
@@ -688,6 +1198,7 @@ impl Library {
         shorts: &mut Vec<(u32, u32)>,
         open: &dyn Fn(&str, &str, &[&str]) -> Open,
         all_open: bool,
+        mult: f64,
     ) -> Result<(), String> {
         if depth > 200 {
             return Err("hierarchy too deep / recursive".into());
@@ -713,7 +1224,7 @@ impl Library {
             if let Some(&id) = map.get(n) {
                 return id;
             }
-            let id = if self.globals.iter().any(|g| g == n) {
+            let id = if self.is_global(n) {
                 new_net(f, names, n)
             } else {
                 let id = f.net_names.len() as u32;
@@ -754,12 +1265,12 @@ impl Library {
                         name: format!("{prefix}{name}"),
                         kind: *kind,
                         pins,
-                        w: *w,
+                        w: if *kind == DevKind::Mos { *w * mult } else { *w },
                         l: *l,
                         model: model.clone(),
                     });
                 }
-                Elem::Inst { name, nodes, master, .. } => {
+                Elem::Inst { name, nodes, master, m: im, .. } => {
                     let m = match self.subckts.get(&**master) {
                         Some(m) if m.ports.len() == nodes.len() => m,
                         _ => {
@@ -827,7 +1338,7 @@ impl Library {
                         }
                     }
                     let sub_map: FxHashMap<Name, u32> = m.ports.iter().cloned().zip(ids).collect();
-                    self.inst(f, names, m, &format!("{path}/"), &sub_map, sup, depth + 1, cfg, shorts, open, forced)?;
+                    self.inst(f, names, m, &format!("{path}/"), &sub_map, sup, depth + 1, cfg, shorts, open, forced, mult * im)?;
                 }
             }
         }
@@ -918,8 +1429,10 @@ pub fn load(texts: &[String], top: Option<&str>, cfg: &Config) -> Result<Flat, S
 /// Read netlist files for [`parse_all`]: bytes that are not UTF-8 (a comment in
 /// EUC-KR / Latin-1) are replaced instead of failing the run, and `.INCLUDE` /
 /// `.INC` lines (path quoted or bare, relative to the including file) pull in
-/// the named file once, before the rest of the including file. Returns the
-/// texts and warnings (an include that cannot be read).
+/// the named file once, before the rest of the including file. `$VAR`,
+/// `${VAR}` and a leading `~` in an include path are expanded from the
+/// environment. Returns the texts and warnings (an include that cannot be read
+/// or names an unset variable).
 pub fn read_netlists(paths: &[String]) -> Result<(Vec<String>, Vec<String>), String> {
     fn read(
         p: &std::path::Path,
@@ -940,13 +1453,16 @@ pub fn read_netlists(paths: &[String]) -> Result<(Vec<String>, Vec<String>), Str
                 return Ok(());
             }
         };
-        let text = match String::from_utf8(bytes) {
+        let mut text = match String::from_utf8(bytes) {
             Ok(t) => t,
             Err(e) => {
                 warn.push(format!("{}: not UTF-8; invalid bytes replaced (comments in another encoding are harmless)", p.display()));
                 String::from_utf8_lossy(e.as_bytes()).into_owned()
             }
         };
+        if text.starts_with('\u{feff}') {
+            text.drain(..'\u{feff}'.len_utf8());
+        }
         let dir = p.parent().map(|d| d.to_path_buf()).unwrap_or_default();
         for line in text.lines() {
             let t = line.trim_start();
@@ -958,12 +1474,20 @@ pub fn read_netlists(paths: &[String]) -> Result<(Vec<String>, Vec<String>), Str
             if head != ".include" && head != ".inc" {
                 continue;
             }
-            let arg = it.next().unwrap_or("").split('$').next().unwrap_or("").trim();
+            let arg = code_part(it.next().unwrap_or("")).trim();
             let arg = arg.trim_matches(|c| c == '\'' || c == '"');
             if arg.is_empty() {
+                warn.push(format!("{}: {} without a file name (skipped)", p.display(), t.trim()));
                 continue;
             }
-            let q = std::path::Path::new(arg);
+            let arg = match expand_env(arg) {
+                Ok(a) => a,
+                Err(v) => {
+                    warn.push(format!("{}: {} uses ${v}, which is not set (skipped)", p.display(), t.trim()));
+                    continue;
+                }
+            };
+            let q = std::path::Path::new(&arg);
             let q = if q.is_absolute() { q.to_path_buf() } else { dir.join(q) };
             read(&q, false, seen, out, warn)?;
         }
@@ -976,6 +1500,48 @@ pub fn read_netlists(paths: &[String]) -> Result<(Vec<String>, Vec<String>), Str
         read(std::path::Path::new(p), true, &mut seen, &mut out, &mut warn)?;
     }
     Ok((out, warn))
+}
+
+/// `$VAR` / `${VAR}` and a leading `~` from the environment; `Err(name)` for an
+/// unset variable.
+fn expand_env(s: &str) -> Result<String, String> {
+    let mut out = String::new();
+    let s = match s.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            out.push_str(&std::env::var("HOME").map_err(|_| "HOME".to_string())?);
+            rest
+        }
+        _ => s,
+    };
+    let mut it = s.char_indices().peekable();
+    while let Some((_, c)) = it.next() {
+        if c != '$' {
+            out.push(c);
+            continue;
+        }
+        let braced = it.peek().is_some_and(|&(_, c)| c == '{');
+        if braced {
+            it.next();
+        }
+        let mut name = String::new();
+        while let Some(&(_, c)) = it.peek() {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                name.push(c);
+                it.next();
+            } else {
+                break;
+            }
+        }
+        if braced && it.next().map(|x| x.1) != Some('}') {
+            return Err(name);
+        }
+        if name.is_empty() {
+            out.push('$');
+            continue;
+        }
+        out.push_str(&std::env::var(&name).map_err(|_| name.clone())?);
+    }
+    Ok(out)
 }
 
 /// Print netlist warnings on stderr: at most `max` lines, then a count.
@@ -996,8 +1562,10 @@ pub fn parse_all(texts: &[String], cfg: &Config) -> Result<Library, String> {
     for t in texts {
         lib.parse(t)?;
     }
+    lib.eval_sizes();
     lib.resolve_x_mos(cfg);
     lib.finish();
+    lib.thread_globals(cfg);
     Ok(lib)
 }
 
@@ -1050,151 +1618,319 @@ impl Interner {
 /// One logical netlist line, classified.
 enum Line {
     Skip,
-    Subckt(String, Vec<Name>),
+    Subckt(String, Vec<Name>, Vec<(String, String)>),
     Ends,
     Global(Vec<String>),
-    Elem(Elem),
+    Param(Vec<(String, String)>),
+    /// element, sizes to evaluate later, flags ([`NO_W`], [`NFIN_W`])
+    Elem(Elem, Option<Box<SizeExpr>>, u8),
+    /// element letter not read, element name
+    Ignored(char, String),
+    /// dot directive not read (lower case), the line (cut)
+    Directive(String, String),
+    /// malformed line (skipped)
+    Bad(String),
 }
 
-/// Comment-stripped lines with `+` continuations joined.
-fn logical_lines(text: &str) -> Vec<String> {
+const NO_W: u8 = 1;
+const NFIN_W: u8 = 2;
+
+/// The code part of one physical line: `""` for a `*` comment line, else the
+/// text before the first `$` comment. A `$` starts a comment at the line start
+/// or after white space or `,`, outside quotes; a `$` inside a token
+/// (`net$1`) is part of it. The `$PINS` keyword is not a comment.
+pub fn code_part(raw: &str) -> &str {
+    let t = raw.trim_start();
+    if t.starts_with('*') {
+        return "";
+    }
+    let b = raw.as_bytes();
+    let mut q: Option<u8> = None;
+    for (i, &c) in b.iter().enumerate() {
+        if let Some(e) = q {
+            if c == e {
+                q = None;
+            }
+            continue;
+        }
+        match c {
+            b'\'' | b'"' => q = Some(c),
+            b'{' => q = Some(b'}'),
+            b'$' if i == 0 || b[i - 1].is_ascii_whitespace() || b[i - 1] == b',' => {
+                let r = &b[i + 1..];
+                let pins = r.len() >= 4 && r[..4].eq_ignore_ascii_case(b"pins") && r.get(4).is_none_or(|c| c.is_ascii_whitespace());
+                if !pins {
+                    return &raw[..i];
+                }
+            }
+            _ => {}
+        }
+    }
+    raw
+}
+
+/// Join `k = v` into `k=v` and drop white space inside quotes / braces, so that
+/// every parameter is one token. Most lines need nothing (returned as is).
+pub fn normalize(line: String) -> String {
+    let b = line.as_bytes();
+    let needs = b.iter().any(|&c| c == b'\'' || c == b'"' || c == b'{')
+        || b.windows(2).any(|w| (w[0].is_ascii_whitespace() && w[1] == b'=') || (w[0] == b'=' && w[1].is_ascii_whitespace()));
+    if !needs {
+        return line;
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut q: Option<char> = None;
+    let mut after_eq = false;
+    for c in line.chars() {
+        if let Some(e) = q {
+            if c == e {
+                q = None;
+            }
+            if !c.is_whitespace() {
+                out.push(c);
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' => {
+                q = Some(c);
+                out.push(c);
+                after_eq = false;
+            }
+            '{' => {
+                q = Some('}');
+                out.push(c);
+                after_eq = false;
+            }
+            '=' => {
+                while out.ends_with(|x: char| x.is_whitespace()) {
+                    out.pop();
+                }
+                out.push('=');
+                after_eq = true;
+            }
+            c if c.is_whitespace() => {
+                if !after_eq {
+                    out.push(c);
+                }
+            }
+            c => {
+                out.push(c);
+                after_eq = false;
+            }
+        }
+    }
+    out
+}
+
+/// Comment-stripped lines with `+` continuations joined (comment and blank lines
+/// between a line and its continuation are skipped), and the number of `+`
+/// lines that continue nothing (dropped).
+fn logical_lines(text: &str) -> (Vec<String>, usize) {
     let mut lines: Vec<String> = Vec::new();
+    let mut orphans = 0;
     for raw in text.lines() {
-        let ts = raw.split('$').next().unwrap_or("").trim();
-        if ts.is_empty() || ts.starts_with('*') {
+        let ts = code_part(raw).trim();
+        if ts.is_empty() {
             continue;
         }
         if let Some(rest) = ts.strip_prefix('+') {
-            if let Some(last) = lines.last_mut() {
-                last.push(' ');
-                last.push_str(rest);
+            match lines.last_mut() {
+                Some(last) => {
+                    last.push(' ');
+                    last.push_str(rest);
+                }
+                None => orphans += 1,
             }
             continue;
         }
         lines.push(ts.to_string());
     }
-    lines
+    (lines.into_iter().map(normalize).collect(), orphans)
 }
 
-fn parse_line(line: &str, it: &mut Interner) -> Result<Line, String> {
-        let toks: Vec<&str> = line
-            .split_whitespace()
-            .filter(|t| !t.starts_with('$'))
+/// `k=v` tokens as (lower-case key, value).
+fn kv_pairs<'a>(toks: impl Iterator<Item = &'a &'a str>) -> Vec<(String, String)> {
+    toks.filter_map(|t| t.split_once('=')).filter(|(k, _)| !k.is_empty()).map(|(k, v)| (k.to_ascii_lowercase(), v.to_string())).collect()
+}
+
+/// Sizes of a device line from its `k=v` tokens: `(w * m, l)` when all are
+/// plain numbers, else the texts to evaluate later; and flags.
+fn sizes(toks: &[&str], mos: bool) -> ((f64, f64), Option<Box<SizeExpr>>, u8) {
+    let mut x = SizeExpr::default();
+    for t in toks {
+        if let Some((k, v)) = t.split_once('=') {
+            let slot = match k.to_ascii_lowercase().as_str() {
+                "w" => &mut x.w,
+                "l" => &mut x.l,
+                "m" => &mut x.m,
+                "nfin" => &mut x.nfin,
+                "nf" => &mut x.nf,
+                _ => continue,
+            };
+            *slot = Some(v.to_string());
+        }
+    }
+    let num = |v: &Option<String>| -> Result<Option<f64>, ()> {
+        match v {
+            None => Ok(None),
+            Some(t) => parse_eng(t).map(Some).ok_or(()),
+        }
+    };
+    let flags = if !mos || x.w.is_some() {
+        0
+    } else if x.nfin.is_some() {
+        NFIN_W
+    } else {
+        NO_W
+    };
+    match (num(&x.w), num(&x.l), num(&x.m), num(&x.nfin), num(&x.nf)) {
+        (Ok(w), Ok(l), Ok(m), Ok(nfin), Ok(nf)) => (size_of(w, l, m, nfin, nf), None, flags),
+        _ => ((1.0, 1.0), Some(Box::new(x)), flags),
+    }
+}
+
+/// `(w * m, l)`; a missing `W` is `nfin * nf` (fins) or 1.
+fn size_of(w: Option<f64>, l: Option<f64>, m: Option<f64>, nfin: Option<f64>, nf: Option<f64>) -> (f64, f64) {
+    let m = m.filter(|&m| m > 0.0).unwrap_or(1.0);
+    let w = w.or_else(|| nfin.map(|n| n * nf.filter(|&f| f > 0.0).unwrap_or(1.0))).unwrap_or(1.0);
+    (w * m, l.unwrap_or(1.0))
+}
+
+fn parse_line(line: &str, it: &mut Interner) -> Line {
+    let toks: Vec<&str> = line.split_whitespace().collect();
+    if toks.is_empty() {
+        return Line::Skip;
+    }
+    let cut = |s: &str| s.chars().take(120).collect::<String>();
+    let head = toks[0].to_ascii_lowercase();
+    if head == ".subckt" {
+        let Some(name) = toks.get(1) else { return Line::Bad("SUBCKT without name".into()) };
+        // `PARAM:` / `PARAMS:` (HSPICE, some CDL writers) ends the port list
+        let ports = toks[2..]
+            .iter()
+            .take_while(|t| !t.ends_with(':'))
+            .filter(|t| !t.contains('='))
+            .flat_map(|s| expand_bus(s))
+            .map(|p| it.get(&p))
             .collect();
-        if toks.is_empty() {
-            return Ok(Line::Skip);
-        }
-        let head = toks[0].to_ascii_lowercase();
-        if head == ".subckt" {
-            let name = toks.get(1).ok_or("SUBCKT without name")?.to_string();
-            // `PARAM:` / `PARAMS:` (HSPICE, some CDL writers) ends the port list
-            let ports = toks[2..]
-                .iter()
-                .take_while(|t| !t.ends_with(':'))
-                .filter(|t| !t.contains('='))
-                .flat_map(|s| expand_bus(s))
-                .map(|p| it.get(&p))
-                .collect();
-            return Ok(Line::Subckt(name, ports));
-        }
-        if head == ".ends" {
-            return Ok(Line::Ends);
-        }
-        if head == ".global" {
-            return Ok(Line::Global(toks[1..].iter().map(|s| s.to_string()).collect()));
-        }
-        if head.starts_with('.') {
-            return Ok(Line::Skip);
-        }
-        let first = head.chars().next().unwrap();
-        let params = |from: usize| -> (f64, f64) {
-            let (mut w, mut l, mut m) = (1.0, 1.0, 1.0);
-            for t in &toks[from.min(toks.len())..] {
-                if let Some((k, v)) = t.split_once('=') {
-                    match k.to_ascii_lowercase().as_str() {
-                        "w" => w = parse_eng(v).unwrap_or(w),
-                        "l" => l = parse_eng(v).unwrap_or(l),
-                        // parallel devices: the drive strength is m times one device
-                        "m" => m = parse_eng(v).filter(|&x| x > 0.0).unwrap_or(m),
-                        _ => {}
-                    }
-                }
-            }
-            (w * m, l)
+        return Line::Subckt(name.to_string(), ports, kv_pairs(toks[2..].iter()));
+    }
+    if head == ".ends" {
+        return Line::Ends;
+    }
+    if head == ".global" {
+        return Line::Global(toks[1..].iter().map(|s| s.to_string()).collect());
+    }
+    if head == ".param" || head == ".params" {
+        return Line::Param(kv_pairs(toks[1..].iter()));
+    }
+    if head.starts_with('.') {
+        // read elsewhere (`.INCLUDE`: `read_netlists`) or no effect on structure
+        return match head.as_str() {
+            ".include" | ".inc" | ".end" | ".option" | ".options" | ".model" | ".temp" => Line::Skip,
+            _ => Line::Directive(head, cut(line)),
         };
-        let elem = match first {
-            'm' if toks.len() >= 5 && toks[1] == toks[3] => {
-                // MOS capacitor (d == s): gate-to-channel capacitance only
-                Some(Elem::Dev {
-                    name: it.get(toks[0]),
-                    kind: DevKind::Cap,
-                    nodes: vec![it.get(toks[2]), it.get(toks[1])],
-                    w: 1.0,
-                    l: 1.0,
-                    model: it.get(""),
-                })
-            }
-            'm' => {
-                if toks.len() < 5 {
-                    return Err(format!("bad MOS line: {line}"));
-                }
-                let (w, l) = params(5);
-                Some(Elem::Dev {
-                    name: it.get(toks[0]),
-                    kind: DevKind::Mos,
-                    nodes: toks[1..5].iter().map(|s| it.get(s)).collect(),
-                    w,
-                    l,
-                    model: it.get(toks.get(5).filter(|t| !t.contains('=')).copied().unwrap_or("")),
-                })
-            }
-            'r' | 'c' if toks.len() >= 3 => Some(Elem::Dev {
+    }
+    let first = head.chars().next().unwrap();
+    let elem = match first {
+        'm' if toks.len() < 5 => return Line::Bad(format!("MOS line with fewer than 4 nodes: {}", cut(line))),
+        'm' if toks[1] == toks[3] => {
+            // MOS capacitor (d == s): gate-to-channel capacitance only
+            (Elem::Dev { name: it.get(toks[0]), kind: DevKind::Cap, nodes: vec![it.get(toks[2]), it.get(toks[1])], w: 1.0, l: 1.0, model: it.get("") }, None, 0)
+        }
+        'm' => {
+            let ((w, l), x, flags) = sizes(&toks[5..], true);
+            let e = Elem::Dev {
+                name: it.get(toks[0]),
+                kind: DevKind::Mos,
+                nodes: toks[1..5].iter().map(|s| it.get(s)).collect(),
+                w,
+                l,
+                model: it.get(toks.get(5).filter(|t| !t.contains('=')).copied().unwrap_or("")),
+            };
+            (e, x, flags)
+        }
+        'r' | 'c' if toks.len() >= 3 => (
+            Elem::Dev {
                 name: it.get(toks[0]),
                 kind: if first == 'r' { DevKind::Res } else { DevKind::Cap },
                 nodes: toks[1..3].iter().map(|s| it.get(s)).collect(),
                 w: 1.0,
                 l: 1.0,
                 model: it.get(""),
-            }),
-            'x' if toks[1..].iter().any(|t| t.split_once('=').is_some_and(|(k, _)| k.eq_ignore_ascii_case("rt"))) => {
-                let nodes: Vec<&str> = toks[1..].iter().copied().filter(|t| !t.contains('=')).collect();
+            },
+            None,
+            0,
+        ),
+        'r' | 'c' => return Line::Bad(format!("{} line with fewer than 2 nodes: {}", first.to_ascii_uppercase(), cut(line))),
+        'x' => {
+            // `$PINS pin=net ...`: pins by name; the positional part still names the master
+            let (main, by_name) = match toks.iter().position(|t| t.eq_ignore_ascii_case("$pins")) {
+                Some(p) => (&toks[..p], Some(&toks[p + 1..])),
+                None => (&toks[..], None),
+            };
+            if by_name.is_none() && main[1..].iter().any(|t| t.split_once('=').is_some_and(|(k, _)| k.eq_ignore_ascii_case("rt"))) {
+                let nodes: Vec<&str> = main[1..].iter().copied().filter(|t| !t.contains('=')).collect();
                 if nodes.len() < 2 || nodes.len() > 3 {
-                    return Err(format!("bad Rt resistor line: {line}"));
+                    return Line::Bad(format!("bad Rt resistor line: {}", cut(line)));
                 }
-                let rt = toks[1..]
-                    .iter()
-                    .find_map(|t| t.split_once('=').filter(|(k, _)| k.eq_ignore_ascii_case("rt")).map(|(_, v)| v))
-                    .and_then(parse_eng);
-                Some(match rt {
+                let rt = main[1..].iter().find_map(|t| t.split_once('=').filter(|(k, _)| k.eq_ignore_ascii_case("rt")).map(|(_, v)| v)).and_then(parse_eng);
+                let e = match rt {
                     Some(rt) => Elem::Strap { a: it.get(nodes[0]), b: it.get(nodes[1]), rt },
-                    None => Elem::Dev {
-                        name: it.get(toks[0]),
-                        kind: DevKind::Res,
-                        nodes: vec![it.get(nodes[0]), it.get(nodes[1])],
-                        w: 1.0,
-                        l: 1.0,
-                        model: it.get(""),
-                    },
-                })
-            }
-            'x' => {
-                let body: Vec<&str> = toks[1..].iter().copied().filter(|t| !t.contains('=')).collect();
-                let (nodes, master) = if let Some(p) = body.iter().position(|t| *t == "/") {
-                    (body[..p].to_vec(), body.get(p + 1).ok_or("X without master")?.to_string())
-                } else {
-                    let (m, n) = body.split_last().ok_or("X without master")?;
-                    (n.to_vec(), m.to_string())
+                    None => Elem::Dev { name: it.get(toks[0]), kind: DevKind::Res, nodes: vec![it.get(nodes[0]), it.get(nodes[1])], w: 1.0, l: 1.0, model: it.get("") },
                 };
-                let nodes: Vec<Name> = nodes.iter().flat_map(|s| expand_bus(s)).map(|n| it.get(&n)).collect();
-                let wl = if nodes.len() == 4 { Some(params(1)) } else { None };
-                Some(Elem::Inst { name: it.get(toks[0]), nodes, master: it.get(&master), wl })
+                (e, None, 0)
+            } else {
+                let body: Vec<&str> = main[1..].iter().copied().filter(|t| !t.contains('=')).collect();
+                let split = if let Some(p) = body.iter().position(|t| *t == "/") {
+                    body.get(p + 1).map(|m| (body[..p].to_vec(), m.to_string()))
+                } else if let Some(p) = body.iter().position(|t| t.len() > 1 && t.starts_with('/')) {
+                    // `/MASTER` written without a space
+                    Some((body[..p].to_vec(), body[p][1..].to_string()))
+                } else {
+                    body.split_last().map(|(m, n)| (n.to_vec(), m.to_string()))
+                };
+                let Some((nodes, master)) = split else { return Line::Bad(format!("X without master: {}", cut(line))) };
+                let params: Vec<&str> = main[1..].iter().copied().filter(|t| t.contains('=')).collect();
+                let other_params = params.iter().any(|t| t.split_once('=').is_some_and(|(k, _)| !k.eq_ignore_ascii_case("m")));
+                let (nodes, pins): (Vec<Name>, Option<Box<[Name]>>) = match by_name {
+                    None => (nodes.iter().flat_map(|s| expand_bus(s)).map(|n| it.get(&n)).collect(), None),
+                    Some(pairs) => {
+                        let mut ns = vec![];
+                        let mut ps = vec![];
+                        for t in pairs {
+                            let Some((p, n)) = t.split_once('=') else { continue };
+                            let (pb, nb) = (expand_bus(p), expand_bus(n));
+                            if pb.len() == nb.len() {
+                                for (p, n) in pb.iter().zip(&nb) {
+                                    ps.push(it.get(p));
+                                    ns.push(it.get(n));
+                                }
+                            } else {
+                                ps.push(it.get(p));
+                                ns.push(it.get(n));
+                            }
+                        }
+                        (ns, Some(ps.into_boxed_slice()))
+                    }
+                };
+                // 4 nodes: maybe a MOS written as X (sizes kept for `resolve_x_mos`)
+                let ((w, l), x, _) = sizes(&params, false);
+                let m = params
+                    .iter()
+                    .filter_map(|t| t.split_once('='))
+                    .find(|(k, _)| k.eq_ignore_ascii_case("m"))
+                    .and_then(|(_, v)| parse_eng(v))
+                    .filter(|&m| m > 0.0)
+                    .unwrap_or(1.0);
+                let wl = (nodes.len() == 4 && pins.is_none()).then_some((w, l));
+                (Elem::Inst { name: it.get(toks[0]), nodes, master: it.get(&master), wl, m, pins, params: other_params }, x, 0)
             }
-            _ => None,
-        };
-    Ok(match elem {
-        Some(e) => Line::Elem(e),
-        None => Line::Skip,
-    })
+        }
+        c => return Line::Ignored(c.to_ascii_uppercase(), toks[0].to_string()),
+    };
+    Line::Elem(elem.0, elem.1, elem.2)
 }
 
 /// `f` over `items` on all cores, results in input order.
@@ -1321,4 +2057,116 @@ XB out in vss nmos_model
         let lib = super::parse_all(&[wrap], &cfg).unwrap();
         assert!(!lib.warnings.join("\n").contains("pmos_model read as MOS"));
     }
+    #[test]
+    fn numbers_and_expressions() {
+        use super::{eval_expr, parse_eng};
+        let close = |a: Option<f64>, b: f64| a.is_some_and(|a| (a - b).abs() <= 1e-9 * b.abs().max(1e-30));
+        for (t, v) in [("1u", 1e-6), ("0.5um", 0.5e-6), ("2MEG", 2e6), ("1e-6", 1e-6), ("100n", 1e-7), ("3M", 3e-3), ("1mil", 25.4e-6), ("1.5E+3", 1500.0), ("20T", 2e13)] {
+            assert!(close(parse_eng(t), v), "{t}");
+        }
+        // trailing text is not a number (it was read as 2 before)
+        for t in ["2*wp", "wp", "1u+1n", "", "'1u'"] {
+            assert_eq!(parse_eng(t), None, "{t}");
+        }
+        let env = |n: &str| match n {
+            "wp" => Some(2e-6),
+            "k" => Some(3.0),
+            _ => None,
+        };
+        for (t, v) in [("'2*wp'", 4e-6), ("{k*wp}", 6e-6), ("(wp+1u)/k", 1e-6), ("max(wp,5u)", 5e-6), ("-k+4", 1.0), ("k**2", 9.0), ("k^2", 9.0), ("\"WP\"", 2e-6), ("sqrt(4)*1n", 2e-9)] {
+            assert!(close(eval_expr(t, &env), v), "{t}: {:?}", eval_expr(t, &env));
+        }
+        for t in ["nope*2", "2*", "max(1)", "(1u", "1u)"] {
+            assert_eq!(eval_expr(t, &env), None, "{t}");
+        }
+    }
+
+    /// `M=` on an `X` line multiplies every MOS under it (two levels here).
+    #[test]
+    fn instance_multiplier_scales_devices() {
+        let t = "\
+.SUBCKT INV a y VDD VSS
+MP y a VDD VDD m0 W=2u L=0.1u
+MN y a VSS VSS m0 W=1u L=0.1u M=3
+.ENDS
+.SUBCKT BUF a y VDD VSS
+X1 a b VDD VSS INV m=2
+X2 b y VDD VSS INV
+.ENDS
+.SUBCKT TOP a y VDD VSS
+XB a y VDD VSS BUF M=4
+.ENDS
+";
+        let lib = super::parse_all(&[t.to_string()], &Config::default()).unwrap();
+        let f = lib.flatten(Some("TOP"), &Config::default()).unwrap();
+        let w: Vec<(String, f64)> = f.devices.iter().map(|d| (d.name.clone(), (d.w * 1e7).round() / 10.0)).collect();
+        assert_eq!(w, [("XB/X1/MP".into(), 16.0), ("XB/X1/MN".into(), 24.0), ("XB/X2/MP".into(), 8.0), ("XB/X2/MN".into(), 12.0)]);
+    }
+
+    /// Lines that cannot be read are warnings, never a failed run; and what
+    /// the reader skipped or guessed is listed.
+    #[test]
+    fn unread_input_is_warned() {
+        let t = "\
++ W=1u
+.SUBCKT A a y VDD VSS
+M1 y a VSS
+MP y a VDD VDD m0 W=wq L=0.1u
+MN y a VSS VSS nfet L=16n nfin=4 nf=2
+MZ y a VSS VSS nfet L=16n
+R1 a
+XE a y STUB
+XP INV $PINS a=a q=y
+.ENDS
+.ENDS
+.SUBCKT STUB a b
+.ENDS
+.SUBCKT INV a y VDD VSS
+MP y a VDD VDD m0 W=2u L=0.1u
+.ENDS
+.SUBCKT B a VDD VSS wq=1u
+XA a b VDD VSS A
+.ENDS
+.SUBCKT C a VDD VSS
+XB a VDD VSS B wq=3u
+XB2 a VDD VSS B M=2
+.ENDS
+";
+        let lib = super::parse_all(&[t.to_string()], &Config::default()).unwrap();
+        let w = lib.warnings.join("\n");
+        for k in [
+            "2 malformed line(s) skipped, e.g. in A: MOS line with fewer than 4 nodes",
+            "1 .ENDS with no open subckt (after A)",
+            "1 '+' continuation line(s)",
+            "1 device/instance size(s) could not be evaluated (read as 1; strength comparisons involving them are unreliable), e.g. A/MP W=wq",
+            "1 MOS without W= (read as W=1",
+            "1 MOS without W= but with nfin: width read as nfin * nf (fin count), e.g. A/MN",
+            "subckt STUB has nothing inside: 1 instance(s)",
+            "$PINS of 1 instance(s) of INV leave a port open or name a pin INV does not have",
+            "1 instance(s) of B give parameter values: not applied",
+        ] {
+            assert!(w.contains(k), "missing {k:?} in:\n{w}");
+        }
+        assert!(!w.contains("instance(s) of A give"), "{w}");
+        let f = lib.flatten(Some("A"), &Config::default()).unwrap();
+        let mn = f.devices.iter().find(|d| d.name == "MN").unwrap();
+        assert_eq!(mn.w, 8.0);
+    }
+
+    #[test]
+    fn include_with_env_var() {
+        let d = std::env::temp_dir().join(format!("lf_inc_{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("cells.cdl"), "\u{feff}.SUBCKT INV a y VDD VSS\nMP y a VDD VDD m0 W=2u L=0.1u\n.ENDS\n").unwrap();
+        std::fs::write(d.join("top.cdl"), ".INCLUDE '$LF_INC_DIR/cells.cdl' $ the cells\n.include \"${LF_NOT_SET_X}/x.cdl\"\n.SUBCKT T a y VDD VSS\nX1 a y VDD VSS INV\n.ENDS\n").unwrap();
+        std::env::set_var("LF_INC_DIR", &d);
+        let (texts, warn) = super::read_netlists(&[d.join("top.cdl").to_string_lossy().into_owned()]).unwrap();
+        assert_eq!(texts.len(), 2);
+        assert!(texts[0].starts_with(".SUBCKT INV"), "byte order mark dropped");
+        assert!(warn.iter().any(|w| w.contains("$LF_NOT_SET_X, which is not set")), "{warn:?}");
+        let lib = super::parse_all(&texts, &Config::default()).unwrap();
+        assert!(lib.warnings.is_empty(), "{:?}", lib.warnings);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
+

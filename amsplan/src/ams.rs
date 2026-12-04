@@ -366,10 +366,7 @@ pub fn generate(plan: &Plan, s: &Session, env: &Env, out_dir: &Path) -> Result<G
     let mut warnings = part.warnings.clone();
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
 
-    let mut texts = vec![];
-    for p in &s.request.netlists {
-        texts.push(std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?);
-    }
+    let (texts, _) = latchfind::cdl::read_netlists(&s.request.netlists)?;
     let ix = CdlIndex::parse_all(&texts)?;
     drop(texts);
     let data = setup_data(&part, s, env, &mut warnings)?;
