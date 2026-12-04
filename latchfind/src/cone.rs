@@ -97,7 +97,7 @@ pub fn run(
 
 const STATE_MAGIC: &[u8; 4] = b"LFS1";
 /// Bump when the summary rules change (old files are then ignored).
-const STATE_VERSION: u32 = 9;
+const STATE_VERSION: u32 = 10; // 10: unknown_gates
 
 impl ConeState {
     pub fn save(&self, path: &str) -> std::io::Result<()> {
@@ -136,6 +136,11 @@ impl ConeState {
                 for &a in v {
                     w.write_all(&a.to_le_bytes())?;
                 }
+            }
+            w.write_all(&(s.unknown_gates.len() as u32).to_le_bytes())?;
+            for n in &s.unknown_gates {
+                w.write_all(&(n.len() as u32).to_le_bytes())?;
+                w.write_all(n.as_bytes())?;
             }
         }
         w.flush()
@@ -189,7 +194,12 @@ impl ConeState {
                     }
                 }
                 let [static_out, pass_in, ctrl_in] = lists;
-                st.summaries.insert(h, CellSummary { osc, paths, reach, rails, static_out, pass_in, ctrl_in, comb_reach });
+                let mut unknown_gates = vec![];
+                for _ in 0..r.u32()? {
+                    let len = r.u32()? as usize;
+                    unknown_gates.push(String::from_utf8(r.take(len)?.to_vec()).map_err(|_| ())?);
+                }
+                st.summaries.insert(h, CellSummary { osc, paths, reach, rails, static_out, pass_in, ctrl_in, comb_reach, unknown_gates });
             }
             Ok(st)
         };

@@ -285,6 +285,9 @@ pub struct HierStats {
     pub slowest: Vec<(f64, String, usize, usize, usize, usize, usize)>,
     /// Masters whose level fixpoint hit the round limit (first few).
     pub unconverged_cells: Vec<String>,
+    /// `master/net` of supplies on a MOS gate whose rail value a level could
+    /// not decide (see `Circuit::unknown_rail_gates`).
+    pub unknown_rail_gates: std::collections::BTreeSet<String>,
     /// Seconds in each step over all levels (own time, children excluded):
     /// flatten, build (hints + circuit), analyze, opens, children, finish,
     /// level hook (pulsefind's per-level pulse search).
@@ -700,6 +703,22 @@ impl<'a> Hier<'a> {
             profile: PROFILE.load(std::sync::atomic::Ordering::Relaxed),
         };
         h.top_roots = clocks.iter().map(|s| s.split(':').next().unwrap_or("").to_string()).collect();
+        // masters under the top only
+        if let Ok(Some(t)) = lib.top_choice(top) {
+            let mut seen: FxHashSet<String> = FxHashSet::default();
+            let mut st = vec![t];
+            while let Some(m) = st.pop() {
+                if !seen.insert(m.clone()) {
+                    continue;
+                }
+                if let Some(s) = h.sums.get(&m) {
+                    for n in &s.unknown_gates {
+                        h.stats.unknown_rail_gates.insert(format!("{m}/{n}"));
+                    }
+                }
+                st.extend(lib.children(&m).into_iter().map(str::to_string));
+            }
+        }
         let specs = clocks.to_vec();
         h.top = h.cell(top, FxHashSet::default(), vec![], &|ckt: &Circuit| {
             Seeds::from_specs(ckt, &specs).map_err(|e| format!("{e} (with --hier, --clock names a net of the top cell)"))
@@ -796,6 +815,9 @@ impl<'a> Hier<'a> {
             self.stats.max_nets = self.stats.max_nets.max(flat.net_names.len());
             let hints = summary::level_hints(&flat, &self.sums, master.and_then(|m| self.sums.get(m)), &self.chan_ports);
             let ckt = Circuit::build_hinted(flat, self.cfg, self.cache, &hints);
+            for &g in &ckt.unknown_rail_gates {
+                self.stats.unknown_rail_gates.insert(format!("{name}/{}", ckt.flat.name(g)));
+            }
             lap(&mut ph, 1, &mut tp);
             // a big level can take a while inside one analysis: say which one
             if crate::cone::progress() && (ckt.flat.devices.len() >= 200_000 || ckt.flat.closed.len() + open.len() >= 20_000) {

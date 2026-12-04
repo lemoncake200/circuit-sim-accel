@@ -57,6 +57,9 @@ pub struct CellSummary {
     /// Every master: `reach` pairs whose path passes no loop (storage): what a
     /// pulse search, which stops at storage, can follow (see [`comb_graph`]).
     pub comb_reach: PortRel,
+    /// Supply nets of this master (its own, not a child's) on a MOS gate whose
+    /// rail value no source / bulk use inside decides (`Circuit::unknown_rail_gates`).
+    pub unknown_gates: Vec<String>,
 }
 
 /// A relation between the ports of a master (a -> b), kept as groups
@@ -362,6 +365,8 @@ fn summarize_one(
     let Ok(flat) = flat else { return CellSummary::default() };
     let hints = level_hints(&flat, sums, own, chan_ports);
     let ckt = Circuit::build_hinted(flat, cfg, cache, &hints);
+    let unknown_gates: Vec<String> =
+        ckt.unknown_rail_gates.iter().map(|&n| ckt.flat.name(n)).filter(|n| !n.contains('/')).map(str::to_string).collect();
     let g = Signed::of_circuit(&ckt, sums);
     let (_, odd) = g.odd_components();
     let f = &ckt.flat;
@@ -382,7 +387,7 @@ fn summarize_one(
     }
     let mut paths = vec![];
     if small {
-        let (Some(gp), Some(cp)) = (gate_ports.get(name), chan_ports.get(name)) else { return CellSummary { osc, paths, reach, rails, ctrl_in, comb_reach, ..Default::default() } };
+        let (Some(gp), Some(cp)) = (gate_ports.get(name), chan_ports.get(name)) else { return CellSummary { osc, paths, reach, rails, ctrl_in, comb_reach, unknown_gates, ..Default::default() } };
         let port = |k: usize| f.top_ports.get(k).copied().filter(|&n| !f.is_supply[n as usize]);
         let mut seen = vec![false; g.adj.len()];
         for (a, _) in gp.iter().enumerate().filter(|(_, &y)| y) {
@@ -440,7 +445,7 @@ fn summarize_one(
             }
         }
     }
-    CellSummary { osc, paths, reach, rails, static_out, pass_in, ctrl_in, comb_reach }
+    CellSummary { osc, paths, reach, rails, static_out, pass_in, ctrl_in, comb_reach, unknown_gates }
 }
 
 /// Nets of a level from which a latch control can be reached (forward along

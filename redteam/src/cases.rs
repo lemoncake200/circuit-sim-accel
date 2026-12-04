@@ -95,7 +95,7 @@ pub fn all() -> Vec<Case> {
             top: "C_DIFFRX",
             clocks: &["CK_t:CK_c"],
             rules: None,
-            status: Pass,
+            status: Known("VBIAS(V*)는 power인데 gate에만 쓰여 high/low를 정할 수 없음: tail 소자가 값 모름이라 clock이 receiver에서 멈춤 (경고에 VBIAS가 나옴)"),
             check: |c| vec![c.clock("ICLK", "CK_t"), c.latch("XF/XM/N1", Some("CK_t"), None), c.latch("XF/XS/N1", Some("CK_t"), None)],
         },
         Case {
@@ -135,7 +135,7 @@ pub fn all() -> Vec<Case> {
             top: "C_CMLDIV",
             clocks: &["WCK"],
             rules: None,
-            status: Pass,
+            status: Known("VBN(V*)는 power인데 gate에만 쓰여 high/low를 정할 수 없음: tail 소자가 값 모름이라 divider를 찾지 못함 (경고에 VBN이 나옴)"),
             check: |c| vec![c.clock("CKD", ""), c.latch("XL/N1", None, None)],
         },
         Case {
@@ -216,7 +216,7 @@ pub fn all() -> Vec<Case> {
             top: "C_DVCO",
             clocks: &["CK"],
             rules: None,
-            status: Known("VCTRL은 V*라 power(예외 없음): PLL loop가 VCTRL에서 끊기고, 4단 차동 ring은 짝수 loop라 oscillator로 판정되지 않음"),
+            status: Known("VCTRL(V*)는 power인데 charge pump drain과 gate에만 쓰여 high/low를 정할 수 없음: PLL loop가 끊기고 ring을 oscillator로 찾지 못함 (경고에 VCTRL이 나옴)"),
             check: |c| vec![c.root("OSC"), c.latch("XL/N1", Some("OSC"), None)],
         },
         Case {
@@ -236,7 +236,7 @@ pub fn all() -> Vec<Case> {
             top: "C_DCC",
             clocks: &["CK"],
             rules: None,
-            status: Pass,
+            status: Known("vc(기본 규칙 [Vv].*)는 power인데 diode 연결 drain과 gate에만 쓰여 high/low를 정할 수 없음: starved stage가 값 모름이라 clock이 멈춤 (경고에 vc가 나옴)"),
             check: |c| vec![c.clock("c3", "CK"), c.latch("XL/N1", Some("CK"), None)],
         },
         Case {

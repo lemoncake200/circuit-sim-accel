@@ -40,8 +40,10 @@ hub에 묶입니다 (PLL 도달성은 통과하고, loop를 만들지 않으며,
 Model 패턴이 P/N을 바로 정합니다. 구조 추론은 여전히 모든 소자에 대해 실행되어, 어떤 패턴에도
 맞지 않는 소자의 종류를 정하고 불일치를 보고합니다 (`model_mismatch`). `supply =` 규칙(기본 `V*`)에
 맞는 net은 예외 없이 supply입니다 (구조를 보고 신호로 바꾸지 않음). gate가 supply에 묶인 MOS는 그
-supply의 rail 값(high/low, P/N의 source·bulk로 쓰인 쪽으로 정함)으로 on/off를 정하고, rail 값을
-모르는 supply(VBIAS, VREF, VCTRL처럼 gate에만 쓰임)에 묶이면 켜진 것으로 봅니다.
+supply의 rail 값(high/low, P/N의 source·bulk로 쓰인 쪽으로 정함)으로 on/off를 정합니다. 그런 쓰임이
+없어 rail 값을 모르는 supply(gate에만 쓰인 VBIAS, VREF, VCTRL)에 묶이면 on도 off도 가정하지 않고 값
+모름으로 둡니다. 그런 net은 실행 시작에 경고 한 줄로 나열합니다 (`[netlist] warning: N supply net(s)
+drive MOS gates, but no source / bulk use decides ...`, `--hier`는 `[hier] warning:`과 `master/net`).
 Standard cell instance는 종류와 함께 기록합니다 (향후: 미리 계산한 요약과 기능 교차 확인).
 
 Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집합을 따름):

@@ -96,6 +96,24 @@ pub struct Circuit {
     /// Output nets of complete static gates (see "static drivers" in
     /// `build_hinted`): a pass device leaving one is cut there.
     pub static_driver: Vec<bool>,
+    /// Supply nets on a MOS gate whose rail value (high / low) no source or
+    /// bulk use decides: those devices are evaluated as unknown.
+    pub unknown_rail_gates: Vec<u32>,
+}
+
+/// Warning text for supplies on MOS gates with an undecided rail value.
+pub fn unknown_rail_warning(names: &[String]) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    let ex: Vec<&str> = names.iter().take(10).map(String::as_str).collect();
+    Some(format!(
+        "{} supply net(s) drive MOS gates, but no source / bulk use decides whether they are high or low: \
+         those devices are read as unknown (not on, not off), so a clock or pulse through them may stop: {}{}",
+        names.len(),
+        ex.join(", "),
+        if names.len() > ex.len() { ", ..." } else { "" }
+    ))
 }
 
 #[derive(Debug, Default, Clone)]
@@ -345,6 +363,15 @@ impl Circuit {
         }
         let rail: Vec<Option<bool>> =
             (0..nn).map(|n| if sup[n] && pc[n] != 0 { Some(pc[n] > 0) } else { None }).collect();
+        // supplies on a MOS gate whose level no source / bulk use decides: those
+        // devices stay unknown (never guessed on or off); reported as a warning
+        let mut unknown_rail_gates: Vec<u32> = mos
+            .iter()
+            .map(|&d| devs[d].pins[1])
+            .filter(|&g| sup[g as usize] && rail[g as usize].is_none())
+            .collect();
+        unknown_rail_gates.sort_unstable();
+        unknown_rail_gates.dedup();
 
         // ---------------- 3. CCCs
         let mut gate_used = vec![false; nn];
@@ -679,6 +706,7 @@ impl Circuit {
             in_adj: vec![vec![]; nn],
             self_loops: FxHashSet::default(),
             static_driver: driver,
+            unknown_rail_gates,
         };
         ckt.build_tables_and_edges(cache);
         ckt
@@ -721,11 +749,7 @@ impl Circuit {
             let dv = &devs[d];
             match dv.kind {
                 DevKind::Mos => {
-                    // a gate on a supply whose level is unknown (a bias /
-                    // reference / control rail): conducting
-                    let gs = self.flat.is_supply[dv.pins[1] as usize] && self.rail[dv.pins[1] as usize].is_none();
                     let on = match (self.is_p[d], gval(dv.pins[1])) {
-                        _ if gs => Some(true),
                         (Some(p), Some(g)) => Some(g != p),
                         _ => None,
                     };
