@@ -2,6 +2,14 @@
 //! list as a full flatten.
 use latchfind::{analysis::analyze, cache::CccCache, cdl, circuit::Circuit, cone::ConeState, config::Config, hier::Hier, latches};
 
+/// The test netlists name their MOS models `nch*` / `pch*`: P / N comes only
+/// from these model rules (sizes are never used).
+#[allow(dead_code)]
+fn models_parse(extra: &str) -> Result<Config, String> {
+    Config::parse(&format!("nmos = nch.*\npmos = pch.*\n{extra}"))
+}
+
+
 /// Derived roots are numbered per level (and path-prefixed) in `--hier`.
 fn sorted(s: &str) -> Vec<String> {
     let mut v: Vec<String> = s.lines().map(norm_roots).collect();
@@ -59,7 +67,7 @@ fn hier_matches_full_flatten() {
         "t_diffrx", "t_wide", "t_cone_loops", "t_cone_osc", "t_xorsrc", "t_xor9", "t_chop", "t_ckchain",
         "t_jam_cells", "t_ls_clock",
     ] {
-        let (full, h) = both(case, &Config::default());
+        let (full, h) = both(case, &models_parse("").unwrap());
         if full != h {
             bad.push(format!("{case}:\n  full {full:#?}\n  hier {h:#?}"));
         }
@@ -71,7 +79,7 @@ fn hier_matches_full_flatten() {
 /// cells (jam latch and siblings). Regression: `--hier` found none of them.
 #[test]
 fn jam_latch_on_cell_keeper() {
-    let (full, h) = both("t_jam_cells", &Config::default());
+    let (full, h) = both("t_jam_cells", &models_parse("").unwrap());
     assert_eq!(full, h);
     assert_eq!(full.len(), 6, "{full:#?}");
 }
@@ -81,10 +89,12 @@ fn jam_latch_on_cell_keeper() {
 /// state under the clock. Regression: it was storage and the clock stopped there.
 #[test]
 fn level_shifter_passes_clock() {
-    let (full, h) = both("t_ls_clock", &Config::default());
+    let (full, h) = both("t_ls_clock", &models_parse("").unwrap());
     assert_eq!(full, h);
+    // the level shifters are pass stages (R6), not latches; the latches
+    // behind them are latches of CK, phase unknown (the shifter's fight is X)
     assert_eq!(full.len(), 3, "{full:#?}");
-    assert!(full.iter().all(|l| l.contains("\"class\":\"TransparentLatch\",\"root\":\"CK\"")), "{full:#?}");
+    assert!(full.iter().all(|l| l.contains("\"class\":\"ClockedOther\"") && l.contains("\"root\":\"CK\",\"inverted\":null")), "{full:#?}");
 }
 
 /// A latch whose one ctrl net carries two roots (a CK / WCK mux selected by data):
@@ -92,7 +102,7 @@ fn level_shifter_passes_clock() {
 /// writers and the report indexed `rep.roots` with `MULTI` (usize::MAX) and panicked.
 #[test]
 fn latch_on_multi_root_ctrl() {
-    let (full, h) = both_with("t_multi", &Config::default(), &["CK", "WCK"]);
+    let (full, h) = both_with("t_multi", &models_parse("").unwrap(), &["CK", "WCK"]);
     assert_eq!(full, h);
     assert_eq!(full.len(), 1, "{full:#?}");
     assert!(full[0].contains("\"class\":\"ClockedOther\",\"root\":null"), "{}", full[0]);
@@ -105,7 +115,7 @@ fn latch_on_multi_root_ctrl() {
 /// once, not once per instance).
 #[test]
 fn hier_builds_each_master_once() {
-    let (full, h) = both("t_hier_deep", &Config::default());
+    let (full, h) = both("t_hier_deep", &models_parse("").unwrap());
     assert_eq!(full, h);
     assert!(!full.is_empty());
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
@@ -113,32 +123,27 @@ fn hier_builds_each_master_once() {
         std::fs::read_to_string(format!("{dir}cells.cdl")).unwrap(),
         std::fs::read_to_string(format!("{dir}t_hier_deep.cdl")).unwrap(),
     ];
-    let lib = cdl::parse_all(&texts, &Config::default()).unwrap();
-    let cfg = Config::default();
+    let lib = cdl::parse_all(&texts, &models_parse("").unwrap()).unwrap();
+    let cfg = models_parse("").unwrap();
     let flat = lib.flatten(Some("TOP"), &cfg).unwrap();
     let mut cache = CccCache::default();
     let hh = Hier::run(&lib, Some("TOP"), &cfg, &["CK".to_string()], &mut cache, &mut ConeState::default(), false, false).unwrap();
     assert!(hh.stats.max_devices * 10 < flat.devices.len(), "{:?} vs {} flat devices", hh.stats, flat.devices.len());
 }
 
+/// A PLL in its own cell (with and without an `open` rule): the same latches
+/// as a full flatten; its VCO is never a root (R4).
 #[test]
-fn hier_reaches_pll_clock_with_open_rule() {
-    let cfg = Config::parse("open = PLL\n").unwrap();
-    let (full, h) = both("t_pll_sub", &cfg);
-    assert_eq!(full, h);
-    assert!(h.iter().any(|l| l.contains("OSC")), "{h:?}");
+fn hier_pll_cell_matches_full() {
+    for cfg in [models_parse("open = PLL\n").unwrap(), models_parse("").unwrap()] {
+        let (full, h) = both("t_pll_sub", &cfg);
+        assert_eq!(full, h);
+        assert!(!h.iter().any(|l| l.contains("\"storage\":[\"XL/n1\"")), "{h:?}");
+    }
 }
 
-/// No `open` rule: the PLL's VCO (current-starved stages that cannot orient
-/// their devices alone) is found from the rails its parent knows.
-#[test]
-fn hier_reaches_pll_clock_without_name_rule() {
-    let (full, h) = both("t_pll_sub", &Config::default());
-    assert_eq!(full, h);
-    assert!(h.iter().any(|l| l.contains("OSC")), "{h:?}");
-}
-
-/// A ring no clock reaches is listed (flat and --hier), not used as a root.
+/// Rings (one behind the PLL's charge pump, one on its own) are listed (flat
+/// and --hier), never used as roots (R4).
 #[test]
 fn free_oscillator_is_listed() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
@@ -146,19 +151,25 @@ fn free_oscillator_is_listed() {
         std::fs::read_to_string(format!("{dir}cells.cdl")).unwrap(),
         std::fs::read_to_string(format!("{dir}t_pll.cdl")).unwrap(),
     ];
-    let cfg = Config::default();
+    let cfg = models_parse("").unwrap();
     let clocks = vec!["CK".to_string()];
-    let lib = cdl::parse_all(&texts, &Config::default()).unwrap();
+    let lib = cdl::parse_all(&texts, &models_parse("").unwrap()).unwrap();
     let ckt = Circuit::build(lib.flatten(Some("TOP"), &cfg).unwrap(), &cfg);
     let rep = analyze(&ckt, &clocks).unwrap();
     let flat: Vec<Vec<String>> =
         rep.free_oscillators().iter().map(|l| l.iter().map(|&n| ckt.flat.name(n).to_string()).collect()).collect();
-    assert_eq!(flat.len(), 1, "{flat:?}");
+    assert_eq!(flat.len(), 2, "{flat:?}");
     let mut cache = CccCache::default();
     let h = Hier::run(&lib, Some("TOP"), &cfg, &clocks, &mut cache, &mut ConeState::default(), false, false).unwrap();
     let hl = h.free_oscillators_all();
-    assert_eq!(hl.len(), 1, "{hl:?}");
-    let (mut a, mut b) = (flat[0].clone(), hl[0].1.clone());
+    let mut a: Vec<Vec<String>> = flat.into_iter().map(|mut v| {
+        v.sort();
+        v
+    }).collect();
+    let mut b: Vec<Vec<String>> = hl.into_iter().map(|(_, mut v)| {
+        v.sort();
+        v
+    }).collect();
     a.sort();
     b.sort();
     assert_eq!(a, b);
@@ -174,7 +185,7 @@ fn free_oscillator_is_listed() {
 fn hier_matches_full_flatten_on_chip_shape() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
     let texts = vec![std::fs::read_to_string(format!("{dir}t_chip_small.cdl")).unwrap()];
-    let cfg = Config::parse("supply = V.*\nnmos = nch.*\npmos = pch.*\n").unwrap();
+    let cfg = models_parse("supply = V.*\nnmos = nch.*\npmos = pch.*\n").unwrap();
     let clocks = vec!["CK".to_string(), "WCK".to_string()];
     let lib = cdl::parse_all(&texts, &cfg).unwrap();
     let flat = lib.flatten(Some("CHIP"), &cfg).unwrap();
@@ -200,7 +211,7 @@ fn hier_matches_full_flatten_on_chip_shape() {
 /// cell (the real-chip `64 rounds` report).
 #[test]
 fn big_cell_chain_settles_in_few_rounds() {
-    let (full, h) = both("t_bigchain", &Config::default());
+    let (full, h) = both("t_bigchain", &models_parse("").unwrap());
     assert_eq!(full, h);
     assert_eq!(full.len(), 1);
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
@@ -208,8 +219,8 @@ fn big_cell_chain_settles_in_few_rounds() {
         std::fs::read_to_string(format!("{dir}cells.cdl")).unwrap(),
         std::fs::read_to_string(format!("{dir}t_bigchain.cdl")).unwrap(),
     ];
-    let lib = cdl::parse_all(&texts, &Config::default()).unwrap();
-    let cfg = Config::default();
+    let lib = cdl::parse_all(&texts, &models_parse("").unwrap()).unwrap();
+    let cfg = models_parse("").unwrap();
     let mut cache = CccCache::default();
     let hh = Hier::run(&lib, Some("TOP"), &cfg, &["CK".to_string()], &mut cache, &mut ConeState::default(), false, false).unwrap();
     assert_eq!(hh.stats.unconverged, 0);
@@ -222,7 +233,7 @@ fn big_cell_chain_settles_in_few_rounds() {
 /// couple of rounds and expansions (the real-chip `64 rounds, 10 flattens`).
 #[test]
 fn mixed_clock_path_settles() {
-    let (full, h) = both_with("t_mixchain", &Config::default(), &["CK", "WCK"]);
+    let (full, h) = both_with("t_mixchain", &models_parse("").unwrap(), &["CK", "WCK"]);
     assert_eq!(full, h);
     assert!(full.len() >= 5, "{} latches", full.len());
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
@@ -230,7 +241,7 @@ fn mixed_clock_path_settles() {
         std::fs::read_to_string(format!("{dir}cells.cdl")).unwrap(),
         std::fs::read_to_string(format!("{dir}t_mixchain.cdl")).unwrap(),
     ];
-    let cfg = Config::default();
+    let cfg = models_parse("").unwrap();
     let lib = cdl::parse_all(&texts, &cfg).unwrap();
     let mut cache = CccCache::default();
     let clocks = vec!["CK".to_string(), "WCK".to_string()];
@@ -245,7 +256,7 @@ fn mixed_clock_path_settles() {
 /// the driver there, not the TG), and the level settles.
 #[test]
 fn oscillator_cells_in_clock_path() {
-    let (full, h) = both_with("t_oscmix", &Config::default(), &["CK", "WCK"]);
+    let (full, h) = both_with("t_oscmix", &models_parse("").unwrap(), &["CK", "WCK"]);
     assert!(full.len() >= 5, "{} latches", full.len());
     let missing: Vec<&String> = full.iter().filter(|l| !h.contains(l)).collect();
     let extra: Vec<&String> = h.iter().filter(|l| !full.contains(l)).collect();
@@ -256,7 +267,7 @@ fn oscillator_cells_in_clock_path() {
 /// stop after 8 generations of dividers), the same in hier.
 #[test]
 fn ripple_counter_all_stages() {
-    let (full, h) = both("t_ripple", &Config::default());
+    let (full, h) = both("t_ripple", &models_parse("").unwrap());
     assert_eq!(full, h);
     // 12 stage latches + the flops inside the divider cells
     assert!(full.iter().filter(|l| l.contains("\"storage\":[\"XL")).count() == 12, "{full:#?}");
@@ -268,13 +279,13 @@ fn ripple_counter_all_stages() {
 /// the stage before).
 #[test]
 fn ripple_counter_in_level_expands_once() {
-    let (full, h) = both("t_ripple_inline", &Config::default());
+    let (full, h) = both("t_ripple_inline", &models_parse("").unwrap());
     assert_eq!(full, h);
     assert_eq!(full.iter().filter(|l| l.contains("\"storage\":[\"XL")).count(), 12, "{full:#?}");
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
     let texts =
         vec![std::fs::read_to_string(format!("{dir}cells.cdl")).unwrap(), std::fs::read_to_string(format!("{dir}t_ripple_inline.cdl")).unwrap()];
-    let cfg = Config::default();
+    let cfg = models_parse("").unwrap();
     let lib = cdl::parse_all(&texts, &cfg).unwrap();
     let mut cache = CccCache::default();
     let h = Hier::run(&lib, Some("TOP"), &cfg, &["CK".to_string()], &mut cache, &mut ConeState::default(), false, false).unwrap();
@@ -286,7 +297,7 @@ fn ripple_counter_in_level_expands_once() {
 /// edges give the same latches as a full flatten.
 #[test]
 fn decoder_children_grouped_edges() {
-    let (full, h) = both("t_decoder", &Config::default());
+    let (full, h) = both("t_decoder", &models_parse("").unwrap());
     assert_eq!(full, h);
     assert_eq!(full.iter().filter(|l| l.contains("\"storage\":[\"XL")).count(), 4);
 }
@@ -299,7 +310,7 @@ fn decoder_children_grouped_edges() {
 /// read VDD as low in the clamp cell and the clock stopped there.
 #[test]
 fn straps_and_clamps_on_clock_path() {
-    let (full, h) = both_with("t_kb_lessons", &Config::default(), &["CK1", "CK2", "CK3", "CK4"]);
+    let (full, h) = both_with("t_kb_lessons", &models_parse("").unwrap(), &["CK1", "CK2", "CK3", "CK4"]);
     assert_eq!(full, h);
     assert_eq!(full.len(), 4, "{full:#?}");
     for (ck, a, b) in [("CK1", "a1", "a3"), ("CK2", "b1", "b1b"), ("CK3", "c1", "c3"), ("CK4", "d1", "d2")] {
@@ -317,26 +328,23 @@ fn straps_and_clamps_on_clock_path() {
 fn bulk_net_outside_supply_rule_is_warned() {
     let text = ".SUBCKT INV2 A Y VDD GND\nMP Y A VDD VDD m0 W=2u L=0.1u\nMN Y A GND GND m0 W=1u L=0.1u\n.ENDS\n\
                 .SUBCKT TOP A Y VDD GND\nX1 A B VDD GND INV2\nX2 B Y VDD GND INV2\n.ENDS\n";
-    let lib = cdl::parse_all(&[text.to_string()], &Config::default()).unwrap();
+    let lib = cdl::parse_all(&[text.to_string()], &models_parse("").unwrap()).unwrap();
     let w: Vec<&String> = lib.warnings.iter().filter(|w| w.contains("MOS bulk terminals")).collect();
     assert_eq!(w.len(), 1, "{:#?}", lib.warnings);
     assert!(w[0].contains("GND (2 in TOP)"), "{}", w[0]);
-    let cfg = Config::parse("supply = V.*|GND").unwrap();
+    let cfg = models_parse("supply = V.*|GND").unwrap();
     let lib = cdl::parse_all(&[text.to_string()], &cfg).unwrap();
     assert!(!lib.warnings.iter().any(|w| w.contains("MOS bulk terminals")), "{:#?}", lib.warnings);
 }
 
-/// Gates sized by instance parameters (a jam latch whose keeper is weak only
-/// through `WN=` / `WP=` on its INV instances, also passed down from the
-/// parent's own parameter). Regression: instance values were not applied, the
-/// keeper had the master's default (strong) size, and the latch came out as
-/// `ClockedOther` with no root and no phase.
+/// A jam latch (write stack against a keeper): sizes are not used, so the
+/// fight is X and its transparent phase unknown; still a latch of CK.
 #[test]
-fn instance_parameters_size_the_keeper() {
-    let (full, h) = both("t_inst_params", &Config::default());
+fn jam_latch_without_sizes() {
+    let (full, h) = both("t_inst_params", &models_parse("").unwrap());
     assert_eq!(full, h);
     assert_eq!(full.len(), 2, "{full:#?}");
     for l in &full {
-        assert!(l.contains("\"class\":\"TransparentLatch\",\"root\":\"CK\",\"transparent_when\":1"), "{l}");
+        assert!(l.contains("\"class\":\"ClockedOther\"") && l.contains("\"root\":\"CK\""), "{l}");
     }
 }

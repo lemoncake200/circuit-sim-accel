@@ -1,9 +1,9 @@
 * Clock as data input of a tri-state inverter (enable EN), and clock as mux select.
 .SUBCKT TINV a y en enb VDD VSS
-MP1 p a VDD VDD m0 W=2u L=0.1u
-MP2 y enb p VDD m0 W=2u L=0.1u
-MN2 y en n VSS m0 W=1u L=0.1u
-MN1 n a VSS VSS m0 W=1u L=0.1u
+MP1 p a VDD VDD pch W=2u L=0.1u
+MP2 y enb p VDD pch W=2u L=0.1u
+MN2 y en n VSS nch W=1u L=0.1u
+MN1 n a VSS VSS nch W=1u L=0.1u
 .ENDS
 .SUBCKT TOP CK EN DA DB DIN Q1 Q2 Q1B A VDD VSS
 XE EN enb VDD VSS INV
@@ -15,14 +15,14 @@ XL1 dd Q1 gck gy VDD VSS TGLAT
 XC CK ckb VDD VSS INV
 XA DA da VDD VSS INV
 XB DB db VDD VSS INV
-MN1 da CK m VSS m0 W=1u L=0.1u
-MP1 da ckb m VDD m0 W=2u L=0.1u
-MN2 db ckb m VSS m0 W=1u L=0.1u
-MP2 db CK m VDD m0 W=2u L=0.1u
+MN1 da CK m VSS nch W=1u L=0.1u
+MP1 da ckb m VDD pch W=2u L=0.1u
+MN2 db ckb m VSS nch W=1u L=0.1u
+MP2 db CK m VDD pch W=2u L=0.1u
 XM m Q2 VDD VSS INV
 * precharged dynamic node without keeper: pulses with CK -> clock-like, dynamic
-MPc dyn CK VDD VDD m0 W=2u L=0.1u
-MNa dyn A x1 VSS m0 W=1u L=0.1u
-MNf x1 CK VSS VSS m0 W=1u L=0.1u
+MPc dyn CK VDD VDD pch W=2u L=0.1u
+MNa dyn A x1 VSS nch W=1u L=0.1u
+MNf x1 CK VSS VSS nch W=1u L=0.1u
 XO dyn Q1B VDD VSS INV
 .ENDS

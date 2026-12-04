@@ -378,7 +378,9 @@ pub fn all() -> Vec<Case> {
             clocks: &["CK"],
             rules: None,
             status: Pass,
-            check: |c| vec![c.latch("bus", Some("CK"), Some(true))],
+            // sizes are not used: the driver and the holder fight (X), so the
+            // transparent phase is unknown; still a latch of CK
+            check: |c| vec![c.latch("bus", Some("CK"), None)],
         },
         Case {
             name: "mux16_into_latch",
@@ -388,7 +390,9 @@ pub fn all() -> Vec<Case> {
             clocks: &["CK"],
             rules: None,
             status: Pass,
-            check: |c| vec![c.latch("XL/N1", Some("CK"), Some(true))],
+            // the mux joins the latch's CCC (too wide to tabulate, R8): a latch
+            // of CK whose phase is not computed (review `undecided_loop`)
+            check: |c| vec![c.latch("XL/N1", Some("CK"), None)],
         },
         Case {
             name: "cdc_synchronizer",
@@ -499,7 +503,8 @@ pub fn all() -> Vec<Case> {
             clocks: &["CK"],
             rules: None,
             status: Pass,
-            check: |c| vec![c.latch("gio", Some("CK"), Some(true)), c.latch("XF1/XM/N1", Some("CK"), None), c.latch("XF0/XS/N1", Some("CK"), None)],
+            // keeper vs driver is a fight (X, sizes not used): phase unknown
+            check: |c| vec![c.latch("gio", Some("CK"), None), c.latch("XF1/XM/N1", Some("CK"), None), c.latch("XF0/XS/N1", Some("CK"), None)],
         },
         // ------------------------------------------------------------ supplies / names
         Case {
@@ -510,7 +515,9 @@ pub fn all() -> Vec<Case> {
             clocks: &["CK"],
             rules: None,
             status: Pass,
-            check: |c| vec![c.supply("VSS", true), c.latch("XL/n1", Some("CK"), Some(true))],
+            // R2: VSS is on no bulk, so its level is unknown (warned); the
+            // latch is still one of CK, phase unknown
+            check: |c| vec![c.supply("VSS", true), c.latch("XL/n1", Some("CK"), None)],
         },
         Case {
             name: "regulated_vint",
@@ -565,12 +572,12 @@ pub fn all() -> Vec<Case> {
         Case {
             name: "no_model_rules_nmos_pass",
             area: Supply,
-            source: "no model rules: NMOS-only pass mux before a DFF",
+            source: "no model rules: NMOS-only pass mux before a DFF (R1: the run stops and asks for them)",
             top: "P_NPASS",
             clocks: &["CK"],
             rules: Some("supply = V.*"),
             status: Pass,
-            check: |c| vec![c.typed(), c.latch("XF/XM/N1", Some("CK"), None)],
+            check: |_| vec![crate::stops_on_untyped_models("P_NPASS", "supply = V.*")],
         },
         // ------------------------------------------------------------ pulses
         Case {
@@ -590,7 +597,7 @@ pub fn all() -> Vec<Case> {
             top: "Q_SCHCHOP",
             clocks: &["CK"],
             rules: None,
-            status: Pass,
+            status: Known("Schmitt trigger의 feedback 소자와 입력 소자가 싸우면 X(크기 비교 안 함): delay 경로 극성을 몰라 pulse로 보지 못함. latch는 CK의 latch(위상 모름)로 찾음"),
             check: |c| vec![c.pulse_root("PB").or(c.pulse_root("P")), c.latch("XL/N1", Some("PULSE"), None)],
         },
         Case {
@@ -657,9 +664,8 @@ pub fn all() -> Vec<Case> {
         Case { name: "quadrature_pulse", area: Pulse, source: "P = J0 & !J1 from a Johnson divider (25% duty)", top: "T_QPULSE", clocks: &["CK"], rules: None, status: Pass,
             check: |c| vec![c.clock("P", ""), c.latch("XL/N1", None, None)] },
         Case { name: "rc_differentiator", area: Pulse, source: "AC-coupled (C + pull-up R) edge detector", top: "T_RCDIFF", clocks: &["CK"], rules: None,
-            status: Pass,
-            // low-confidence root at the AC-coupled node (review `ac_coupled_clock`)
-            check: |c| vec![c.clock("P", "ACPULSE"), c.latch("XL/N1", None, None)] },
+            status: Known("capacitor는 무시(R3): AC 결합 node는 저항 pull-up만 남아 pulse를 찾지 못하고, 그 pulse가 control하는 latch도 놓침"),
+            check: |c| vec![c.clock("P", ""), c.latch("XL/N1", None, None)] },
         // ------------------------------------------------------------ amsplan
         Case {
             name: "ams_pulse_gen_target",
@@ -727,7 +733,8 @@ pub fn all() -> Vec<Case> {
             check: |c| vec![c.latch("n1", Some("CK"), Some(true))] },
         Case { name: "unclocked_neighbours", area: Latch, source: "one DFF beside 20 SR latches and 5 free rings (cone size)", top: "K_UNCLOCKED", clocks: &["CK"], rules: None, status: Pass,
             check: |c| vec![c.latch("XF/XM/N1", Some("CK"), None)] },
-        Case { name: "oneshot_xor_reset", area: Pulse, source: "self-reset one-shot with an XOR (polarity select) in the reset path", top: "K_XORSRC", clocks: &["CK"], rules: None, status: Pass,
+        Case { name: "oneshot_xor_reset", area: Pulse, source: "self-reset one-shot with an XOR (polarity select) in the reset path", top: "K_XORSRC", clocks: &["CK"], rules: None,
+            status: Known("ratio로 동작하는 one-shot(CK NMOS가 keeper / reset PMOS를 이겨야 함): 싸움은 X(크기 비교 안 함)라 pulse가 나오지 않고 그 뒤 latch를 놓침"),
             check: |c| vec![c.latch("XL/N1", None, None)] },
         Case { name: "burst_ring_big_cell", area: Clock, source: "CK-gated burst ring through a >256-device delay cell", top: "K_CKBIGRING", clocks: &["CK"], rules: None, status: Pass,
             check: |c| vec![c.latch("XL/N1", None, None)] },

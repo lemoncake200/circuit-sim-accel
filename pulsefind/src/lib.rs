@@ -241,23 +241,12 @@ fn review(ckt: &Circuit, g: &Graph, rep: &Report, findings: &[Finding], derived:
     let mut tags: Vec<Vec<String>> = vec![vec![]; latches.len()];
     for (i, l) in latches.iter().enumerate() {
         let t = &mut tags[i];
-        for c in &l.ctrl {
-            if rep.dynamic.contains(&c.net) {
-                t.push(format!("dynamic_ctrl: {}", nm(c.net)));
-            }
-        }
-        if l.loop_idx.is_some_and(|li| rep.loops[li].sampled) {
-            t.push("sampled_loop: latch loop too large to check exhaustively".into());
+        if l.loop_idx.is_some_and(|li| rep.loops[li].undecided) {
+            t.push("undecided_loop: latch loop too wide to simulate (R8)".into());
         }
         let made = |p: &str| std::iter::once(l.root.as_str()).chain(l.ctrl.iter().map(|c| c.root.as_str())).any(|n| n.rsplit('/').next().unwrap_or("").starts_with(p));
         if made(latchfind::analysis::BBOX_ROOT) {
             t.push("blackbox_clock: controlled by a black box output whose input is a clock (give the real clock with --clock)".into());
-        }
-        if made(latchfind::analysis::ACPULSE_ROOT) {
-            t.push("ac_coupled_clock: controlled by a node a capacitor couples to a clock (edge detector)".into());
-        }
-        if l.class == "KeeperHalfLatch" {
-            t.push("keeper_half_latch: clocked dynamic node held by a keeper (domino gate), not a latch; its inputs must hold while the clock evaluates".into());
         }
         if l.loop_idx.is_none() && rep.opaque_latches.iter().any(|o| l.storage == o.nets) {
             t.push("opaque_ccc: cross-coupled pair with a clocked device in a CCC too wide to tabulate (structural, low confidence)".into());

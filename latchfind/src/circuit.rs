@@ -1,9 +1,9 @@
 //! Structural model built from a flat netlist, without any name heuristics:
-//!  1. device polarity (P/N) inferred from topology (bulk classes +
-//!     complementary pairs), global orientation by W/L vote;
-//!  2. supply rail value (high/low) from which device type uses it;
+//!  1. device polarity (P/N) from the model-name rules only;
+//!  2. supply rail value: high on a PMOS bulk, low on an NMOS bulk;
 //!  3. channel-connected components (CCC);
-//!  4. switch-level evaluation of a CCC with ratioed strengths (W/L);
+//!  4. switch-level evaluation of a CCC: every MOS and resistor conducts
+//!     equally (sizes are not used), a fight is X;
 //!  5. per-CCC truth tables and a signed net->net dependency graph.
 
 use crate::cdl::{DevKind, Flat};
@@ -19,10 +19,6 @@ pub const MAX_CCC_INPUTS: usize = 14;
 /// strip of a mat column through the main IO lines is one CCC of thousands of
 /// inputs and outputs, and the pairs grew with the square of the subarray count.
 pub const OPAQUE_HUB_PAIRS: usize = 1 << 16;
-/// A path must be this many times stronger to win a fight (ratioed logic).
-pub const RATIO: f64 = 2.0;
-/// Strength of a resistor from a rail into a CCC: weaker than any MOS.
-pub const RES_LOAD: f64 = 1e-3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Val {
@@ -102,8 +98,8 @@ pub struct Circuit {
     /// Output nets of complete static gates (see "static drivers" in
     /// `build_hinted`): a pass device leaving one is cut there.
     pub static_driver: Vec<bool>,
-    /// Supply nets on a MOS gate whose rail value (high / low) no source or
-    /// bulk use decides: those devices are evaluated as unknown.
+    /// Supply nets on a MOS (gate, source or drain) whose rail value (high /
+    /// low) no bulk use decides (R2): those devices are evaluated as unknown.
     pub unknown_rail_gates: Vec<u32>,
     /// Nets of this level that a flat build puts in a CCC too large to
     /// tabulate, known from closed children's channel groups (see
@@ -120,8 +116,9 @@ pub fn unknown_rail_warning(names: &[String]) -> Option<String> {
     }
     let ex: Vec<&str> = names.iter().take(10).map(String::as_str).collect();
     Some(format!(
-        "{} supply net(s) drive MOS gates, but no source / bulk use decides whether they are high or low: \
-         those devices are read as unknown (not on, not off), so a clock or pulse through them may stop: {}{}",
+        "{} supply net(s) are used by MOS, but are on no MOS bulk (or on both a PMOS and an NMOS bulk), so \
+         whether they are high or low is not known: those devices are read as unknown (X), so a clock or \
+         pulse through them may stop: {}{}",
         names.len(),
         ex.join(", "),
         if names.len() > ex.len() { ", ..." } else { "" }
@@ -131,58 +128,8 @@ pub fn unknown_rail_warning(names: &[String]) -> Option<String> {
 #[derive(Debug, Default, Clone)]
 pub struct TypingStats {
     pub mos: usize,
+    /// Typed by the model rules (`nmos` / `pmos`); the rest are unknown.
     pub typed: usize,
-    pub components: usize,
-    pub conflicts: usize,
-    pub votes_for: f64,
-    pub votes_against: f64,
-    /// Devices whose type came from a model-name pattern.
-    pub model_typed: usize,
-    /// Model-pattern type disagrees with the structural inference (check the patterns or netlist).
-    pub model_mismatch: usize,
-}
-
-// ---------------------------------------------------------------- union-find with parity
-struct ParUf {
-    p: Vec<usize>,
-    par: Vec<u8>,
-}
-impl ParUf {
-    fn new(n: usize) -> Self {
-        ParUf { p: (0..n).collect(), par: vec![0; n] }
-    }
-    fn find(&mut self, x: usize) -> (usize, u8) {
-        let mut path = vec![];
-        let mut cur = x;
-        while self.p[cur] != cur {
-            path.push(cur);
-            cur = self.p[cur];
-        }
-        // compress
-        let root = cur;
-        let mut acc = 0u8;
-        for &n in path.iter().rev() {
-            acc ^= self.par[n];
-            self.par[n] = acc;
-            self.p[n] = root;
-        }
-        (root, if x == root { 0 } else { self.par[x] })
-    }
-    /// returns false on contradiction
-    fn union(&mut self, a: usize, b: usize, rel: u8) -> bool {
-        let (ra, pa) = self.find(a);
-        let (rb, pb) = self.find(b);
-        if ra == rb {
-            return (pa ^ pb) == rel;
-        }
-        self.p[rb] = ra;
-        self.par[rb] = pa ^ pb ^ rel;
-        true
-    }
-}
-
-fn strength(w: f64, l: f64) -> f64 {
-    if l > 0.0 { w / l } else { w }
 }
 
 impl Circuit {
@@ -207,179 +154,52 @@ impl Circuit {
         let nn = flat.net_names.len();
         let sup = &flat.is_supply;
         let devs = &flat.devices;
-        // ---------------- 1. polarity inference
-        let mut uf = ParUf::new(devs.len());
+        // ---------------- 1. polarity: the model-name rules only (`nmos` /
+        // `pmos`); a MOS matching neither is unknown (a run stops on it before
+        // the analysis unless `--allow-undefined`, see `cdl::undefined_models`)
         let mos: Vec<usize> = (0..devs.len()).filter(|&d| devs[d].kind == DevKind::Mos).collect();
         let mut stats = TypingStats { mos: mos.len(), ..Default::default() };
-        let mut by_bulk: FxHashMap<u32, usize> = FxHashMap::default();
-        for &d in &mos {
-            let b = devs[d].pins[3];
-            match by_bulk.get(&b) {
-                Some(&f) => {
-                    if !uf.union(f, d, 0) {
-                        stats.conflicts += 1
-                    }
-                }
-                None => {
-                    by_bulk.insert(b, d);
-                }
-            }
-        }
-        // Complementary pairs. Constraint key: same gate net, other side on a
-        // supply, non-supply side in the same channel-connected component, two
-        // different supplies -> opposite polarity (covers inverters and stacks
-        // like NAND/NOR). Exact pairs (same output net) also vote orientation.
-        let mut cuf: Vec<usize> = (0..sup.len()).collect();
-        fn croot(u: &mut [usize], mut x: usize) -> usize {
-            while u[x] != x {
-                u[x] = u[u[x]];
-                x = u[x];
-            }
-            x
-        }
-        for d in 0..devs.len() {
-            let (a, b) = match devs[d].kind {
-                DevKind::Mos => (devs[d].pins[0], devs[d].pins[2]),
-                DevKind::Res => (devs[d].pins[0], devs[d].pins[1]),
-                DevKind::Cap => continue,
-            };
-            if !sup[a as usize] && !sup[b as usize] {
-                let (ra, rb) = (croot(&mut cuf, a as usize), croot(&mut cuf, b as usize));
-                cuf[ra] = rb;
-            }
-        }
-        let mut by_go: FxHashMap<(u32, u32), Vec<(usize, u32)>> = FxHashMap::default();
-        let mut by_gc: FxHashMap<(u32, usize), Vec<(usize, u32)>> = FxHashMap::default();
-        for &d in &mos {
-            let p = &devs[d].pins;
-            for (x, y) in [(p[0], p[2]), (p[2], p[0])] {
-                if sup[x as usize] && !sup[y as usize] {
-                    by_go.entry((p[1], y)).or_default().push((d, x));
-                    let r = croot(&mut cuf, y as usize);
-                    by_gc.entry((p[1], r)).or_default().push((d, x));
-                }
-            }
-        }
-        let mk_pairs = |lists: Vec<&Vec<(usize, u32)>>| {
-            let mut pairs = vec![];
-            for list in lists {
-                for i in 1..list.len() {
-                    if let Some(j) = (0..i).find(|&j| list[j].1 != list[i].1) {
-                        pairs.push((list[j].0, list[i].0));
-                    }
-                }
-            }
-            pairs
-        };
-        let pairs = mk_pairs(by_go.values().collect());
-        let cc_pairs = mk_pairs(by_gc.values().collect());
-        for &(a, b) in &cc_pairs {
-            if !uf.union(a, b, 1) {
-                stats.conflicts += 1
-            }
-        }
-        // orientation vote: in a complementary pair the stronger device is P (sizing convention,
-        // numeric parameter, not a name). Only decides absolute phase, never parity.
-        // Exact (inverter-like) pairs vote first; stack pairs only for
-        // polarity classes that got no exact vote (stack sizing is less reliable).
-        let mut vote: FxHashMap<usize, f64> = FxHashMap::default();
-        for (round, list) in [&pairs, &cc_pairs].into_iter().enumerate() {
-            let mut add: FxHashMap<usize, f64> = FxHashMap::default();
-            for &(a, b) in list {
-                let (sa, sb) = (strength(devs[a].w, devs[a].l), strength(devs[b].w, devs[b].l));
-                if (sa - sb).abs() < 1e-12 {
-                    continue;
-                }
-                let wider = if sa > sb { a } else { b };
-                let (r, par) = uf.find(wider);
-                *add.entry(r).or_default() += if par == 0 { 1.0 } else { -1.0 };
-            }
-            for (r, v) in add {
-                if round == 0 || vote.get(&r).copied().unwrap_or(0.0) == 0.0 {
-                    vote.insert(r, v);
-                }
-            }
-        }
-        // Model-name patterns (user config) override the W/L vote for orientation:
-        // one known device fixes its whole polarity class.
         let mut model_memo: FxHashMap<&str, Option<bool>> = FxHashMap::default();
-        let known: Vec<Option<bool>> =
-            devs.iter().map(|d| *model_memo.entry(&*d.model).or_insert_with(|| cfg.model_is_p(&d.model))).collect();
-        let mut mvote: FxHashMap<usize, f64> = FxHashMap::default();
-        for &d in &mos {
-            if let Some(p) = known[d] {
-                let (r, par) = uf.find(d);
-                *mvote.entry(r).or_default() += if (par == 0) == p { 1.0 } else { -1.0 };
-            }
-        }
-        for (r, v) in mvote {
-            if v != 0.0 {
-                vote.insert(r, v);
-            }
-        }
-        if !rail_hint.is_empty() {
-            let mut hvote: FxHashMap<usize, f64> = FxHashMap::default();
-            for &d in &mos {
-                let p = &devs[d].pins;
-                let h = [p[3], p[0], p[2]].iter().find_map(|t| rail_hint.get(t).copied());
-                if let Some(high) = h {
-                    let (r, par) = uf.find(d);
-                    *hvote.entry(r).or_default() += if (par == 0) == high { 1.0 } else { -1.0 };
-                }
-            }
-            for (r, v) in hvote {
-                if v != 0.0 && vote.get(&r).copied().unwrap_or(0.0) == 0.0 {
-                    vote.insert(r, v);
-                }
-            }
-        }
         let mut is_p = vec![None; devs.len()];
-        let mut roots = FxHashSet::default();
         for &d in &mos {
-            let (r, par) = uf.find(d);
-            roots.insert(r);
-            let v = vote.get(&r).copied().unwrap_or(0.0);
-            stats.votes_for += v.abs();
-            let structural = (v != 0.0).then(|| (par == 0) == (v > 0.0));
-            if let Some(k) = known[d] {
-                stats.model_typed += 1;
-                if structural.is_some_and(|s| s != k) {
-                    stats.model_mismatch += 1;
-                }
-            }
-            is_p[d] = known[d].or(structural);
+            is_p[d] = *model_memo.entry(&*devs[d].model).or_insert_with(|| cfg.model_is_p(&devs[d].model));
             if is_p[d].is_some() {
                 stats.typed += 1;
             }
         }
-        stats.votes_for /= mos.len().max(1) as f64; // avg |vote| per device, informational
-        stats.components = roots.len();
 
-        // ---------------- 2. rail values
-        // A device with both channel terminals on supplies (power clamp, power
-        // switch, dummy) says nothing about which supply is high: only its bulk
-        // votes. Otherwise a level with a few big clamp NMOS from VDD to VSS and
-        // one clock buffer read VDD as low (`--hier`), and the clock stopped.
-        let mut pc = vec![0i64; nn];
+        // ---------------- 2. rail values: a supply on a PMOS bulk is high, on
+        // an NMOS bulk low; on both or neither, unknown. A level built alone
+        // (`--hier`) takes the values found on the whole netlist (`hints.rails`).
+        let mut bulk = vec![[false; 2]; nn];
         for &d in &mos {
             if let Some(p) = is_p[d] {
-                let (a, b) = (devs[d].pins[0], devs[d].pins[2]);
-                let bridge = sup[a as usize] && sup[b as usize] && a != b;
-                let terms: &[u32] = if bridge { &devs[d].pins[3..4] } else { &[a, b, devs[d].pins[3]] };
-                for &t in terms.iter() {
-                    if sup[t as usize] {
-                        pc[t as usize] += if p { 1 } else { -1 };
-                    }
+                let b = devs[d].pins[3];
+                if sup[b as usize] {
+                    bulk[b as usize][p as usize] = true;
                 }
             }
         }
-        let rail: Vec<Option<bool>> =
-            (0..nn).map(|n| if sup[n] && pc[n] != 0 { Some(pc[n] > 0) } else { None }).collect();
-        // supplies on a MOS gate whose level no source / bulk use decides: those
-        // devices stay unknown (never guessed on or off); reported as a warning
+        let rail: Vec<Option<bool>> = (0..nn)
+            .map(|n| {
+                if !sup[n] {
+                    return None;
+                }
+                if let Some(&h) = rail_hint.get(&(n as u32)) {
+                    return Some(h);
+                }
+                match bulk[n] {
+                    [false, true] => Some(true),
+                    [true, false] => Some(false),
+                    _ => None,
+                }
+            })
+            .collect();
+        // supplies on a MOS whose level no bulk use decides: those devices stay
+        // unknown (never guessed on or off); reported as a warning
         let mut unknown_rail_gates: Vec<u32> = mos
             .iter()
-            .map(|&d| devs[d].pins[1])
+            .flat_map(|&d| devs[d].pins[..3].iter().copied())
             .filter(|&g| sup[g as usize] && rail[g as usize].is_none())
             .collect();
         unknown_rail_gates.sort_unstable();
@@ -766,15 +586,11 @@ impl Circuit {
                         (Some(p), Some(g)) => Some(g != p),
                         _ => None,
                     };
-                    list.push((term(dv.pins[0]), term(dv.pins[2]), strength(dv.w, dv.l), on));
+                    // every MOS is equally strong: sizes are not used
+                    list.push((term(dv.pins[0]), term(dv.pins[2]), 1.0, on));
                 }
-                DevKind::Res => {
-                    // between two signal nets: a short; from a rail: a load that
-                    // loses to any MOS (CML / resistor-load stages, pull-ups)
-                    let (a, b) = (term(dv.pins[0]), term(dv.pins[1]));
-                    let g = if matches!((a, b), (T::R(_), _) | (_, T::R(_))) { RES_LOAD } else { 1e9 };
-                    list.push((a, b, g, Some(true)))
-                }
+                // a resistor (below 10T) conducts like an on MOS
+                DevKind::Res => list.push((term(dv.pins[0]), term(dv.pins[1]), 1.0, Some(true))),
                 DevKind::Cap => {}
             }
         }
@@ -827,15 +643,8 @@ impl Circuit {
                         (false, false) => Val::Z,
                         (true, false) => Val::Zero,
                         (false, true) => Val::One,
-                        _ => {
-                            if s1 >= RATIO * s0 {
-                                Val::One
-                            } else if s0 >= RATIO * s1 {
-                                Val::Zero
-                            } else {
-                                Val::X
-                            }
-                        }
+                        // a fight: who wins is not decided (no sizes)
+                        _ => Val::X,
                     }
                 })
                 .collect()
@@ -893,7 +702,6 @@ impl Circuit {
                         s.push(4);
                         s.extend_from_slice(&inp(g).unwrap_or(u32::MAX).to_le_bytes());
                     }
-                    s.extend_from_slice(&strength(dv.w, dv.l).to_bits().to_le_bytes());
                 }
                 DevKind::Res => {
                     s.push(5);
@@ -1041,52 +849,6 @@ impl Circuit {
         }
         self.tables = tables;
         self.edges = edges;
-    }
-
-    /// Structural analog markers (no names): net carries a capacitor and can float
-    /// (a restored logic net with a cap, e.g. a latch node, stays logic), or sits in a
-    /// CCC that has a resistor, a diode-connected device, or is too large to tabulate.
-    pub fn analog_nets(&self) -> Vec<bool> {
-        let nn = self.flat.net_names.len();
-        let mut a = vec![false; nn];
-        let mut bad_ccc = vec![false; self.cccs.len()];
-        for (c, cc) in self.cccs.iter().enumerate() {
-            bad_ccc[c] = self.tables[c].is_none()
-                // a series resistor (both ends signals: RC filter / delay node);
-                // a load resistor from a rail (CML, resistive pull-up) is logic
-                || cc.devs.iter().any(|&d| {
-                    let dv = &self.flat.devices[d];
-                    dv.kind == DevKind::Res && !self.flat.is_supply[dv.pins[0] as usize] && !self.flat.is_supply[dv.pins[1] as usize]
-                })
-                || cc.devs.iter().any(|&d| {
-                    // a literally diode-connected MOS (gate on its own drain/source).
-                    // A table-level self-dependence (`self_loops`) is not used: a
-                    // cross-coupled pair sharing a non-rail source node (CML latch,
-                    // BLSA on LA/LAB, StrongARM) has it too, and is logic storage.
-                    let dv = &self.flat.devices[d];
-                    dv.kind == DevKind::Mos && (dv.pins[1] == dv.pins[0] || dv.pins[1] == dv.pins[2])
-                });
-        }
-        let mos_only_r = |p: u32| {
-            self.ccc_of[p as usize].is_none_or(|c| !self.cccs[c].devs.iter().any(|&d| self.flat.devices[d].kind == DevKind::Mos))
-        };
-        for d in &self.flat.devices {
-            if d.kind == DevKind::Cap {
-                let coupled = d.pins.iter().all(|&p| !self.flat.is_supply[p as usize]);
-                for &p in &d.pins {
-                    // a node only resistors hold, coupled by the capacitor to a
-                    // signal (RC differentiator): it follows edges, not its
-                    // resistor's rail
-                    a[p as usize] |= !self.flat.is_supply[p as usize] && (self.can_be_z[p as usize] || (coupled && mos_only_r(p)));
-                }
-            }
-        }
-        for n in 0..nn {
-            if let Some(c) = self.ccc_of[n] {
-                a[n] |= bad_ccc[c];
-            }
-        }
-        a
     }
 
     /// CCC `c` has one input and output `o` is its full-swing inverse.

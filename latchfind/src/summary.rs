@@ -57,8 +57,8 @@ pub struct CellSummary {
     /// Every master: `reach` pairs whose path passes no loop (storage): what a
     /// pulse search, which stops at storage, can follow (see [`comb_graph`]).
     pub comb_reach: PortRel,
-    /// Supply nets of this master (its own, not a child's) on a MOS gate whose
-    /// rail value no source / bulk use inside decides (`Circuit::unknown_rail_gates`).
+    /// Supply nets of this master (its own, not a child's) used by a MOS whose
+    /// rail value no bulk use decides (`Circuit::unknown_rail_gates`).
     pub unknown_gates: Vec<String>,
     /// Every master: channel groups that touch a port (see [`ChanGroup`]).
     pub chan_groups: Vec<ChanGroup>,

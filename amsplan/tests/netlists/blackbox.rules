@@ -1,1 +1,3 @@
 blackbox = ANA_.*
+nmos = nch.*
+pmos = pch.*

@@ -2,16 +2,16 @@
 * Each MAT holds 1T1C cells nobody clocks and sense amps on a clock-derived
 * SAE; SUB has an unclocked row decoder and a DFF chain on a buffered clock.
 .SUBCKT CELL1T WL BL VDD VSS
-MA BL WL sn VSS m0 W=0.1u L=0.05u
+MA BL WL sn VSS nch W=0.1u L=0.05u
 C1 sn VSS 20f
 .ENDS
 .SUBCKT SA BL BLB SAE SAEB VDD VSS
-MP1 BL BLB sp VDD m0 W=1u L=0.1u
-MP2 BLB BL sp VDD m0 W=1u L=0.1u
-MN1 BL BLB sn VSS m0 W=1u L=0.1u
-MN2 BLB BL sn VSS m0 W=1u L=0.1u
-MT sn SAE VSS VSS m0 W=2u L=0.1u
-MTP sp SAEB VDD VDD m0 W=2u L=0.1u
+MP1 BL BLB sp VDD pch W=1u L=0.1u
+MP2 BLB BL sp VDD pch W=1u L=0.1u
+MN1 BL BLB sn VSS nch W=1u L=0.1u
+MN2 BLB BL sn VSS nch W=1u L=0.1u
+MT sn SAE VSS VSS nch W=2u L=0.1u
+MTP sp SAEB VDD VDD pch W=2u L=0.1u
 .ENDS
 .SUBCKT MAT CK EN WL<63:0> VDD VSS
 XG CK EN saeb VDD VSS NAND2

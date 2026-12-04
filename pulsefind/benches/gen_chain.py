@@ -25,13 +25,13 @@ def chop(tag, ck):
 for i in range(N):
     a, b = f"c{i}a", f"c{i}"
     w(f"XB{i} {prev} {a} VDD VSS BUF")
-    w(f"MP{i} {b} {a} VDD VDD MA W=1u L=0.1u\nMN{i} {b} {a} VSS VSS MB W=0.5u L=0.1u")
+    w(f"MP{i} {b} {a} VDD VDD pch W=1u L=0.1u\nMN{i} {b} {a} VSS VSS nch W=0.5u L=0.1u")
     prev = b
     if K and (i + 1) % K == 0:
         chop(f"s{i}", prev)
 chop("end", prev)
 for k in range(FILL):  # data logic: makes each analysis of TOP cost something
-    w(f"MFP{k} f{k+1} f{k} VDD VDD MA W=1u L=0.1u\nMFN{k} f{k+1} f{k} VSS VSS MB W=0.5u L=0.1u")
+    w(f"MFP{k} f{k+1} f{k} VDD VDD pch W=1u L=0.1u\nMFN{k} f{k+1} f{k} VSS VSS nch W=0.5u L=0.1u")
 w(".ENDS")
 print("\n".join(o))
 print(f"* {nl} pulsed latches", file=sys.stderr)

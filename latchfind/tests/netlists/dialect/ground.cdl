@@ -1,25 +1,25 @@
 * Same circuit as base.cdl, but the top cell grounds every cell through node 0
 * (SPICE ground: global and a supply) instead of a VSS port.
 .SUBCKT INV a y VDD VSS
-MP y a VDD VDD m0 W=2u L=0.1u
-MN y a VSS VSS m0 W=1u L=0.1u
+MP y a VDD VDD pch W=2u L=0.1u
+MN y a VSS VSS nch W=1u L=0.1u
 .ENDS
 .SUBCKT TGLAT d q ck ckb VDD VSS
-MN1 d ck n1 VSS m0 W=1u L=0.1u
-MP1 d ckb n1 VDD m0 W=2u L=0.1u
+MN1 d ck n1 VSS nch W=1u L=0.1u
+MP1 d ckb n1 VDD pch W=2u L=0.1u
 XI1 n1 n2 VDD VSS INV
-MP2 p1 n2 VDD VDD m0 W=2u L=0.1u
-MP3 n1 ck p1 VDD m0 W=2u L=0.1u
-MN3 n1 ckb s1 VSS m0 W=1u L=0.1u
-MN2 s1 n2 VSS VSS m0 W=1u L=0.1u
+MP2 p1 n2 VDD VDD pch W=2u L=0.1u
+MP3 n1 ck p1 VDD pch W=2u L=0.1u
+MN3 n1 ckb s1 VSS nch W=1u L=0.1u
+MN2 s1 n2 VSS VSS nch W=1u L=0.1u
 XI2 n2 q VDD VSS INV
 .ENDS
 .SUBCKT JAMLAT d q ck ckb VDD VSS
-MN1 d ck n1 VSS m0 W=1u L=0.1u
-MP1 d ckb n1 VDD m0 W=2u L=0.1u
+MN1 d ck n1 VSS nch W=1u L=0.1u
+MP1 d ckb n1 VDD pch W=2u L=0.1u
 XI1 n1 n2 VDD VSS INV
-MPw n1 n2 VDD VDD m0 W=0.2u L=0.2u
-MNw n1 n2 VSS VSS m0 W=0.1u L=0.2u
+MPw n1 n2 VDD VDD pch W=0.2u L=0.2u
+MNw n1 n2 VSS VSS nch W=0.1u L=0.2u
 XI2 n2 q VDD VSS INV
 .ENDS
 .SUBCKT TOP CK DIN<1:0> Q<1:0> QJ VDD

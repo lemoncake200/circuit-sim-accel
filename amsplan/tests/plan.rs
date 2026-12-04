@@ -15,7 +15,7 @@ fn session() -> Session {
         ],
         top: "TOP".into(),
         clocks: vec!["CK".into()],
-        rules: String::new(),
+        rules: format!("{m}/tests/netlists/models.rules"),
         allow_undefined: false,
     })
     .unwrap()

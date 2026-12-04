@@ -236,7 +236,7 @@ pub fn setup_data(
             };
             lists.entry(dir).or_default().push(port.to_string());
             let item = json!({
-                "inst": path, "vinst": vn.inst(path), "master": latchfind::cdl::base_name(&ri.master),
+                "inst": path, "vinst": vn.inst(path), "master": ri.master.as_str(),
                 "port": &**port, "net": net, "vnet": vn.net(net), "dir": dir, "crossing": crossing,
             });
             ports.push(item.clone());
@@ -245,7 +245,7 @@ pub fn setup_data(
         let list = |k: &str| lists.get(k).cloned().unwrap_or_default();
         let sup: Vec<String> = [list("supply_high"), list("supply_low"), list("supply")].concat();
         insts.push(json!({
-            "path": path, "vpath": vn.inst(path), "master": latchfind::cdl::base_name(&ri.master),
+            "path": path, "vpath": vn.inst(path), "master": ri.master.as_str(),
             "inputs": list("input"), "outputs": list("output"), "inouts": list("inout"),
             "supplies": sup,
             "ports": ports,
@@ -262,8 +262,8 @@ pub fn setup_data(
                 (v["port"].as_str().unwrap().to_string(), d)
             })
             .collect();
-        match master_ports.iter_mut().find(|(m, _)| m == latchfind::cdl::base_name(&ri.master)) {
-            None => master_ports.push((latchfind::cdl::base_name(&ri.master).to_string(), dirs)),
+        match master_ports.iter_mut().find(|(m, _)| m == ri.master.as_str()) {
+            None => master_ports.push((ri.master.as_str().to_string(), dirs)),
             Some((_, prev)) => {
                 for ((_, a), (_, b)) in prev.iter_mut().zip(&dirs) {
                     if a != b {

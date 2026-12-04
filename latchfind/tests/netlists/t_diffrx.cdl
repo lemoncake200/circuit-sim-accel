@@ -2,10 +2,10 @@
 * The mirror node m is both an output and a gate input of the same CCC.
 .SUBCKT TOP CK CKO VDD VSS
 XC CK ckb VDD VSS INV
-MP1 m m VDD VDD m0 W=2u L=0.1u
-MP2 out m VDD VDD m0 W=2u L=0.1u
-MN1 m CK tail VSS m0 W=2u L=0.1u
-MN2 out ckb tail VSS m0 W=2u L=0.1u
-MNt tail VDD VSS VSS m0 W=4u L=0.1u
+MP1 m m VDD VDD pch W=2u L=0.1u
+MP2 out m VDD VDD pch W=2u L=0.1u
+MN1 m CK tail VSS nch W=2u L=0.1u
+MN2 out ckb tail VSS nch W=2u L=0.1u
+MNt tail VDD VSS VSS nch W=4u L=0.1u
 XO out CKO VDD VSS INV
 .ENDS

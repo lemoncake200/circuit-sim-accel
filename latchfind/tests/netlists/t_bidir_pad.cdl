@@ -1,0 +1,9 @@
+* Bidirectional clock pad: DQS is a TOP clock, and the output driver also
+* drives it from another clock (OCK). The receiver latch is clocked by DQS.
+.SUBCKT TOP DQS OCK DIN Q VDD VSS
+XO OCK DQS VDD VSS INV
+XB1 DQS ckb VDD VSS INV
+XB2 ckb ckbuf VDD VSS INV
+XD DIN dd VDD VSS INV
+XL dd Q ckbuf ckb VDD VSS TGLAT
+.ENDS

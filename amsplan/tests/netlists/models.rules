@@ -1,0 +1,3 @@
+# test netlists name their MOS models nch / pch
+nmos = nch.*
+pmos = pch.*

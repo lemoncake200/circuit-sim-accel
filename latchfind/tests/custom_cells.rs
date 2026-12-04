@@ -4,6 +4,14 @@
 //! give the same latches.
 use latchfind::{analysis, cache::CccCache, cdl, circuit::Circuit, cone::ConeState, config::Config, hier::Hier, latches};
 
+/// The test netlists name their MOS models `nch*` / `pch*`: P / N comes only
+/// from these model rules (sizes are never used).
+#[allow(dead_code)]
+fn models_parse(extra: &str) -> Result<Config, String> {
+    Config::parse(&format!("nmos = nch.*\npmos = pch.*\n{extra}"))
+}
+
+
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
 const BASE: &str = "nmos = nch_.*\npmos = pch_.*\n";
 
@@ -64,7 +72,7 @@ struct Run {
 
 fn parse(net: &str, rules: &str) -> Run {
     let texts = vec![std::fs::read_to_string(format!("{DIR}cells.cdl")).unwrap(), net.to_string()];
-    let cfg = Config::parse(rules).unwrap();
+    let cfg = models_parse(rules).unwrap();
     Run { lib: cdl::parse_all(&texts, &cfg).unwrap(), cfg }
 }
 
@@ -132,7 +140,7 @@ fn cut_and_bad_pins() {
     // an unknown pin: the instance is kept as it was, and said so
     let r = parse(RSW, &format!("{BASE}short:t1,t9 = RSW\n"));
     assert!(r.warnings().contains("custom cell RSW: 1 instance(s) left as they were (no pin t9)"), "{}", r.warnings());
-    assert!(Config::parse("cut:1,2 = RSW\n").is_err());
+    assert!(models_parse("cut:1,2 = RSW\n").is_err());
 }
 
 #[test]
@@ -198,7 +206,7 @@ fn cli_stops_on_undefined_cells() {
     let net = dir.join("missing.cdl");
     std::fs::write(&net, MISSING).unwrap();
     let rules = dir.join("rules.cfg");
-    std::fs::write(&rules, BASE).unwrap();
+    std::fs::write(&rules, format!("nmos = nch.*\npmos = pch.*\n{BASE}")).unwrap();
     let cells = format!("{DIR}cells.cdl");
     let run = |extra: &[&str]| {
         let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_latchfind"));
@@ -216,8 +224,14 @@ fn cli_stops_on_undefined_cells() {
     let o = run(&["--clock", "CK", "--latches", "-", "--allow-undefined"]);
     assert_eq!(o.status.code(), Some(0));
     assert_eq!(String::from_utf8_lossy(&o.stdout).lines().count(), 2);
-    std::fs::write(&rules, format!("{BASE}blackbox = CKBUF_MISSING\n")).unwrap();
+    std::fs::write(&rules, format!("nmos = nch.*\npmos = pch.*\n{BASE}blackbox = CKBUF_MISSING\n")).unwrap();
     let o = run(&["--check"]);
     assert_eq!(o.status.code(), Some(0));
+    // R1: a MOS model that neither rule matches stops the run too
+    std::fs::write(&rules, format!("nmos = nch.*\n{BASE}blackbox = CKBUF_MISSING\n")).unwrap();
+    let o = run(&["--clock", "CK", "--latches", "-"]);
+    assert_eq!(o.status.code(), Some(3));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("neither the `nmos` nor the `pmos` rule matches") && err.contains("# pmos = pch"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }

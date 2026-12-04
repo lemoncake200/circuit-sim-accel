@@ -5,6 +5,12 @@ use latchfind::{cdl, circuit::Circuit, config::Config};
 use pulsefind::pulse::Options;
 use std::collections::BTreeSet;
 
+/// The test netlists name their MOS models `nch` / `pch`: P / N comes only
+/// from these model rules (sizes are never used).
+fn models() -> Config {
+    Config::parse("nmos = nch.*\npmos = pch.*\n").unwrap()
+}
+
 const CELLS: &str = include_str!("netlists/cells.cdl");
 
 /// (storage, input, ctrl nets, a ctrl net belongs to a derived root)
@@ -12,7 +18,7 @@ type Key = (Vec<String>, Vec<String>, Vec<String>, bool);
 
 fn flat(extra: &str, top: &str, clocks: &[String]) -> BTreeSet<Key> {
     let texts = vec![CELLS.to_string(), extra.to_string()];
-    let cfg = Config::default();
+    let cfg = models();
     let ckt = Circuit::build(cdl::load(&texts, Some(top), &cfg).unwrap(), &cfg);
     let o = pulsefind::run(&ckt, clocks, Options::default()).unwrap();
     let nm = |v: &[u32]| {
@@ -42,9 +48,9 @@ fn list(line: &str, key: &str) -> Vec<String> {
 
 fn hier(extra: &str, top: &str, clocks: &[String], open_all: bool) -> BTreeSet<Key> {
     let texts = vec![CELLS.to_string(), extra.to_string()];
-    let lib = cdl::parse_all(&texts, &Config::default()).unwrap();
+    let lib = cdl::parse_all(&texts, &models()).unwrap();
     let mut out = vec![];
-    pulsefind::hier::run(&lib, Some(top), &Config::default(), clocks, Options::default(), open_all, false, &mut out).unwrap();
+    pulsefind::hier::run(&lib, Some(top), &models(), clocks, Options::default(), open_all, false, &mut out).unwrap();
     let text = String::from_utf8(out).unwrap();
     text.lines()
         .filter(|l| l.contains("\"type\":\"latch\""))
@@ -106,12 +112,12 @@ fn latch_on_multi_root_ctrl() {
         include_str!("../../latchfind/tests/netlists/t_multi.cdl").to_string(),
     ];
     let clocks = vec!["CK".to_string(), "WCK".to_string()];
-    let cfg = Config::default();
+    let cfg = models();
     let ckt = Circuit::build(cdl::load(&texts, Some("TOP"), &cfg).unwrap(), &cfg);
     let o = pulsefind::run(&ckt, &clocks, Options::default()).unwrap();
     assert_eq!(o.latches.len(), 1);
     assert_eq!(o.latches[0].class, "ClockedOther");
-    let lib = cdl::parse_all(&texts, &Config::default()).unwrap();
+    let lib = cdl::parse_all(&texts, &models()).unwrap();
     let mut out = vec![];
     pulsefind::hier::run(&lib, Some("TOP"), &cfg, &clocks, Options::default(), false, false, &mut out).unwrap();
     let text = String::from_utf8(out).unwrap();
@@ -136,7 +142,7 @@ fn long_cell_chain() {
     let mut prev = "CK".to_string();
     for i in 0..100 {
         t.push_str(&format!("XB{i} {prev} c{i}a VDD VSS BUF\n"));
-        t.push_str(&format!("MP{i} c{i} c{i}a VDD VDD MA W=1u L=0.1u\nMN{i} c{i} c{i}a VSS VSS MB W=0.5u L=0.1u\n"));
+        t.push_str(&format!("MP{i} c{i} c{i}a VDD VDD pch W=1u L=0.1u\nMN{i} c{i} c{i}a VSS VSS nch W=0.5u L=0.1u\n"));
         prev = format!("c{i}");
         if (i + 1) % 25 == 0 && i < 99 {
             chop(&mut t, &format!("s{i}"), &prev);
@@ -149,9 +155,9 @@ fn long_cell_chain() {
     assert_eq!(f.len(), 4, "{f:?}");
     assert!(f.iter().all(|k| k.3), "{f:?}");
     let texts = vec![CELLS.to_string(), t.clone()];
-    let lib = cdl::parse_all(&texts, &Config::default()).unwrap();
+    let lib = cdl::parse_all(&texts, &models()).unwrap();
     let mut out = vec![];
-    let st = pulsefind::hier::run(&lib, Some("TOP"), &Config::default(), &clocks, Options::default(), false, false, &mut out).unwrap();
+    let st = pulsefind::hier::run(&lib, Some("TOP"), &models(), &clocks, Options::default(), false, false, &mut out).unwrap();
     assert_eq!(st.hier.unconverged, 0);
     assert_eq!(hier(&t, "TOP", &clocks, false), f);
 }

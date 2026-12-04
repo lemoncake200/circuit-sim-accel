@@ -37,17 +37,12 @@ pub struct LatchRecord {
     pub samples_clock: bool,
     pub divider: bool,
     /// Why this record deserves a look (empty = confident). Codes, shared with pulsefind:
-    /// `dynamic_ctrl` (a ctrl net can float: precharged node /
-    /// tri-state clock driver), `sampled_loop` (loop too wide to enumerate: verdict
-    /// from samples), `dynamic_storage` (no feedback loop: charge storage),
-    /// `undetermined_loop` (loop verdict not proven), `samples_clock`,
-    /// `opaque_ccc` (found structurally in a CCC too wide to tabulate: a
-    /// cross-coupled pair with a clocked device; low confidence),
-    /// `keeper_half_latch` (clocked dynamic node with a keeper, e.g. a domino
-    /// gate: not a latch, but its data must hold while the clock evaluates),
-    /// `blackbox_clock` / `ac_coupled_clock` (controlled by a root made at a
-    /// black box output with a clock on its input, or at a node a capacitor
-    /// couples to a clock: roots `BBOX_<net>` / `ACPULSE_<net>`).
+    /// `undecided_loop` (R8: loop not simulated, too wide or without a table),
+    /// `opaque_ccc` (R8: found structurally in a CCC too wide to tabulate: a
+    /// cross-coupled pair with a clocked device), `dynamic_storage` (no
+    /// feedback loop: charge storage), `samples_clock` (a data input is a
+    /// clock of another root), `blackbox_clock` (controlled by a root made at a
+    /// black box output with a clock on its input: `BBOX_<net>`).
     pub review: Vec<String>,
 }
 
@@ -84,13 +79,6 @@ pub fn latches(ckt: &Circuit, rep: &Report, include_unclocked: bool) -> Vec<Latc
                 CoreClass::TransparentLatch { root, transparent_when } => {
                     ("TransparentLatch".to_string(), (*root != MULTI).then_some(*root), Some(*transparent_when))
                 }
-                // a clocked dynamic node held by a keeper (domino gate): its data
-                // must hold while the clock evaluates, a margin point like a
-                // latch's; reported as a low-confidence `keeper_half_latch`
-                CoreClass::Keeper { clocked: true } if l.parity == crate::analysis::Parity::Even && !l.divider && !l.counter => {
-                    ("KeeperHalfLatch".to_string(), None, None)
-                }
-                CoreClass::Keeper { .. } => continue, // unclocked keeper, not a latch
                 CoreClass::UnclockedBistable if !include_unclocked => continue,
                 other => (format!("{other:?}"), None, None),
             };
@@ -278,14 +266,9 @@ pub fn latches(ckt: &Circuit, rep: &Report, include_unclocked: bool) -> Vec<Latc
 
 fn review(rep: &Report, r: &LatchRecord) -> Vec<String> {
     let mut v = vec![];
-    if r.ctrl.iter().any(|c| rep.dynamic.contains(&c.net)) {
-        v.push("dynamic_ctrl");
-    }
     if let Some(l) = rep.loops.get(r.loop_id) {
-        if l.sampled {
-            v.push("sampled_loop");
-        } else if l.verdict == crate::analysis::Verdict::Undetermined {
-            v.push("undetermined_loop");
+        if l.undecided {
+            v.push("undecided_loop");
         }
     } else if rep.opaque_latches.iter().any(|o| r.storage == o.nets) {
         v.push("opaque_ccc");
@@ -295,18 +278,12 @@ fn review(rep: &Report, r: &LatchRecord) -> Vec<String> {
     if r.samples_clock {
         v.push("samples_clock");
     }
-    if r.class == "KeeperHalfLatch" {
-        v.push("keeper_half_latch");
-    }
     // roots made for clocks no logic edge carries (low confidence)
     let kind = |p: &str| {
         r.ctrl.iter().filter_map(|c| c.root).chain(r.root).any(|x| rep.roots.get(x).is_some_and(|n| n.rsplit('/').next().unwrap_or("").starts_with(p)))
     };
     if kind(crate::analysis::BBOX_ROOT) {
         v.push("blackbox_clock");
-    }
-    if kind(crate::analysis::ACPULSE_ROOT) {
-        v.push("ac_coupled_clock");
     }
     v.into_iter().map(String::from).collect()
 }

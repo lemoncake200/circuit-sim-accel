@@ -53,13 +53,8 @@ pub fn extract(ckt: &Circuit, rep: &Report) -> Vec<LatchIo> {
         for core in &l.cores {
             let (class, root_idx, tw) = match &core.class {
                 CoreClass::TransparentLatch { root, transparent_when } => ("TransparentLatch", Some(*root), Some(*transparent_when)),
-                CoreClass::ClockedRegenerative => ("ClockedRegenerative", None, None),
                 CoreClass::ClockedOther => ("ClockedOther", None, None),
-                // clocked dynamic node with a keeper (domino gate): see latchfind
-                CoreClass::Keeper { clocked: true } if l.storage() && l.parity == latchfind::analysis::Parity::Even && !l.divider && !l.counter => {
-                    ("KeeperHalfLatch", None, None)
-                }
-                _ => continue, // keepers, unclocked bistables, opaque: not clock-controlled latches
+                CoreClass::UnclockedBistable => continue,
             };
             if core.clock_inputs.is_empty() {
                 continue;
