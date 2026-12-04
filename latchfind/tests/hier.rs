@@ -359,3 +359,17 @@ fn rails_from_sources_without_bulk() {
     assert_eq!(full.len(), 1, "{full:#?}");
     assert!(full[0].contains("\"class\":\"TransparentLatch\"") && full[0].contains("\"root\":\"CK\""), "{full:#?}");
 }
+
+/// A clock that stops itself (SR latch -> clock gate -> ripple counter -> the
+/// last stage resets the SR latch): one odd loop with the clock inside. Each
+/// counter flop's master and slave are found (held by their own clock, which
+/// comes from the rest of the loop), and a flop clocked by a counter stage
+/// (phase unknown, its clock and inverted clock held together).
+#[test]
+fn self_stopping_clock_counter() {
+    let (full, h) = both("t_selfstop", &models_parse("").unwrap());
+    assert_eq!(full, h);
+    for s in ["XEL/n1", "XT0/XF/XM/n1", "XT0/XF/XS/n1", "XT1/XF/XM/n1", "XT1/XF/XS/n1", "XT2/XF/XM/n1", "XT2/XF/XS/n1", "XF9/XM/n1", "XF9/XS/n1"] {
+        assert!(full.iter().any(|l| l.contains(&format!("\"storage\":[\"{s}\""))), "{s}: {full:#?}");
+    }
+}
