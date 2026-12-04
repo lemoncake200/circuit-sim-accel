@@ -97,6 +97,8 @@ N="cells.cdl pipeline.cdl --top TOP --config rules.cfg"
 supply   = V.*                     # supply net (생략하면 V.*)
 nmos     = nch_.*                  # MOS model 이름 -> N / P (없으면 구조로 추론). X 줄 MOS에도 쓰임 (아래)
 pmos     = pch_.*
+res      = rppoly.*|rm.*            # 정의 안 된 master의 X 줄(노드 2~3개)을 저항으로
+cap      = cmim.*|cfmom.*           # ... 커패시터로
 std_cell.INV = SG_INV.*|C_INV.*    # 종류별 standard gate (subckt 이름)
 blackbox = ARRAY_.*|ANA_.*         # flatten하지 않음: cell array, analog macro
 open     = PLL_.*|DLL_.*           # --hier / --cone에서 항상 펼침 (아래 참고)
@@ -133,7 +135,9 @@ subckt 이름(이름이 하나뿐이면 그것으로 연결), 자기 자신을 �
 `blackbox` 규칙에 맞으면 black box, 아니면 비어 있는 것으로 봅니다. 정의되지 않은 master가 있으면 경고 목록 맨 앞에 개수와 instance가
 많은 master 5개를 한 줄로 요약합니다(경고가 40줄을 넘어도 보이도록).
 `XM1 d g s b pmos_model l=..`처럼 `X`로 시작하는 MOS 줄(nettran 형식)은 노드가 4개이고 master가 정의된 subckt가 아니며
-`nmos` / `pmos` 규칙 중 하나에만 맞으면 MOS로 읽고, 몇 개를 그렇게 읽었는지 경고 한 줄로 알립니다. `--hier`가 라운드 한도(64)에 닿은 계층이 있으면 이름과 함께
+`nmos` / `pmos` 규칙 중 하나에만 맞으면 MOS로 읽고, 몇 개를 그렇게 읽었는지 경고 한 줄로 알립니다. 같은 방식으로 `res` / `cap`
+규칙에 맞는 `X` 줄(노드 2개, 또는 3번째가 substrate인 3개)은 앞의 두 노드 사이 저항 / 커패시터로 읽습니다. 규칙이 없으면 이런
+`X` 줄은 비어 있는 instance가 되어 그 cell을 지나는 연결(예: 저항으로 된 clock 경로)이 끊깁니다. `--hier`가 라운드 한도(64)에 닿은 계층이 있으면 이름과 함께
 항상 경고합니다.
 
 출력 예 (`--latches`, 한 줄):

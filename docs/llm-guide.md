@@ -11,7 +11,7 @@
 
 | 파일 | 무엇을 | 참고 |
 | --- | --- | --- |
-| rules 파일 (예: `site_rules.cfg`, 저장소 밖에 둠) | `supply`, `nmos`, `pmos`, `std_cell.*`, `blackbox` regex | `latchfind/README.md` |
+| rules 파일 (예: `site_rules.cfg`, 저장소 밖에 둠) | `supply`, `nmos`, `pmos`, `res`, `cap`, `std_cell.*`, `blackbox` regex | `latchfind/README.md` |
 | `amsplan/env/<site>/` (`example/`을 복사, 저장소 밖에 둠) | `env.json`, `templates/*.tmpl`의 `VERIFY` 항목 | `amsplan/env/README.md` 체크리스트 |
 | `skillview/skill/csaConfig.il` (또는 `.cdsinit`에서 변수 덮어쓰기) | lib/view 이름, instance 접두사, bus 표기, 하이라이트 layer | `skillview/README.md` |
 | `ci/env.sh` | 툴체인 버전, dnf 패키지 이름 | 빌드 스크립트에서 사용 |
