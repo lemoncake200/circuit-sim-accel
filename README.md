@@ -218,6 +218,11 @@ storage / ctrl / data / out net과 clock tree가 역할별 색으로 표시됩�
 이름 차이(`XI0` ↔ `I0`, `A<3>` ↔ `A[3]`), 하이라이트 layer는 `skillview/skill/csaConfig.il`에서만 바꿉니다.
 SKILL 쪽은 Virtuoso 없이 작성되어 실제 Virtuoso에서의 확인이 필요합니다 ([skillview/README.md](skillview/README.md)).
 
+Virtuoso 안에서 한 번에 돌리려면 `csaFlowForm()`: A) 회로도에서 CDL export 또는 CDL 파일 지정, B) pulsefind
+`--hier` + `skillview --margins`를 백그라운드로 실행, C) latch의 data 입력 × clock/pulse ctrl net 목록(margin point
+파일)을 읽어 회로도에서 확인, D) 사용자 probe 생성 procedure(`csaProbeFn`)에 넘김. 자세히:
+[skillview/README.md](skillview/README.md#virtuoso-흐름-a-netlist--b-분석--c-margin-point--d-probe).
+
 ### 6. amsplan: target cell → analog 영역 → AMS setup
 
 ```

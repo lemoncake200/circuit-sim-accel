@@ -51,6 +51,8 @@ jobs:
           key: backend-v2-${{ hashFiles('ci/env.sh', '**/Cargo.lock', '**/Cargo.toml') }}
           restore-keys: backend-v2-
       - run: ci/crates.sh backend
+      - name: SKILL static checks, Virtuoso flow scripts (no Virtuoso)
+        run: skillview/tests/flow.sh target/debug
 
   el8:
     name: RHEL 8 compatible (Rocky 8) build, test, GUI smoke
