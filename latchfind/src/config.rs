@@ -104,15 +104,18 @@ impl Config {
     }
 
     pub fn is_open(&self, subckt: &str) -> bool {
+        let subckt = crate::cdl::base_name(subckt);
         self.open.iter().any(|r| r.is_match(subckt))
     }
 
     pub fn is_blackbox(&self, subckt: &str) -> bool {
+        let subckt = crate::cdl::base_name(subckt);
         self.blackbox.iter().any(|r| r.is_match(subckt))
     }
 
     /// Gate type of a standard cell subckt ("" = untyped), None = not standard.
     pub fn std_cell_type(&self, subckt: &str) -> Option<&str> {
+        let subckt = crate::cdl::base_name(subckt);
         self.std_cell.iter().find(|(_, r)| r.is_match(subckt)).map(|(t, _)| t.as_str())
     }
 }

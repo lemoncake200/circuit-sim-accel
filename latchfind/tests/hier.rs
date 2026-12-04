@@ -325,3 +325,18 @@ fn bulk_net_outside_supply_rule_is_warned() {
     let lib = cdl::parse_all(&[text.to_string()], &cfg).unwrap();
     assert!(!lib.warnings.iter().any(|w| w.contains("MOS bulk terminals")), "{:#?}", lib.warnings);
 }
+
+/// Gates sized by instance parameters (a jam latch whose keeper is weak only
+/// through `WN=` / `WP=` on its INV instances, also passed down from the
+/// parent's own parameter). Regression: instance values were not applied, the
+/// keeper had the master's default (strong) size, and the latch came out as
+/// `ClockedOther` with no root and no phase.
+#[test]
+fn instance_parameters_size_the_keeper() {
+    let (full, h) = both("t_inst_params", &Config::default());
+    assert_eq!(full, h);
+    assert_eq!(full.len(), 2, "{full:#?}");
+    for l in &full {
+        assert!(l.contains("\"class\":\"TransparentLatch\",\"root\":\"CK\",\"transparent_when\":1"), "{l}");
+    }
+}
