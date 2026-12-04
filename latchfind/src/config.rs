@@ -18,7 +18,16 @@
 //! cut            = DUMMY_.*           # custom cells: not connected at all
 //! switch         = EM.*               # custom cells: R / Rt / res / resistance >= 10T open, else short
 //! switch:1,3     = EMSEL.*            # ... between these pins (name or 1-based position)
+//! open_10t       = FUSEBOX/R.*        # elements of 10T or more: open (CELL/ELEMENT)
+//! short_10t      = OPT/XR1            # ... short (first two nodes are one net)
 //! ```
+//!
+//! An element with a resistance of 10T or more (`R` line, `X .. Rt=` strap,
+//! `X` instance with `R=` / `Rt=` / `res=` / `resistance=`) is not read as open
+//! or short by the tools: a cell rule of its master (`X` instance), or an
+//! `open_10t` / `short_10t` rule on `CELL/ELEMENT` (the subckt the line is
+//! written in, `(top)` outside any) decides; otherwise the tools stop and list
+//! it like an undefined cell (`--allow-undefined`: read as open).
 //!
 //! Cell rules (`short`, `cut`, `switch`) apply to every instance of a matching
 //! master, defined or not; the instance's contents are not used. Pins are the
@@ -61,6 +70,9 @@ pub struct Config {
     pub open: Vec<Regex>,
     /// Custom cells: `short` / `cut` / `switch` rules, first match wins.
     pub cells: Vec<CellRule>,
+    /// Elements of 10T or more by `CELL/ELEMENT`: open / short.
+    pub open_10t: Vec<Regex>,
+    pub short_10t: Vec<Regex>,
 }
 
 /// What a custom cell is (see the module doc).
@@ -85,7 +97,7 @@ fn whole(p: &str) -> Result<Regex, String> {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { supply: vec![whole("[Vv].*").unwrap()], nmos: vec![], pmos: vec![], std_cell: vec![], blackbox: vec![], res: vec![], cap: vec![], open: vec![], cells: vec![] }
+        Config { supply: vec![whole("[Vv].*").unwrap()], nmos: vec![], pmos: vec![], std_cell: vec![], blackbox: vec![], res: vec![], cap: vec![], open: vec![], cells: vec![], open_10t: vec![], short_10t: vec![] }
     }
 }
 
@@ -108,6 +120,8 @@ impl Config {
                 "res" => c.res.push(re),
                 "cap" => c.cap.push(re),
                 "open" => c.open.push(re),
+                "open_10t" => c.open_10t.push(re),
+                "short_10t" => c.short_10t.push(re),
                 k if k.starts_with("std_cell.") => c.std_cell.push((k["std_cell.".len()..].to_string(), re)),
                 k if ["short", "cut", "switch"].contains(&k.split(':').next().unwrap_or("").trim()) => {
                     let (kind, pins) = k.split_once(':').unwrap_or((k, ""));
