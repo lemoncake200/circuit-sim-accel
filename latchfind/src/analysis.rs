@@ -29,7 +29,7 @@
 
 use crate::circuit::{Circuit, Pol, Val};
 use crate::fx::{FxHashMap as HashMap, FxHashSet as HashSet};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// A loop with more held (non-clock) inputs than this, or more nets than
 /// [`MAX_LOOP_NETS`], is not simulated (R8: undecided).
@@ -1687,63 +1687,160 @@ fn assign(list: &[(u32, bool)], r: bool) -> Vec<(u32, bool)> {
     list.iter().map(|&(n, p)| (n, r ^ p)).collect()
 }
 
-/// Split a coarse storage SCC into latch cores by clock-phase conditioning.
+/// Clock inputs grouped by the net they are inverted / buffered from: walk back
+/// through one-input CCCs whose output is that input or its inverse (at most 16
+/// steps, never into `part`). A group's members are held together, each at the
+/// group value XOR its parity, so complementary clocks (CK and its inverse made
+/// inside a flop) are never held at impossible values.
+fn clock_groups(ckt: &Circuit, part: &HashSet<u32>, clk_in: &[u32]) -> Vec<Vec<(u32, bool)>> {
+    let mut by_base: BTreeMap<u32, Vec<(u32, bool)>> = BTreeMap::new();
+    for &n in clk_in {
+        let (mut x, mut par) = (n, false);
+        for _ in 0..16 {
+            let Some(c) = ckt.ccc_of[x as usize] else { break };
+            let cc = &ckt.cccs[c];
+            let (Some(t), Some(oi)) = (&ckt.tables[c], cc.outputs.iter().position(|&o| o == x)) else { break };
+            if cc.inputs.len() != 1 {
+                break;
+            }
+            let i = cc.inputs[0];
+            if part.contains(&i) || ckt.flat.is_supply[i as usize] {
+                break;
+            }
+            let no = cc.outputs.len();
+            match (t.vals[oi], t.vals[no + oi]) {
+                (Val::Zero, Val::One) => {}
+                (Val::One, Val::Zero) => par = !par,
+                _ => break,
+            }
+            x = i;
+        }
+        by_base.entry(x).or_default().push((n, par));
+    }
+    by_base.into_values().collect()
+}
+
+/// Clock-like inputs of the CCCs of `nets` that are not among `nets`.
+fn clock_inputs(ckt: &Circuit, rep: &Report, set: &HashSet<u32>, nets: &[u32]) -> Vec<u32> {
+    let mut v: Vec<u32> = loop_cccs(ckt, nets)
+        .iter()
+        .flat_map(|&c| ckt.cccs[c].inputs.iter().copied())
+        .filter(|i| rep.clocks.contains_key(i) && !set.contains(i))
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Split a coarse storage SCC into latch cores by clock-phase conditioning: hold
+/// the clocks entering it (one group at a time) at 0 and at 1; each loop left
+/// in either phase is split again the same way by the clocks entering it (from
+/// the rest of the SCC too: a ripple counter, a flop whose clock is made from a
+/// loop). A loop no clock cuts is a core.
 fn split_cores(ckt: &Circuit, rep: &Report, li: usize) -> Vec<Core> {
     let l = &rep.loops[li];
-    let cccs = loop_cccs(ckt, &l.nets);
-    let clk_in: Vec<u32> = {
-        let mut v: Vec<u32> =
-            cccs.iter().flat_map(|&c| ckt.cccs[c].inputs.iter().copied()).filter(|i| rep.clocks.contains_key(i) && rep.loop_of[*i as usize] != Some(li)).collect();
-        v.sort();
-        v.dedup();
-        v
-    };
-    let mut cores: Vec<Vec<u32>> = vec![];
-    let cond = clock_condition(rep, &clk_in);
-    let phases: Vec<Vec<(u32, bool)>> = match &cond {
-        Some((_, list)) => vec![assign(list, false), assign(list, true)],
-        None if !clk_in.is_empty() => vec![vec![(clk_in[0], false)], vec![(clk_in[0], true)]],
-        None => vec![vec![]],
-    };
-    let set: HashSet<u32> = l.nets.iter().copied().collect();
-    let idx: HashMap<u32, usize> = l.nets.iter().enumerate().map(|(i, &n)| (n, i)).collect();
-    for fixed in &phases {
-        let mut adj = vec![vec![]; l.nets.len()];
-        for &n in &l.nets {
-            for &e in &ckt.out_adj[n as usize] {
-                let ed = &ckt.edges[e];
-                if !set.contains(&ed.to) {
-                    continue;
-                }
-                let c = ckt.ccc_of[ed.to as usize].unwrap();
-                if fixed.is_empty() || ckt.sens(c, ed.to, ed.from, fixed) {
-                    adj[idx[&n]].push(idx[&ed.to] as u32);
+    let mut sp = Splitter { ckt, rep, budget: 64 * l.nets.len() + 4096, cores: vec![] };
+    sp.refine(l.nets.clone(), &mut vec![], None);
+    let mut cores = sp.cores;
+    if cores.is_empty() {
+        cores.push((l.nets.clone(), None));
+    }
+    cores.into_iter().map(|(nets, by)| classify_core(ckt, rep, li, nets, by)).collect()
+}
+
+struct Splitter<'a> {
+    ckt: &'a Circuit,
+    rep: &'a Report,
+    /// Nets left to visit in SCC searches (a fixed amount per loop): a part
+    /// still unsplit when it runs out is a core as it is.
+    budget: usize,
+    /// Cores, with the clock group whose hold cut each out (none: the loop
+    /// as it is).
+    cores: Vec<(Vec<u32>, Option<Vec<(u32, bool)>>)>,
+}
+
+impl Splitter<'_> {
+    /// The cycles (2 nets or more) among `part` with the inputs in `fixed` held.
+    fn sccs(&mut self, part: &[u32], fixed: &[(u32, bool)]) -> Vec<Vec<u32>> {
+        self.budget = self.budget.saturating_sub(part.len());
+        let idx: HashMap<u32, usize> = part.iter().enumerate().map(|(i, &n)| (n, i)).collect();
+        let mut adj = vec![vec![]; part.len()];
+        for (k, &n) in part.iter().enumerate() {
+            for &e in &self.ckt.out_adj[n as usize] {
+                let ed = &self.ckt.edges[e];
+                let Some(&j) = idx.get(&ed.to) else { continue };
+                let c = self.ckt.ccc_of[ed.to as usize].unwrap();
+                if fixed.is_empty() || self.ckt.sens(c, ed.to, ed.from, fixed) {
+                    adj[k].push(j as u32);
                 }
             }
         }
+        let mut out = vec![];
         for comp in tarjan(&adj) {
             if comp.len() < 2 {
                 continue;
             }
-            let mut nets: Vec<u32> = comp.iter().map(|&i| l.nets[i as usize]).collect();
-            nets.sort();
-            if !cores.contains(&nets) {
-                cores.push(nets);
+            let mut v: Vec<u32> = comp.iter().map(|&i| part[i as usize]).collect();
+            v.sort();
+            out.push(v);
+        }
+        out
+    }
+
+    fn refine(&mut self, part: Vec<u32>, fixed: &mut Vec<(u32, bool)>, by: Option<&[(u32, bool)]>) {
+        let set: HashSet<u32> = part.iter().copied().collect();
+        let mut clk_in = clock_inputs(self.ckt, self.rep, &set, &part);
+        clk_in.retain(|n| !fixed.iter().any(|x| x.0 == *n));
+        // the clocks of the root with most known-phase inputs first, held
+        // together in root phase; then the others by the net they are made from
+        let mut groups: Vec<Vec<(u32, bool)>> = vec![];
+        if let Some((_, list)) = clock_condition(self.rep, &clk_in) {
+            clk_in.retain(|n| !list.iter().any(|x| x.0 == *n));
+            groups.push(list);
+        }
+        groups.extend(clock_groups(self.ckt, &set, &clk_in));
+        for grp in &groups {
+            if self.budget == 0 {
+                break;
             }
+            let n0 = fixed.len();
+            let mut phases = vec![];
+            for v in [false, true] {
+                fixed.extend(grp.iter().map(|&(n, p)| (n, v ^ p)));
+                phases.push(self.sccs(&part, fixed));
+                fixed.truncate(n0);
+            }
+            if phases.iter().all(|p| p.len() == 1 && p[0] == part) {
+                continue;
+            }
+            for (v, parts) in phases.into_iter().enumerate() {
+                fixed.extend(grp.iter().map(|&(n, p)| (n, (v == 1) ^ p)));
+                for p in parts {
+                    self.refine(p, fixed, Some(grp));
+                }
+                fixed.truncate(n0);
+            }
+            return;
+        }
+        if !self.cores.iter().any(|c| c.0 == part) {
+            self.cores.push((part, by.map(<[_]>::to_vec)));
         }
     }
-    if cores.is_empty() {
-        cores.push(l.nets.clone());
-    }
-    cores.into_iter().map(|nets| classify_core(ckt, rep, li, nets)).collect()
 }
 
-
-fn classify_core(ckt: &Circuit, rep: &Report, li: usize, nets: Vec<u32>) -> Core {
+/// `split_by`: the clock group whose hold left this core (see [`split_cores`]);
+/// its clocks are control even when they come from the rest of the loop.
+fn classify_core(ckt: &Circuit, rep: &Report, li: usize, nets: Vec<u32>, split_by: Option<Vec<(u32, bool)>>) -> Core {
     let set: HashSet<u32> = nets.iter().copied().collect();
     let cccs = loop_cccs(ckt, &nets);
-    let mut clk_in: Vec<u32> =
-        cccs.iter().flat_map(|&c| ckt.cccs[c].inputs.iter().copied()).filter(|i| rep.clocks.contains_key(i) && rep.loop_of[*i as usize] != Some(li)).collect();
+    let inputs: HashSet<u32> = cccs.iter().flat_map(|&c| ckt.cccs[c].inputs.iter().copied()).collect();
+    let mut clk_in: Vec<u32> = inputs.iter().copied().filter(|i| rep.clocks.contains_key(i) && rep.loop_of[*i as usize] != Some(li)).collect();
+    clk_in.sort();
+    let cond = clock_condition(rep, &clk_in);
+    let outside = clk_in.clone();
+    // the group that cut the core out, its clocks that reach the core
+    let split_by: Vec<(u32, bool)> = split_by.unwrap_or_default().into_iter().filter(|x| inputs.contains(&x.0)).collect();
+    clk_in.extend(split_by.iter().map(|x| x.0));
     clk_in.sort();
     clk_in.dedup();
     if clk_in.is_empty() {
@@ -1752,9 +1849,12 @@ fn classify_core(ckt: &Circuit, rep: &Report, li: usize, nets: Vec<u32>) -> Core
     if cccs.iter().any(|&c| ckt.tables[c].is_none()) {
         return Core { nets, class: CoreClass::ClockedOther, clock_inputs: clk_in, samples_clock: false };
     }
-    let (root, list) = match clock_condition(rep, &clk_in) {
+    let (root, list) = match cond {
         Some((r, l)) => (r, l),
-        None => (rep.clocks[&clk_in[0]].root, vec![(clk_in[0], false)]),
+        None => {
+            let n = outside.first().copied().unwrap_or(clk_in[0]);
+            (rep.clocks[&n].root, vec![(n, false)])
+        }
     };
     let mut samples_clock = false;
     let mut data_s = [false; 2];
@@ -1767,8 +1867,8 @@ fn classify_core(ckt: &Circuit, rep: &Report, li: usize, nets: Vec<u32>) -> Core
                 for &i in &cc.inputs {
                     // clocks of the conditioning root are control; a clock of another
                     // root arriving here is *data* (e.g. phase detector sampling a clock)
-                    let ctl = rep.clocks.get(&i).is_some_and(|c| c.root == root)
-                        && rep.loop_of[i as usize] != Some(li);
+                    let ctl = (rep.clocks.get(&i).is_some_and(|c| c.root == root) && rep.loop_of[i as usize] != Some(li))
+                        || split_by.iter().any(|x| x.0 == i);
                     if ckt.flat.is_supply[i as usize] || ctl {
                         continue;
                     }

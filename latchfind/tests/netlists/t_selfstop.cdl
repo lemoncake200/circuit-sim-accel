@@ -1,0 +1,25 @@
+* Clock that stops itself when done: an SR latch enables a clock gate, a
+* ripple counter counts the gated clock and its last stage resets the SR latch.
+* The whole thing is one odd loop with the clock inside. Every flop of the
+* counter and the gate's enable latch are clocked latches. A flop outside the
+* loop clocked by the first counter stage (phase unknown) is one too.
+.SUBCKT DIV2 ck q VDD VSS
+XF d q ck VDD VSS DFF
+XI q d VDD VSS INV
+.ENDS
+.SUBCKT TOP CK START D Q VDD VSS
+XI0 START sb VDD VSS INV
+XS0 sb qb en VDD VSS NAND2
+XS1 doneb en qb VDD VSS NAND2
+XCI CK ckb VDD VSS INV
+XEL en enl ckb CK VDD VSS TGLAT
+XGN CK enl gb VDD VSS NAND2
+XGI gb gck VDD VSS INV
+XT0 gck z0 VDD VSS DIV2
+XB0 z0 z0b VDD VSS INV
+XT1 z0b z1 VDD VSS DIV2
+XB1 z1 z1b VDD VSS INV
+XT2 z1b z2 VDD VSS DIV2
+XB2 z2 doneb VDD VSS INV
+XF9 D Q z0 VDD VSS DFF
+.ENDS

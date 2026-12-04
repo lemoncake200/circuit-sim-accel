@@ -108,7 +108,11 @@ Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집�
    서로 다른 값이 싸우면 X입니다. 값은 0 / 1 / X / Z.
 3. CCC별 진리표(입력 14개까지) -> 부호 있는 net 그래프 (pos / neg / binate / opaque).
 4. Loop(R4): net 그래프의 SCC. cycle parity로 짝수(저장 후보) / 홀수 / 혼합을 표시하고, 저장 후보는 clock 위상별로
-   나눈 core로 latch 여부를 봅니다.
+   나눈 core로 latch 여부를 봅니다. Core 나누기: loop에 들어오는 clock을 한 묶음씩 0과 1로 고정하고, 어느 쪽에서든 남는
+   loop를 같은 방법으로 다시 나눕니다. 이때 들어오는 clock에는 같은 loop의 다른 부분에서 오는 clock도 들어갑니다(스스로
+   clock을 끄는 counter처럼 clock이 loop 안에서 만들어지는 경우). 위상을 아는 clock은 root 위상대로 함께, 위상을 모르는
+   clock은 inverter / buffer로만 이어진 같은 net에서 온 것끼리(CK와 flop 안에서 만든 반전) 함께 고정하므로 불가능한 값
+   조합은 쓰지 않습니다. 어떤 clock으로도 더 나뉘지 않는 loop가 core입니다.
 5. Clock 전파(R5): TOP clock에서 root + phase와 함께 (TOP clock net 자체는 출력 driver 등 다른 clock이 구동해도 그 root로 고정). 각 CCC에서 같은 root의 phase를 아는 clock은 모두 함께 바뀌고
    (CK와 CKB), 다른 입력은 모든 값을 가집니다 (inverter로 만든 EN/ENB 쌍은 상보 관계 유지). 어떤 입력 값에서 root 0과
    1일 때 다른 값으로 구동되는 출력은 clock입니다. 입력이 모두 한 `src`의 clock이면 X도 오가는 것으로 봅니다.
@@ -464,9 +468,14 @@ control이 남아 있으면 data로 옮깁니다. pulsefind에서는 MIO에 writ
    DQS 수신기는 같은 cell인데 통과합니다 (차이의 원인은 아직 확인하지 않음).
 2. **tie cell(TIEH / TIEL: gate와 drain을 묶은 MOS)을 발진 loop로 읽음.** 출력이 값 모름이 되어 DLL delay line을 지난
    clock이 멈추고, DLL clock domain의 flop(read 출력, OE / ODT, serializer counter) 51개를 놓칩니다.
-3. **pulse로 clock되는 ripple counter**(refresh counter)는 첫 단만 찾고 나머지 단은 `UnclockedBistable`.
+3. **pulse로 clock되는 ripple counter**(refresh counter)는 첫 단만 찾고 나머지 단은 `UnclockedBistable` (고침, 아래 4와 같은 원인).
 4. **끝나면 스스로 clock을 끄는 구조**(ZQ: SR latch → clock gate → counter → 완료 신호가 SR을 reset)는 전체가 홀수 loop
-   하나(OSC root)가 되어 그 안의 flop 36개와 SR latch를 놓칩니다.
+   하나가 되어 그 안의 flop 36개와 SR latch를 놓쳤습니다 (고침, 2026-12-04). 원인: loop를 clock으로 나눌 때 위상을 모르는
+   clock(분주기 출력)이면 첫 clock 입력 하나만 고정해 flop의 CKB / CKI 중 하나가 풀려 있었고, loop 안에서 만든 clock은
+   아예 고정하지 않았습니다. 이제 위의 core 나누기로 합성 DDR3 64 Mb / 512 Mb의 must-find 놓침이 46개에서 1개가 됩니다.
+   남은 1개는 ZQ 비교기(StrongARM)의 기준 전압 `VZQREF`가 V* 이름이라 supply이고 gate에만 쓰여 값 모름(R2)이기 때문입니다.
+   `--hier` 한계: flop의 storage loop만 따로 cell에 있고 CKB / CKI를 만드는 inverter가 cell 밖에 있으면 두 port의 반전 관계를
+   cell 안에서 모르므로 이 flop을 나누지 못합니다 (redteam `clock_path_family_*`의 `loop2` 분할, flat에서는 찾음).
 5. **flat과 `--hier` 결과가 다름** (작은 칩: flat은 pipe latch 128개를 놓치고, `--hier`는 DQ slice의 flop 16개를 더 놓침).
 6. **sense amp(98,304개)**: latchfind는 보고하지 않고 pulsefind는 모두 CSL pulse root로 보고합니다 (두 도구가 다름).
 7. **512 Mb에서 메모리 초과 (고침)**: sense amp strip은 SAP / SAN 공통 node와 MIO 선 때문에 strip 여러 개가 CCC 하나로

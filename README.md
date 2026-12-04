@@ -288,7 +288,7 @@ GitHub에 접근할 수 없는 환경에서도 손으로 옮겨 적을 수 있�
 | R3 소자 | 모든 MOS는 같은 세기의 switch (W / L / 배수 등 크기는 쓰지 않음). 10T 미만 저항은 도선, capacitor는 무시. 값은 0 / 1 / X / Z이고, 서로 다른 값이 싸우면 X (어느 쪽이 이기는지 정하지 않음). 완전한 static gate 출력에서 나가는 pass 소자는 그 출력에서 끊음 |
 | R4 loop | net graph의 SCC가 loop. 짝수 cycle이 있으면 저장 후보. 홀수 loop가 clock 없이 돌거나 clock을 넣어도 안정되지 않으면 발진기: 경고만 하고 새 root로 쓰지 않음 (그 net을 `--clock`에 주면 root) |
 | R5 clock | `--clock`에서 시작. gate / loop마다 한 root의 clock 입력을 함께 움직이고 나머지 입력은 가능한 모든 값으로 고정했을 때, 출력이 0과 1을 오가면 그 root의 clock. 입력이 그 root의 clock뿐이면(아래 `src`) X(싸움, 발진)도 오가는 것으로 봄. clock은 저장 구조에서도 멈추지 않음. `--clock` net은 다른 clock이 같은 net을 구동해도(양방향 pad) 그 root로 고정 |
-| R6 latch | clock이 들어가는 저장 후보 loop가 latch이고 그 clock이 ctrl. 예외: 입력이 한 root의 clock뿐이고 출력이 같은 주기로 따라가면 pass 단(level shifter, SR pulse 생성기)이라 latch가 아니고 clock이 지나감. 출력이 2 / 3 / 4 주기마다 반복하면 분주기: latch이면서 그 loop가 새 root `DIVn`. data = clock 아닌 입력, 없으면 ctrl을 구동하는 gate의 clock 아닌 입력. loop 없는 node가 한 clock 위상에서 떠 있고 다른 위상에서 data를 따르면 동적 latch |
+| R6 latch | clock이 들어가는 저장 후보 loop가 latch이고 그 clock이 ctrl. loop는 들어오는 clock(같은 loop의 다른 부분에서 오는 clock 포함)을 0과 1로 고정했을 때 남는 loop로 더 나눔 (위상 모르는 clock은 inverter / buffer로만 이어진 것끼리 함께 고정). 예외: 입력이 한 root의 clock뿐이고 출력이 같은 주기로 따라가면 pass 단(level shifter, SR pulse 생성기)이라 latch가 아니고 clock이 지나감. 출력이 2 / 3 / 4 주기마다 반복하면 분주기: latch이면서 그 loop가 새 root `DIVn`. data = clock 아닌 입력, 없으면 ctrl을 구동하는 gate의 clock 아닌 입력. loop 없는 node가 한 clock 위상에서 떠 있고 다른 위상에서 data를 따르면 동적 latch |
 | R7 pulse (pulsefind) | 극성이 다른 경로가 다시 만나는 곳(reconvergence), 스스로 reset하는 홀수 loop(one-shot). latch를 제어할 때만 보고 |
 | R8 판정 불가 | 입력 14개 초과 CCC(표를 만들지 않음), 고정 입력 12개 초과 또는 net 64개 초과 loop, black box, X 소자: clock은 위상 모름으로 통과시키고 latch에는 review 코드 |
 
