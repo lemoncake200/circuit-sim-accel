@@ -255,6 +255,10 @@ struct LatchLines<'w> {
 impl Write for LatchLines<'_> {
     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
         self.buf.extend_from_slice(b);
+        // the buffered bytes before `b` hold no newline
+        if !b.contains(&b'\n') {
+            return Ok(b.len());
+        }
         while let Some(p) = self.buf.iter().position(|&c| c == b'\n') {
             let line: Vec<u8> = self.buf.drain(..=p).collect();
             let line = String::from_utf8_lossy(&line[..line.len() - 1]).into_owned();
