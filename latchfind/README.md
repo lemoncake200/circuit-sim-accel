@@ -41,7 +41,9 @@ hub에 묶입니다 (PLL 도달성은 통과하고, loop를 만들지 않으며,
 
 P / N은 model 규칙(`nmos` / `pmos`)으로만 정합니다. 어느 규칙에도 맞지 않는 MOS model이 있으면 정의 없는 cell과
 같이 분석 전에 멈추고 `# nmos = ..` / `# pmos = ..` 초안을 보여 줍니다 (`--allow-undefined`면 그 MOS는 on / off를 모르는
-X 소자). `supply =` 규칙(기본 `V*`)에 맞는 net은 예외 없이 supply입니다 (구조를 보고 신호로 바꾸지 않음). supply의
+X 소자). 원래 이름(net을 만든 곳의 이름: TOP의 port와 net, cell 안에서 만든 net, `.GLOBAL`)이 `supply =` 규칙(기본 `V*`)에 맞는
+net은 예외 없이 supply입니다 (구조를 보고 신호로 바꾸지 않음). cell port 이름은 따지지 않습니다: 부모의 `dq`가 cell port
+`VOUT`에 연결되면 신호입니다 (`--hier`는 모든 instance에서 supply에 연결된 port만 supply로 봄). supply의
 rail 값은 bulk로 정합니다: PMOS bulk에만 쓰이면 high, NMOS bulk에만 쓰이면 low, 둘 다이면 값 모름. 어느 bulk에도
 쓰이지 않으면 source / drain으로 정합니다: PMOS에만 쓰이면 high, NMOS에만 쓰이면 low, 둘 다이거나 gate에만 쓰이면
 값 모름 (channel 양 끝이 모두 supply인 clamp / power switch MOS는 세지 않음). `--hier`도 cell 밖 연결까지 합친 전체
@@ -428,6 +430,23 @@ opaque CCC hub 수정 뒤, 그리고 펼쳐도 opaque로 남는 자식을 펼치
 
 pulsefind `--hier` 512 Mb: 55 s, peak 2,701 MB → 21 s, peak 250 MB. 정답 비교 표(태그별 보고 수, pulse root 수)는
 수정 전과 같습니다. `pulse:CK` 1,044개 중 1,043개를 latch로 내고 그중 pulse root가 붙은 것은 895개입니다.
+
+규칙 단순화(#76) 뒤 더 큰 용량 (`--rx-tail enable`, 4 core, 합성에서만 확인). 큰 용량에서 시간 대부분은 BANK 층(8 Gb에서
+net 214만 개, 자식 779개)이었고, 그 안에서 자식 context를 만들 때 포트 수에 비례하는 선형 탐색(context 포트, gate된 src class,
+root 이름)과 결과를 쓸 때 box 포트마다 하던 선형 탐색이 컸습니다. hash / 이진 탐색으로 바꾼 뒤 (출력은 byte 단위로 같음):
+
+| 용량 | latchfind 전 → 후 | pulsefind 전 → 후 | 찾아야 할 latch 중 놓침 |
+| --- | --- | --- | --- |
+| 64 Mb | 2.5 s → 1.8 s, peak 116 MB | 5.7 s → 4.8 s, peak 117 MB | 46 |
+| 512 Mb | 7.6 s → 5.0 s, peak 224 MB | 20 s → 13 s, peak 258 MB | 46 |
+| 1 Gb | 13.5 s → 8.1 s, peak 391 MB | 39 s → 23 s, peak 459 MB | 46 |
+| 2 Gb | 38 s → 16 s, peak 700 MB | 73 s → 48 s, peak 843 MB | 46 |
+| 4 Gb | 66 s → 38 s, peak 1,311 MB | 167 s → 108 s, peak 1,550 MB | 46 |
+| 8 Gb | 123 s → 81 s, peak 2,462 MB | 346 s → 214 s, peak 2,988 MB | 46 |
+
+남은 시간: latchfind 8 Gb에서 BANK 층 한 context가 약 29 s(flatten 4.5 s, 자식 8.6 s, 마무리 8.9 s 등 net 수에 비례)이고
+context가 2개, BANK summary가 13 s입니다. pulsefind는 sense amp latch 수백만 줄(4 Gb에서 1.8 GB)을 쓰는 데 남은 시간의
+약 40%를 씁니다.
 
 안 펼침 수정에서 바뀐 출력 (합성에서만 확인): gen_chip 기본 / gen_stress 기본의 latch 출력은 수정 전과 같습니다.
 gen_ddr3의 IO sense amp latch(512개, `pulse:CK`, 계속 찾음)는 storage가 모든 용량에서 sense amp 안의 두 node로

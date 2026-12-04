@@ -846,7 +846,8 @@ impl<'a> Hier<'a> {
         };
         loop {
             let sizes = &self.sizes;
-            let flat = self.lib.flatten_with(master, self.cfg, &|path, m, _| {
+            let port_sup = master.and_then(|m| self.masks.ports.get(m)).map(Vec::as_slice);
+            let flat = self.lib.flatten_level(master, self.cfg, &|path, m, _| {
                 if !open.contains(path) {
                     Open::No
                 } else if sizes.get(m).is_some_and(|&n| n <= OPEN_LIMIT) {
@@ -854,7 +855,7 @@ impl<'a> Hier<'a> {
                 } else {
                     Open::Yes
                 }
-            })?;
+            }, port_sup)?;
             flattens += 1;
             lap(&mut ph, 0, &mut tp);
             self.stats.max_devices = self.stats.max_devices.max(flat.devices.len());
@@ -1536,7 +1537,7 @@ impl<'a> Hier<'a> {
         }
         let v = self
             .lib
-            .flatten(Some(master), self.cfg)
+            .flatten_level(Some(master), self.cfg, &|_, _, _| Open::All, self.masks.ports.get(master).map(Vec::as_slice))
             .map(|f| !f.devices.is_empty() && f.devices.iter().all(|d| d.kind != DevKind::Mos) && f.closed.is_empty())
             .unwrap_or(false);
         self.passive.borrow_mut().insert(master.to_string(), v);
@@ -1555,7 +1556,7 @@ impl<'a> Hier<'a> {
         }
         let v = self
             .lib
-            .flatten(Some(master), self.cfg)
+            .flatten_level(Some(master), self.cfg, &|_, _, _| Open::All, self.masks.ports.get(master).map(Vec::as_slice))
             .map(|f| {
                 let n = f.net_names.len();
                 let mut uf: Vec<usize> = (0..n).collect();
@@ -1630,6 +1631,10 @@ impl<'a> Hier<'a> {
         let in_base: FxHashSet<u32> = base.clocks.iter().map(|x| x.0).chain(base.reach.iter().copied()).collect();
         // roots in one index space: the analysis' roots, then new ones from children
         let mut names: Vec<String> = rep.roots.clone();
+        let mut name_idx: FxHashMap<String, usize> = FxHashMap::default();
+        for (x, n) in names.iter().enumerate() {
+            name_idx.entry(n.clone()).or_insert(x);
+        }
         // values children drove this call on nets the analysis has no clock on
         let mut over: FxHashMap<u32, (Clk, bool, Option<(bool, bool)>)> = FxHashMap::default();
         let mut over_reach: FxHashSet<u32> = FxHashSet::default();
@@ -1663,8 +1668,10 @@ impl<'a> Hier<'a> {
             let inst = &f.instances[i];
             // context: parent root -> slot in first-seen order
             let mut slot_of: Vec<usize> = vec![];
+            let mut slot_idx: FxHashMap<usize, u16> = FxHashMap::default();
             // gated `src` classes of the context, first-seen order
             let mut src_of: Vec<u32> = vec![];
+            let mut src_idx: FxHashMap<u32, u16> = FxHashMap::default();
             let mut ctx: Ctx = vec![];
             let mut any_clock = false;
             let mut any_reach = false;
@@ -1693,21 +1700,21 @@ impl<'a> Hier<'a> {
                 if let Some(c) = c {
                     any_clock = true;
                     let mut class = |x: u32| {
-                        src_of.iter().position(|&y| y == x).unwrap_or_else(|| {
+                        *src_idx.entry(x).or_insert_with(|| {
                             src_of.push(x);
-                            src_of.len() - 1
-                        }) as u16
+                            (src_of.len() - 1) as u16
+                        })
                     };
                     let pc = if c.root == MULTI {
                         PortCtx::Multi { src: class(c.src) }
                     } else {
-                        let s = slot_of.iter().position(|&r| r == c.root).unwrap_or_else(|| {
+                        let s = *slot_idx.entry(c.root).or_insert_with(|| {
                             slot_of.push(c.root);
-                            slot_of.len() - 1
+                            (slot_of.len() - 1) as u16
                         });
                         let fd = names.get(c.root).is_some_and(|r| data_roots.contains(r) || own_data.contains(r));
                         let src = (c.src != crate::analysis::UNGATED).then(|| class(c.src));
-                        PortCtx::Clock { slot: s as u16, phase: c.phase, dynamic, pre, from_data: fd, src, pinned: rep.pinned.contains(&p) }
+                        PortCtx::Clock { slot: s, phase: c.phase, dynamic, pre, from_data: fd, src, pinned: rep.pinned.contains(&p) }
                     };
                     ctx.push((k as u16, pc));
                 } else if rep.reach_top[p as usize] || over_reach.contains(&p) {
@@ -1783,7 +1790,7 @@ impl<'a> Hier<'a> {
                     // a context port comes back as it went in, unless this
                     // child drove it last round: then it is still its output
                     // (dropped, the value would come and go every round)
-                    if ctx.iter().any(|&(c, _)| c == k) && !origin.get(&p).is_some_and(|v| v.contains(&i)) {
+                    if in_ctx(&ctx, k) && !origin.get(&p).is_some_and(|v| v.contains(&i)) {
                         continue;
                     }
                     if sup[p as usize] {
@@ -1805,9 +1812,10 @@ impl<'a> Hier<'a> {
                                         if self.results[r].data_roots.contains(&name) {
                                             data_roots.insert(full.clone());
                                         }
-                                        match names.iter().position(|x| *x == full) {
-                                            Some(x) => x,
+                                        match name_idx.get(&full) {
+                                            Some(&x) => x,
                                             None => {
+                                                name_idx.insert(full.clone(), names.len());
                                                 names.push(full);
                                                 names.len() - 1
                                             }
@@ -1905,7 +1913,7 @@ impl<'a> Hier<'a> {
                 .outputs
                 .iter()
                 .filter_map(|(k, po)| match po {
-                    PortOut::Clock { root: RootRef::Ctx(s), phase, src, .. } if !ctx.iter().any(|c| c.0 == *k) => Some((*k, *s, *phase, *src)),
+                    PortOut::Clock { root: RootRef::Ctx(s), phase, src, .. } if !in_ctx(&ctx, *k) => Some((*k, *s, *phase, *src)),
                     _ => None,
                 })
                 .collect();
@@ -1976,7 +1984,9 @@ impl<'a> Hier<'a> {
                 acc.add_keyed(&key, &outs);
             }
             let inst = &f.instances[f.closed[bi]];
-            acc.add(ckt, inst, &me, |a| !ctx.iter().any(|&(k, c)| k == a && !matches!(c, PortCtx::Reached)));
+            acc.add(ckt, inst, &me, |a| {
+                ctx.binary_search_by_key(&a, |c| c.0).map_or(true, |x| matches!(ctx[x].1, PortCtx::Reached))
+            });
         }
         // next seeds from each child's final outputs, in instance order
         let mut next = base.clone();
@@ -2667,13 +2677,14 @@ impl<'a> Hier<'a> {
                     continue;
                 };
                 let mut extra: Vec<String> = vec![];
-                if let Some((_, v)) = b.port_out.iter().find(|(pk, _)| pk == k) {
-                    extra.extend(v.iter().map(|x| map(x)));
+                // port_out / port_drv / unread are in port order (see `finish`)
+                if let Ok(x) = b.port_out.binary_search_by_key(k, |e| e.0) {
+                    extra.extend(b.port_out[x].1.iter().map(|x| map(x)));
                 }
-                let mut unread = b.unread.contains(k);
+                let mut unread = b.unread.binary_search(k).is_ok();
                 let mut drv: Vec<String> = vec![];
-                if let Some((_, v)) = b.port_drv.iter().find(|(pk, _)| pk == k) {
-                    drv.extend(v.iter().map(|x| map(x)));
+                if let Ok(x) = b.port_drv.binary_search_by_key(k, |e| e.0) {
+                    drv.extend(b.port_drv[x].1.iter().map(|x| map(x)));
                 }
                 if let Some((_, up, u, ud)) = ports.get(&**net) {
                     extra.extend(up.iter().cloned());
@@ -2781,6 +2792,11 @@ impl<'a> Hier<'a> {
 
 /// Edges of several children on the same pair of nets: one, with the
 /// polarity they agree on (unknown if not).
+/// `ctx` is in port order (built by one pass over the ports)
+fn in_ctx(ctx: &Ctx, k: u16) -> bool {
+    ctx.binary_search_by_key(&k, |c| c.0).is_ok()
+}
+
 fn merge_edges(mut e: Vec<(u32, u32, crate::circuit::Pol)>) -> Vec<(u32, u32, crate::circuit::Pol)> {
     use crate::circuit::Pol;
     e.sort_unstable_by_key(|x| (x.0, x.1));

@@ -283,7 +283,7 @@ GitHub에 접근할 수 없는 환경에서도 손으로 옮겨 적을 수 있�
 
 | 규칙 | 내용 |
 | --- | --- |
-| R1 읽기 | `supply =`(기본 `V.*`)에 맞는 net과 node `0`은 예외 없이 supply. P / N은 `nmos` / `pmos` model 규칙으로만 정함. 정의 없는 cell, 규칙에 맞지 않는 MOS model은 분석 전에 멈추고 묻습니다 (위). 10T 이상 값의 소자도 멈추고 묻습니다 (`open_10t` / `short_10t`). TOP port는 외부 입력 |
+| R1 읽기 | 원래 이름(net을 만든 곳의 이름: TOP의 port와 net, cell 안에서 만든 net, `.GLOBAL`)이 `supply =`(기본 `V.*`)에 맞는 net과 node `0`은 예외 없이 supply. cell port 이름은 따지지 않음 (`--hier`도 같음: 모든 instance에서 supply에 연결된 port만 supply). P / N은 `nmos` / `pmos` model 규칙으로만 정함. 정의 없는 cell, 규칙에 맞지 않는 MOS model은 분석 전에 멈추고 묻습니다 (위). 10T 이상 값의 소자도 멈추고 묻습니다 (`open_10t` / `short_10t`). TOP port는 외부 입력 |
 | R2 rail | supply가 PMOS bulk에만 쓰이면 high, NMOS bulk에만 쓰이면 low, 둘 다이면 값 모름. 어느 bulk에도 쓰이지 않으면 PMOS source / drain에만 쓰이면 high, NMOS source / drain에만 쓰이면 low, 둘 다이거나 gate에만 쓰이면 값 모름 (channel 양 끝이 모두 supply인 MOS(clamp, power switch)는 세지 않음). `--hier`도 cell 밖 연결까지 합친 전체 netlist 기준으로 같은 값을 씀. 값 모름 supply가 gate / source / drain에 닿는 MOS는 X로 읽고, 그런 supply를 경고 한 줄(`supply net(s) are used by MOS, but neither their MOS bulks nor their MOS sources say ...`)에 나열 |
 | R3 소자 | 모든 MOS는 같은 세기의 switch (W / L / 배수 등 크기는 쓰지 않음). 10T 미만 저항은 도선, capacitor는 무시. 값은 0 / 1 / X / Z이고, 서로 다른 값이 싸우면 X (어느 쪽이 이기는지 정하지 않음). 완전한 static gate 출력에서 나가는 pass 소자는 그 출력에서 끊음 |
 | R4 loop | net graph의 SCC가 loop. 짝수 cycle이 있으면 저장 후보. 홀수 loop가 clock 없이 돌거나 clock을 넣어도 안정되지 않으면 발진기: 경고만 하고 새 root로 쓰지 않음 (그 net을 `--clock`에 주면 root) |
@@ -335,7 +335,8 @@ pulsefind는 여기에 `from_data_net`, `size_limited`, `unclassified_odd_loop`,
 | 크기(ratio)로 동작하는 회로: 약한 keeper를 이기는 write, ratioed one-shot(CK NMOS가 keeper / reset PMOS를 이겨야 함), Schmitt trigger | 싸움은 X(R3). latch는 찾지만 위상(`transparent_when`)은 모름. ratio로 pulse를 만드는 one-shot은 pulse가 나오지 않아 그 뒤 latch를 놓치고, 지연 경로의 Schmitt는 극성을 몰라 pulse로 보지 않음(latch는 CK의 latch로 찾음) | redteam `bus_holder`, `gio_bus_keeper`, `oneshot_xor_reset`, `schmitt_delay_chop`, 테스트 `jam_latch_without_sizes` |
 | capacitor 결합 (AC coupling, RC 미분기 pulse) | capacitor는 무시(R3): 결합 node는 저항 pull-up만 남아 pulse를 찾지 못하고 그 latch도 놓침 | redteam `rc_differentiator` |
 | gate에만 쓰인 supply (VBIAS / VREF / VCTRL), 또는 bulk에 없이 PMOS와 NMOS source에 모두 쓰인 supply | R2: 값 모름. 그 supply를 쓰는 MOS는 X라 지나는 clock / pulse가 멈추거나 위상을 모름. 경고 한 줄에 나열 | redteam `diff_receiver`, `cml_divider`, `diff_ring_vco`, `dcc_integrator` |
-| `supply =` 규칙(기본 `V*`)에 맞는 이름의 신호 (`VCTRL`, 이름이 `V`로 시작하는 port) | 예외 없이 supply. 그 net을 지나는 clock / data는 끊김 | redteam `port_named_vout`, `lowercase_v_internal` |
+| 원래 이름이 `supply =` 규칙(기본 `V*`)에 맞는 신호 (`VCTRL`, cell 안에서 만든 `vn`) | 예외 없이 supply. 그 net을 지나는 clock / data는 끊김. cell port 이름(`VOUT`)만 맞는 net은 원래 이름(`dq`)을 따르므로 신호 | redteam `lowercase_v_internal`, `port_named_vout`(통과) |
+| 원래 이름이 `supply =`에 맞지 않는 ground / power (TOP의 `GND`가 cell port `VSS`에 연결) | 신호로 읽음 (cell port 이름으로 supply가 되지 않음). bulk에 쓰이면 경고 한 줄에 나오므로 `supply =`에 추가 | redteam `ground_named_gnd` |
 | 입력이 14개를 넘는 CCC (넓은 pass mux, bit line에 cell이 여러 개 붙은 sense amp) | R8: 표가 없어 loop를 시뮬레이션하지 않음. 안의 cross-coupled 쌍은 `opaque_ccc`, loop는 `undecided_loop` 후보. 쌍이 아닌 저장 구조는 놓침 | redteam `mux16_into_latch`, `blsa_8cells` |
 | 5 주기 이상마다 반복하는 분주기 | 분주기(새 root)로 보지 않음. 입력이 clock뿐이면 출력이 위상 모름으로 clock을 이어받고 loop는 pass(latch 아님) | 코드 (`simulate_loop`) |
 | pulse 폭 | ps가 아니라 단(stage) 수 | pulsefind README |
