@@ -3,10 +3,15 @@ use std::time::Instant;
 
 const USAGE: &str = "usage: latchfind FILE.cdl... [--top SUBCKT] [--config rules.cfg] --clock CK [--clock WCK]
                  [--latches OUT.jsonl|-] [--all] [--report] [--timing] [--cache FILE] [--cone] [--hier [--profile FILE]]
+                 [--clock-ends N]
   --clock     TOP clock net; CK_t:CK_c declares a differential pair (one root, CK_c inverted)
   --latches   write one JSON line per clocked latch (data / ctrl / storage / out nets)
   --all       also list unclocked bistables (SR latches) in --latches
   --report    print the full loop/clock report (default when --latches is not given)
+  --clock-ends N  stderr: per root, where the clock stops without reaching a
+              latch (undefined cell, black box, nothing reads it, gates whose
+              outputs are not clock-like); first N per root, nearest the root
+              first (default 5, 0 = off)
   --timing    per-phase wall time on stderr
   --cache     CCC shape cache file: loaded if present, saved after the run
               (unchanged cells are not re-evaluated on the next run); with --cone
@@ -36,6 +41,7 @@ fn main() {
     let mut use_cone = false;
     let mut use_hier = false;
     let mut profile: Option<String> = None;
+    let mut ends_max: usize = 5;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -54,6 +60,9 @@ fn main() {
             "--cone" => use_cone = true,
             "--hier" => use_hier = true,
             "--profile" => profile = Some(args.next().expect("--profile FILE")),
+            "--clock-ends" => {
+                ends_max = args.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| fail("--clock-ends N (a number, 0 = off)"))
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return;
@@ -105,6 +114,16 @@ fn main() {
             );
         }
         warn_free_osc(h.free_oscillators_all().into_iter().map(|(_, l)| l).collect());
+        if ends_max > 0 {
+            let mut per: Vec<(String, usize, Vec<String>)> = vec![];
+            for (root, line) in h.clock_ends_all() {
+                match per.iter_mut().find(|p| p.0 == root) {
+                    Some(p) => p.2.push(line),
+                    None => per.push((root, 0, vec![line])),
+                }
+            }
+            print_ends(&per, ends_max);
+        }
         if timing {
             st.print_timing();
         }
@@ -188,6 +207,19 @@ fn main() {
         (ckt, rep)
     };
     warn_free_osc(rep.free_oscillators().iter().map(|l| l.iter().map(|&n| ckt.flat.name(n).to_string()).collect()).collect());
+    if ends_max > 0 {
+        let ends = analysis::clock_ends(&ckt, &rep);
+        let mut per: Vec<(String, usize, Vec<String>)> = rep.roots.iter().map(|r| (r.clone(), 0, vec![])).collect();
+        per.push(("(several roots)".to_string(), 0, vec![]));
+        let slot = |r: usize| if r == analysis::MULTI { rep.roots.len() } else { r };
+        for c in rep.clocks.values() {
+            per[slot(c.root)].1 += 1;
+        }
+        for e in &ends {
+            per[slot(e.root)].2.push(analysis::describe_end(&ckt, e));
+        }
+        print_ends(&per, ends_max);
+    }
     if timing {
         eprintln!(
             "[cache] {} CCCs: {} hits, {} evaluated, {} shapes ({} loaded from file)",
@@ -224,6 +256,21 @@ fn main() {
     // the process exits now: freeing millions of small allocations one by one
     // would only add seconds
     std::mem::forget((ckt, rep, lib, cache));
+}
+
+/// stderr: per root (name, clock-like nets, ends), the first `max` ends.
+fn print_ends(per: &[(String, usize, Vec<String>)], max: usize) {
+    for (root, nets, ends) in per {
+        if ends.is_empty() {
+            continue;
+        }
+        let shown = ends.len().min(max);
+        let nets = if *nets > 0 { format!("{nets} clock-like net(s), ") } else { String::new() };
+        eprintln!("[clock-end] {root}: {nets}stops at {} net(s) without reaching a latch (first {shown}):", ends.len());
+        for e in ends.iter().take(max) {
+            eprintln!("  {e}");
+        }
+    }
 }
 
 /// stderr: oscillators no given clock reaches (candidates for an extra --clock).
