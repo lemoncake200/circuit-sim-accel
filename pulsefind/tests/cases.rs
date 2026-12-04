@@ -73,8 +73,10 @@ fn both_edges_and_window() {
 fn enabled_and_bias_conditions() {
     let (_, o) = pulses("CHOP_EN");
     assert_eq!(only(&o, Kind::PulseGen).condition.as_deref(), Some("EN=1"));
+    // VCP / VCN are V* (power, no exception): bias rails of unknown level,
+    // their devices conduct, so the chopper fires with no condition
     let (_, o) = pulses("CSCHOP");
-    assert_eq!(only(&o, Kind::PulseGen).condition.as_deref(), Some("VCP=0,VCN=1"));
+    assert_eq!(only(&o, Kind::PulseGen).condition.as_deref(), None);
 }
 
 #[test]

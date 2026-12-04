@@ -360,7 +360,7 @@ fn summarize_one(
         lib.flatten_with(Some(name), cfg, &|_, _, _| Open::No)
     };
     let Ok(flat) = flat else { return CellSummary::default() };
-    let hints = level_hints(&flat, sums, own, chan_ports, gate_ports);
+    let hints = level_hints(&flat, sums, own, chan_ports);
     let ckt = Circuit::build_hinted(flat, cfg, cache, &hints);
     let g = Signed::of_circuit(&ckt, sums);
     let (_, odd) = g.odd_components();
@@ -563,7 +563,6 @@ pub fn level_hints(
     sums: &FxHashMap<String, CellSummary>,
     own: Option<&CellSummary>,
     chan_ports: &FxHashMap<String, Vec<bool>>,
-    gate_ports: &FxHashMap<String, Vec<bool>>,
 ) -> crate::circuit::Hints {
     let mut h = crate::circuit::Hints { rails: rail_hint(flat, sums, own), driven: box_driven(flat, chan_ports), ..Default::default() };
     for &i in &flat.closed {
@@ -572,21 +571,6 @@ pub fn level_hints(
         for (k, &(_, p)) in inst.ports.iter().enumerate() {
             if cp.get(k).copied().unwrap_or(false) && !flat.is_supply[p as usize] && !s.is_some_and(|s| s.pass_in.contains(&(k as u16))) {
                 h.box_src.insert(p);
-            }
-        }
-    }
-    for &i in &flat.closed {
-        let inst = &flat.instances[i];
-        let rails: Vec<u16> = sums.get(&inst.master).map(|s| s.rails.iter().map(|r| r.0).collect()).unwrap_or_default();
-        let g = gate_ports.get(&inst.master);
-        for (k, &(_, p)) in inst.ports.iter().enumerate() {
-            if !flat.is_supply[p as usize] {
-                continue;
-            }
-            if rails.contains(&(k as u16)) {
-                h.rail_in_child.insert(p);
-            } else if g.and_then(|g| g.get(k).copied()).unwrap_or(false) {
-                h.gate_read.insert(p);
             }
         }
     }

@@ -216,7 +216,7 @@ pub fn all() -> Vec<Case> {
             top: "C_DVCO",
             clocks: &["CK"],
             rules: None,
-            status: Pass,
+            status: Known("VCTRL은 V*라 power(예외 없음): PLL loop가 VCTRL에서 끊기고, 4단 차동 ring은 짝수 loop라 oscillator로 판정되지 않음"),
             check: |c| vec![c.root("OSC"), c.latch("XL/N1", Some("OSC"), None)],
         },
         Case {
@@ -489,7 +489,7 @@ pub fn all() -> Vec<Case> {
             clocks: &["DQS"],
             rules: None,
             status: Pass,
-            check: |c| vec![c.supply("VREFDQ", false), c.latch("XF/XM/N1", Some("DQS"), None)],
+            check: |c| vec![c.supply("VREFDQ", true), c.latch("XF/XM/N1", Some("DQS"), None)],
         },
         Case {
             name: "gio_bus_keeper",
@@ -520,7 +520,7 @@ pub fn all() -> Vec<Case> {
             clocks: &["CK"],
             rules: None,
             status: Pass,
-            check: |c| vec![c.supply("VINT", true), c.supply("VREF", false), c.latch("XF/XM/N1", Some("CK"), None)],
+            check: |c| vec![c.supply("VINT", true), c.supply("VREF", true), c.latch("XF/XM/N1", Some("CK"), None)],
         },
         Case {
             name: "port_named_vout",
@@ -529,7 +529,7 @@ pub fn all() -> Vec<Case> {
             top: "P_VPORT",
             clocks: &["CK"],
             rules: None,
-            status: Pass,
+            status: Known("V* 이름 port에 묶인 net은 power(예외 없음): 그 net이 입력인 latch의 입력을 찾지 못함"),
             check: |c| vec![c.supply("dq", false), c.latch("XL/N1", Some("CK"), Some(true)), c.latch_input("XL/N1", "dq")],
         },
         Case {
@@ -539,7 +539,7 @@ pub fn all() -> Vec<Case> {
             top: "P_LOWV",
             clocks: &["CK"],
             rules: Some("nmos = nch.*\npmos = pch.*"),
-            status: Pass,
+            status: Known("기본 규칙 [Vv].*에서 v로 시작하는 내부 net은 power(예외 없음): 그 net이 storage인 latch를 놓침"),
             check: |c| vec![c.supply("XL/vn", false), c.latch("XL/vn", Some("CK"), Some(true))],
         },
         Case {

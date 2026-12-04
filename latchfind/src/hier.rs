@@ -794,7 +794,7 @@ impl<'a> Hier<'a> {
             lap(&mut ph, 0, &mut tp);
             self.stats.max_devices = self.stats.max_devices.max(flat.devices.len());
             self.stats.max_nets = self.stats.max_nets.max(flat.net_names.len());
-            let hints = summary::level_hints(&flat, &self.sums, master.and_then(|m| self.sums.get(m)), &self.chan_ports, &self.gate_ports);
+            let hints = summary::level_hints(&flat, &self.sums, master.and_then(|m| self.sums.get(m)), &self.chan_ports);
             let ckt = Circuit::build_hinted(flat, self.cfg, self.cache, &hints);
             lap(&mut ph, 1, &mut tp);
             // a big level can take a while inside one analysis: say which one

@@ -106,13 +106,13 @@ fn level_shifter_is_transparent_for_clock() {
 }
 
 #[test]
-fn analog_v_net_is_not_a_supply() {
-    let (c, r) = run("t_pll_vctrl", &["CK"]);
+fn v_net_is_always_a_supply() {
+    // Every V* net is a supply, without exception, even one that only drives
+    // gates (here a VCO control net). The same PLL with a non-V* control net
+    // is `t_pll_fb`.
+    let (c, _) = run("t_pll_vctrl", &["CK"]);
     let v = c.flat.net("VCTRL").unwrap();
-    assert!(!c.flat.is_supply[v as usize] && c.demoted_supplies.contains(&v));
-    let (osc, _) = r.core_of(&c, "s1").unwrap();
-    assert!(osc.oscillator && osc.osc_from_top, "PLL still reached through VCTRL");
-    assert!(latch(&c, &r, "XL/n1").0.starts_with("OSC"));
+    assert!(c.flat.is_supply[v as usize]);
 }
 
 #[test]

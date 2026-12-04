@@ -70,12 +70,6 @@ pub struct Hints {
     /// Nets a closed child drives through a channel port: like an undriven top
     /// port, a source for the pass devices here (the child's driver is inside it).
     pub driven: FxHashSet<u32>,
-    /// V*-named nets a closed child reads as a gate input (a signal there):
-    /// evidence for demoting them to signals, like a MOS gate here.
-    pub gate_read: FxHashSet<u32>,
-    /// Nets that are a known rail inside some closed child (bulk / source of
-    /// typed devices there): never demoted.
-    pub rail_in_child: FxHashSet<u32>,
     /// `driven` nets on a port that is not a plain pass input of its child (a
     /// TG port is not a driver): a source even toward nets no gate reads.
     pub box_src: FxHashSet<u32>,
@@ -99,8 +93,6 @@ pub struct Circuit {
     pub in_adj: Vec<Vec<usize>>,
     /// Nets with a gate tied to its own CCC output (diode-connected): analog hint.
     pub self_loops: FxHashSet<u32>,
-    /// `V*` nets reclassified as analog signals (gate-driving, never a bulk).
-    pub demoted_supplies: Vec<u32>,
     /// Output nets of complete static gates (see "static drivers" in
     /// `build_hinted`): a pass device leaving one is cut there.
     pub static_driver: Vec<bool>,
@@ -178,72 +170,10 @@ impl Circuit {
     /// few devices of its own has no inverter to orient its polarity classes,
     /// so a MOS whose bulk or source sits on a known rail votes P (high) / N (low)
     /// for its class when nothing else decided it.
-    pub fn build_hinted(mut flat: Flat, cfg: &Config, cache: &mut CccCache, hints: &Hints) -> Circuit {
+    pub fn build_hinted(flat: Flat, cfg: &Config, cache: &mut CccCache, hints: &Hints) -> Circuit {
         let rail_hint = &hints.rails;
-        // V* also matches analog nets (VREF, VCTRL, VBIAS) and, through port
-        // names, signals (a cell output port called VOUT). Structural refinement:
-        // a V* net that is the bulk of no MOS is demoted to a signal when
-        //  - it drives some MOS gate (bias / reference / control nets), or
-        //  - it is the output of a complementary pair: two MOS with the same gate,
-        //    on different bulks, connecting it to two different other supplies
-        //    (an inverter output),
-        // unless it is the rail of some complementary gate (P on this net and N on
-        // another supply, or the reverse, with the same gate and output): that is
-        // what a rail does. Without that guard VSS was demoted as soon as NMOS
-        // bulks sit on VBB (DRAM) and one gate is tied low. Virtual (gated) rails
-        // are not gates, so they stay supplies.
-        let mut demoted = vec![];
-        {
-            let n = flat.net_names.len();
-            let (mut bulk, mut gate) = (vec![false; n], vec![0u32; n]);
-            // (gate, output net) -> [(bulk, other channel terminal)]
-            let mut pair: FxHashMap<(u32, u32), Vec<(u32, u32)>> = FxHashMap::default();
-            // (gate, non-supply output) -> [(bulk, supply side)]
-            let mut gate_out: FxHashMap<(u32, u32), Vec<(u32, u32)>> = FxHashMap::default();
-            for &x in &hints.gate_read {
-                gate[x as usize] += 1;
-            }
-            for &x in &hints.rail_in_child {
-                bulk[x as usize] = true;
-            }
-            for d in flat.devices.iter().filter(|d| d.kind == DevKind::Mos) {
-                let p = &d.pins;
-                bulk[p[3] as usize] = true;
-                gate[p[1] as usize] += 1;
-                for (x, y) in [(p[0], p[2]), (p[2], p[0])] {
-                    if flat.is_supply[x as usize] && flat.is_supply[y as usize] && x != y {
-                        pair.entry((p[1], x)).or_default().push((p[3], y));
-                    }
-                    if flat.is_supply[x as usize] && !flat.is_supply[y as usize] {
-                        gate_out.entry((p[1], y)).or_default().push((p[3], x));
-                    }
-                }
-            }
-            let mut comp_out = vec![false; n];
-            for ((_, x), v) in &pair {
-                if v.iter().any(|a| v.iter().any(|b| a.0 != b.0 && a.1 != b.1)) {
-                    comp_out[*x as usize] = true;
-                }
-            }
-            let mut rail_of_gate = vec![false; n];
-            for v in gate_out.values() {
-                for a in v {
-                    if v.iter().any(|b| a.0 != b.0 && a.1 != b.1) {
-                        rail_of_gate[a.1 as usize] = true;
-                    }
-                }
-            }
-            for i in 0..n {
-                if flat.is_supply[i]
-                    && !bulk[i]
-                    && !rail_of_gate[i]
-                    && (gate[i] > 0 || comp_out[i])
-                {
-                    flat.is_supply[i] = false;
-                    demoted.push(i as u32);
-                }
-            }
-        }
+        // Every net matching `supply =` (V*) is a supply, without exception
+        // (user rule 2026-12-04): no structural demotion to a signal.
         let nn = flat.net_names.len();
         let sup = &flat.is_supply;
         let devs = &flat.devices;
@@ -748,7 +678,6 @@ impl Circuit {
             out_adj: vec![vec![]; nn],
             in_adj: vec![vec![]; nn],
             self_loops: FxHashSet::default(),
-            demoted_supplies: demoted,
             static_driver: driver,
         };
         ckt.build_tables_and_edges(cache);
@@ -792,7 +721,11 @@ impl Circuit {
             let dv = &devs[d];
             match dv.kind {
                 DevKind::Mos => {
+                    // a gate on a supply whose level is unknown (a bias /
+                    // reference / control rail): conducting
+                    let gs = self.flat.is_supply[dv.pins[1] as usize] && self.rail[dv.pins[1] as usize].is_none();
                     let on = match (self.is_p[d], gval(dv.pins[1])) {
+                        _ if gs => Some(true),
                         (Some(p), Some(g)) => Some(g != p),
                         _ => None,
                     };
