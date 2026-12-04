@@ -67,13 +67,20 @@ Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집�
 - Bus 포트 `A<3:0>`는 순서대로 비트 `A<3> .. A<0>`로 펼칩니다 (instance 노드 목록에서도).
 - `Rt=`가 있는 `X` 줄은 instance가 아니라 metal strap / EM 저항입니다: `Rt >= 10T`이면 open,
   그보다 작으면 short이고 두 net이 합쳐집니다 (다른 이름 표기도 이름으로 계속 찾을 수 있음).
-  `Rt` strap만으로 된 subckt(EM selector)는 `Rt`가 가장 작은 닫힌 strap 하나만 남깁니다.
+  `Rt` strap만으로 된 subckt(EM / metal option cell)는 닫힌 strap을 모두 short로 둡니다. 예외는 selector뿐입니다:
+  `Rt`가 작은 strap부터 이어 가다가 cell의 port 3개 이상을 한 net으로 묶게 되는 strap은 선택되지 않은 입력으로 보고
+  open으로 둡니다 (`I1-O Rt=0.1`, `I2-O Rt=1k`이면 `I1-O`만). 이미 묶인 strap과 `Rt`가 같아 순서를 정할 수 없으면
+  닫힌 채로 두고 경고합니다. **이전에는** cell마다 가장 작은 strap 하나만 남겨, 내부 node를 지나는 strap 사슬
+  (`A-M`, `M-B`)이나 한 cell 안의 독립 strap 두 개(`A-B`, `C-D`)가 끊겼습니다 (그 길의 clock과 latch를 놓침).
   일반 `R` 소자는 유한 저항으로 남습니다. 단 저항값이 10T 이상이면 open(연결 없음)으로 보고 버립니다:
   `R` 줄의 값(`R1 a b 10T`, `R=1e13`, 모델 이름 뒤의 값, 식 `'2*rbig'`)과, 저항 같은 parameter
   (`R`, `Rt`, `res`, `resistance`, 대소문자 무관)가 붙은 `X` 줄입니다. `X` 줄은 pin 수와 cell 이름을 보지 않습니다
   (metal option cell `XEM a b EMSW R=10T`, pin 3개 selector `XEM a b c EMSEL Rt=20T`). 10T 미만이면 그 `X` 줄은
   보통 instance입니다 (pin 2~3개의 `Rt=` 줄은 위의 strap). 버린 개수를 경고 줄로 알립니다.
 - drain == source인 MOS는 MOS 커패시터입니다 (gate-drain 사이 cap으로 기록).
+- MOS bulk로 쓰였는데 `supply =` 규칙에 맞지 않는 net은 경고 한 줄로 알립니다 (개수가 많은 것부터 5개). 그런 net은
+  신호로 읽히므로, 규칙 밖 이름의 supply(`GND`, shield / dummy supply 등)가 있으면 그 위의 gate가 rail을 잃고 clock이
+  조용히 멈춥니다. 경고에 나온 이름이 supply이면 `supply =`에 추가하십시오. 구조만 봅니다(bulk 단자를 port를 따라 올라감).
 - `X` 줄이라도 노드가 정확히 4개이고 master가 정의된 subckt가 아니면서 `nmos` / `pmos` 규칙 중 하나에만
   맞으면 MOS로 읽습니다 (`XM1 d g s b pmos_model l=.. nfin=..`, nettran 형식; `M` 줄과 같이 W / L / `M=` 처리,
   d == s면 MOS 커패시터). 이름 규칙만으로 정하며 `XM` 같은 접두는 보지 않습니다. 같은 이름의 subckt가

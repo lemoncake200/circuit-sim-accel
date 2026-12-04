@@ -32,8 +32,9 @@
 //! resistor, not an instance. `Rt >= 10T` is an open (dropped); a smaller value
 //! is a short, and its two nets are merged into one (the lowest net id, i.e. the
 //! highest-level spelling, names the merged net; the other spellings still
-//! resolve through `Flat::net`). A subckt made only of `Rt` resistors (an EM
-//! selector cell) keeps only its single lowest-`Rt` closed resistor.
+//! resolve through `Flat::net`). In a subckt made only of `Rt` resistors (an
+//! EM / metal option cell) every closed strap is a short, except the
+//! unselected inputs of a selector (see [`Library::resolve_selectors`]).
 //! An unparseable `Rt` becomes an ordinary finite resistor.
 //! The same threshold opens a resistor: an `R` line whose value (positional,
 //! `R=` / `Rt=` / `res=` / `resistance=` / `value=`, or an expression) is 10T
@@ -153,10 +154,9 @@ enum Elem {
     /// not applied to the master's devices; a resistance-like one decides a
     /// switch, see [`Library::apply_cells`]).
     Inst { name: Name, nodes: Vec<Name>, master: Name, wl: Option<(f64, f64)>, m: f64, pins: Option<Box<[Name]>>, params: Option<Box<[(Name, Name)]>> },
-    /// `X` with `Rt=`: a strap, closed (short) when rt < RT_OPEN.
-    /// `fixed`: made by a cell rule (`short` / `switch`), never part of the
-    /// "only straps" selector rule of the cell it sits in.
-    Strap { a: Name, b: Name, rt: f64, fixed: bool },
+    /// `X` with `Rt=`: a strap, closed (short) when rt < RT_OPEN. Cell rules
+    /// (`short` / `switch`) also make straps (rt 0), after the selector rule.
+    Strap { a: Name, b: Name, rt: f64 },
 }
 
 /// `A<3:0>` -> A<3>, A<2>, A<1>, A<0>; anything else unchanged.
@@ -747,7 +747,7 @@ impl Library {
                     Do::Join(tag, idx) => {
                         done.entry((master.to_string(), tag)).or_insert_with(|| (0, where_())).0 += 1;
                         for &k in &idx[1..] {
-                            out.push(Elem::Strap { a: nodes[idx[0]].clone(), b: nodes[k].clone(), rt: 0.0, fixed: true });
+                            out.push(Elem::Strap { a: nodes[idx[0]].clone(), b: nodes[k].clone(), rt: 0.0 });
                         }
                         continue;
                     }
@@ -915,6 +915,181 @@ impl Library {
             used.len(),
             used.join(", "),
             memo.len()
+        ));
+    }
+
+    /// Cells made only of `Rt` straps (metal option / EM cells), called by
+    /// [`parse_all`] after [`Library::finish`]. Every closed strap is a short,
+    /// except in a selector: closed straps that would join three or more of the
+    /// cell's ports into one net. Straps are taken from the lowest `Rt` up
+    /// (Kruskal), and a strap that would put a third port on one net is
+    /// dropped as the unselected input of a selector (`IN1-OUT Rt=0.1`,
+    /// `IN2-OUT Rt=1k`: only `IN1-OUT`). A strap with the same `Rt` as one
+    /// already on that net cannot be ranked and is kept (warned). Chains
+    /// through internal nodes (`A-M`, `M-B`) and independent straps in one cell
+    /// (`A-B`, `C-D`) stay connected: keeping only the single lowest strap of
+    /// the cell (the earlier rule) cut them.
+    pub fn resolve_selectors(&mut self) {
+        let (mut dropped, mut tied) = ((0usize, String::new()), (0usize, String::new()));
+        let globals = self.globals.clone();
+        for (name, sub) in self.subckts.iter_mut() {
+            if sub.elems.len() < 2 || !sub.elems.iter().all(|e| matches!(e, Elem::Strap { .. })) {
+                continue;
+            }
+            let mut order: Vec<usize> = (0..sub.elems.len())
+                .filter(|&i| matches!(sub.elems[i], Elem::Strap { rt, .. } if rt < RT_OPEN))
+                .collect();
+            let rt = |e: &Elem| if let Elem::Strap { rt, .. } = e { *rt } else { f64::INFINITY };
+            order.sort_by(|&x, &y| rt(&sub.elems[x]).total_cmp(&rt(&sub.elems[y])));
+            let mut id: HashMap<String, usize> = HashMap::new();
+            let mut par: Vec<usize> = vec![];
+            // per root: (ports on the net, lowest Rt joined so far)
+            let mut info: Vec<(usize, f64)> = vec![];
+            let is_port = |n: &str| sub.ports.iter().any(|p| &**p == n) || globals.iter().any(|g| g == n) || n == "0";
+            fn find(p: &mut [usize], mut x: usize) -> usize {
+                while p[x] != x {
+                    p[x] = p[p[x]];
+                    x = p[x];
+                }
+                x
+            }
+            let mut drop_: Vec<usize> = vec![];
+            for &i in &order {
+                let Elem::Strap { a, b, rt } = &sub.elems[i] else { continue };
+                let mut node = |n: &str, id: &mut HashMap<String, usize>| -> usize {
+                    *id.entry(n.to_string()).or_insert_with(|| {
+                        par.push(par.len());
+                        info.push((is_port(n) as usize, f64::INFINITY));
+                        par.len() - 1
+                    })
+                };
+                let (x, y) = (node(a, &mut id), node(b, &mut id));
+                let (rx, ry) = (find(&mut par, x), find(&mut par, y));
+                if rx == ry {
+                    continue;
+                }
+                let ports = info[rx].0 + info[ry].0;
+                if ports >= 3 {
+                    let low = info[rx].1.min(info[ry].1);
+                    if (low - *rt).abs() > 1e-12 * rt.abs().max(1e-30) {
+                        drop_.push(i);
+                        if dropped.0 == 0 {
+                            dropped.1 = name.clone();
+                        }
+                        dropped.0 += 1;
+                        continue;
+                    }
+                    if tied.0 == 0 {
+                        tied.1 = name.clone();
+                    }
+                    tied.0 += 1;
+                }
+                par[ry] = rx;
+                info[rx] = (ports, info[rx].1.min(info[ry].1).min(*rt));
+            }
+            drop_.sort_unstable();
+            for i in drop_.into_iter().rev() {
+                sub.elems.remove(i);
+            }
+        }
+        if dropped.0 > 0 {
+            self.warnings.push(format!(
+                "{} strap(s) in strap-only (EM / metal option) cells read as the unselected input of a selector (a lower-Rt strap already joins two ports there) and left open, e.g. in {}",
+                dropped.0, dropped.1
+            ));
+        }
+        if tied.0 > 0 {
+            self.warnings.push(format!(
+                "{} strap(s) in strap-only cells join a third port with the same Rt as the strap already there (selector or tie: cannot tell), kept closed, e.g. in {}",
+                tied.0, tied.1
+            ));
+        }
+    }
+
+    /// Warn about nets that are a MOS bulk but match no `supply =` rule (called
+    /// by [`parse_all`]). Such a net is read as a signal; if it is really a
+    /// supply under another name (a ground called `GND`, a shield or dummy
+    /// supply), every gate whose source sits on it loses that rail and the
+    /// clock stops there with no other sign. Structural only: the bulk terminal
+    /// is followed through instance ports up to the level where the net is not
+    /// a port (or the top), and counted per MOS written in the netlist.
+    pub fn bulk_warnings(&mut self, cfg: &Config) {
+        fn visit(lib: &Library, name: &str, memo: &mut HashMap<String, Vec<bool>>, depth: usize) -> Vec<bool> {
+            if let Some(v) = memo.get(name) {
+                return v.clone();
+            }
+            let Some(sub) = lib.subckts.get(name) else { return vec![] };
+            memo.insert(name.to_string(), vec![false; sub.ports.len()]);
+            let mut hit: std::collections::HashSet<&str> = Default::default();
+            for e in &sub.elems {
+                match e {
+                    Elem::Dev { kind: DevKind::Mos, nodes, .. } if nodes.len() == 4 => {
+                        hit.insert(&nodes[3]);
+                    }
+                    Elem::Inst { nodes, master, .. } if depth < 200 => {
+                        for (n, c) in nodes.iter().zip(visit(lib, master, memo, depth + 1)) {
+                            if c {
+                                hit.insert(n);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let v: Vec<bool> = sub.ports.iter().map(|p| hit.contains(&**p)).collect();
+            memo.insert(name.to_string(), v.clone());
+            v
+        }
+        let mut memo = HashMap::new();
+        for n in &self.order {
+            visit(self, n, &mut memo, 0);
+        }
+        let mut used: std::collections::HashSet<&str> = Default::default();
+        for e in self.subckts.values().flat_map(|s| s.elems.iter()).chain(self.top_elems.iter()) {
+            if let Elem::Inst { master, .. } = e {
+                used.insert(master);
+            }
+        }
+        // net name -> (MOS bulks + bulk ports of children, first place)
+        let mut found: std::collections::BTreeMap<String, (usize, String)> = Default::default();
+        let owners = self.order.iter().map(|n| (Some(n.as_str()), &self.subckts[n])).map(|(n, s)| (n, &s.elems, Some(&s.ports)));
+        let owners = owners.chain(std::iter::once((None, &self.top_elems, None)));
+        for (owner, elems, ports) in owners {
+            let root = owner.is_none_or(|o| !used.contains(o));
+            let mut add = |n: &Name, k: usize| {
+                if cfg.is_supply(n) || (!root && ports.is_some_and(|p| p.iter().any(|x| x == n))) {
+                    return;
+                }
+                let f = found.entry(n.to_string()).or_insert_with(|| (0, owner.unwrap_or("(top)").to_string()));
+                f.0 += k;
+            };
+            for e in elems {
+                match e {
+                    Elem::Dev { kind: DevKind::Mos, nodes, .. } if nodes.len() == 4 => add(&nodes[3], 1),
+                    Elem::Inst { nodes, master, .. } => {
+                        if let Some(v) = memo.get(&**master) {
+                            for (n, &c) in nodes.iter().zip(v) {
+                                if c {
+                                    add(n, 1);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if found.is_empty() {
+            return;
+        }
+        let mut v: Vec<(String, (usize, String))> = found.into_iter().collect();
+        v.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then_with(|| a.0.cmp(&b.0)));
+        let top: Vec<String> = v.iter().take(5).map(|(n, (k, o))| format!("{n} ({k} in {o})")).collect();
+        let more = if v.len() > 5 { ", ..." } else { "" };
+        self.warnings.push(format!(
+            "{} net(s) are MOS bulk terminals but match no `supply =` rule, so they are read as signals (if one is a supply under another name, add it to `supply =`: every gate whose source sits on it loses that rail): {}{more}",
+            v.len(),
+            top.join(", ")
         ));
     }
 
@@ -1515,22 +1690,11 @@ impl Library {
             }
             id
         };
-        // EM selector cell: only Rt straps -> keep the single lowest closed one
-        let strap_only = sub.elems.len() >= 2 && sub.elems.iter().all(|e| matches!(e, Elem::Strap { fixed: false, .. }));
-        let best = if strap_only {
-            sub.elems
-                .iter()
-                .enumerate()
-                .filter_map(|(i, e)| if let Elem::Strap { rt, .. } = e { (*rt < RT_OPEN).then_some((i, *rt)) } else { None })
-                .min_by(|x, y| x.1.total_cmp(&y.1))
-                .map(|(i, _)| i)
-        } else {
-            None
-        };
-        for (ei, e) in sub.elems.iter().enumerate() {
+        // (EM selector cells were reduced by `Library::resolve_selectors`)
+        for e in sub.elems.iter() {
             match e {
-                Elem::Strap { a, b, rt, .. } => {
-                    if *rt >= RT_OPEN || (strap_only && best != Some(ei)) {
+                Elem::Strap { a, b, rt } => {
+                    if *rt >= RT_OPEN {
                         continue;
                     }
                     let (x, y) = (get(f, names, a), get(f, names, b));
@@ -1928,8 +2092,10 @@ pub fn parse_all(texts: &[String], cfg: &Config) -> Result<Library, String> {
     lib.eval_sizes();
     lib.resolve_x_mos(cfg);
     lib.finish();
+    lib.resolve_selectors();
     lib.apply_cells(cfg);
     lib.thread_globals(cfg);
+    lib.bulk_warnings(cfg);
     Ok(lib)
 }
 
@@ -2267,7 +2433,7 @@ fn parse_line(line: &str, it: &mut Interner) -> Line {
                 }
                 let raw = main[1..].iter().find_map(|t| t.split_once('=').filter(|(k, _)| k.eq_ignore_ascii_case("rt")).map(|(_, v)| v)).unwrap_or("");
                 match parse_eng(raw) {
-                    Some(rt) => (Elem::Strap { a: it.get(nodes[0]), b: it.get(nodes[1]), rt, fixed: false }, None, 0),
+                    Some(rt) => (Elem::Strap { a: it.get(nodes[0]), b: it.get(nodes[1]), rt }, None, 0),
                     // an expression: a resistor, opened if it evaluates to 10T or more
                     None => (
                         Elem::Dev { name: it.get(toks[0]), kind: DevKind::Res, nodes: vec![it.get(nodes[0]), it.get(nodes[1])], w: 1.0, l: 1.0, model: it.get("") },
