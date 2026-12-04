@@ -37,14 +37,13 @@ Custom cell 규칙(`short` / `cut` / `switch`)은 맞는 master의 모든 instan
 Black box로 지정한 instance는 flatten하지 않습니다. 그 포트들은 influence-only 간선으로
 hub에 묶입니다 (PLL 도달성은 통과하고, loop를 만들지 않으며, clock을 전파하지 않음).
 
-Model 패턴이 P/N을 바로 정합니다. 구조 추론은 여전히 모든 소자에 대해 실행되어, 어떤 패턴에도
-맞지 않는 소자의 종류를 정하고 불일치를 보고합니다 (`model_mismatch`). `supply =` 규칙(기본 `V*`)에
-맞는 net은 예외 없이 supply입니다 (구조를 보고 신호로 바꾸지 않음). gate가 supply에 묶인 MOS는 그
-supply의 rail 값(high/low, P/N의 source·bulk로 쓰인 쪽으로 정함)으로 on/off를 정합니다. 그런 쓰임이
-없어 rail 값을 모르는 supply(gate에만 쓰인 VBIAS, VREF, VCTRL)에 묶이면 on도 off도 가정하지 않고 값
-모름으로 둡니다. 그런 net은 실행 시작에 경고 한 줄로 나열합니다 (`[netlist] warning: N supply net(s)
-drive MOS gates, but no source / bulk use decides ...`, `--hier`는 `[hier] warning:`과 `master/net`).
-Standard cell instance는 종류와 함께 기록합니다 (향후: 미리 계산한 요약과 기능 교차 확인).
+P / N은 model 규칙(`nmos` / `pmos`)으로만 정합니다. 어느 규칙에도 맞지 않는 MOS model이 있으면 정의 없는 cell과
+같이 분석 전에 멈추고 `# nmos = ..` / `# pmos = ..` 초안을 보여 줍니다 (`--allow-undefined`면 그 MOS는 on / off를 모르는
+X 소자). `supply =` 규칙(기본 `V*`)에 맞는 net은 예외 없이 supply입니다 (구조를 보고 신호로 바꾸지 않음). supply의
+rail 값은 bulk로만 정합니다: PMOS bulk에만 쓰이면 high, NMOS bulk에만 쓰이면 low, 둘 다이거나 어느 bulk에도 쓰이지 않으면
+값 모름. 값 모르는 supply가 gate / source / drain에 닿는 MOS는 X로 읽고, 그런 net은 실행 시작에 경고 한 줄로 나열합니다
+(`[netlist] warning: N supply net(s) are used by MOS, but are on no MOS bulk ...`, `--hier`는 `[hier] warning:`과
+`master/net`). Standard cell instance는 종류와 함께 기록합니다.
 
 Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집합을 따름):
 
@@ -55,18 +54,11 @@ Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집�
   정의되지 않은 master가 다른 대소문자로 하나만 정의돼 있으면 그것을 쓰고 경고합니다. net 이름은 대소문자를 구분합니다.
 - `X` 줄의 master: `/` 뒤(`/ INV`, `/INV`) 또는 마지막 토큰. `$PINS pin=net ...`이 있으면 pin 이름으로 연결합니다
   (빠진 port는 열린 net, 없는 pin 이름은 경고).
-- 크기: `M` 줄의 `W`, `L`, `M`(병렬 개수). `X` 줄의 `M=`은 그 아래 모든 MOS의 W에 곱합니다 (flatten할 때).
-  값은 접미사 있는 숫자(`1u`, `0.5um`, `2MEG`, `1e-6`)나 식입니다. 식(`W='2*wp'`, `W={k*wn}`, `max(..)`)은
-  `.PARAM` 값과 그 subckt의 parameter 기본값(`.SUBCKT INV a y wp=1u`, `PARAM: wp=1u`)으로 계산합니다.
-  instance 줄에서 준 parameter 값(`XI1 a y INV wn=0.2u wp=0.4u`, 부모 parameter로 쓴 식 `wn=kw` 포함)도 적용합니다.
-  그 값으로 크기(또는 그 master가 자식에게 넘기는 parameter 값)가 바뀌는 master는 값마다 변형을 하나 만들고
-  (`INV wn=2e-7 wp=4e-7`, 이름에 공백이 들어가 netlist 이름과 겹치지 않음) instance가 그 변형을 가리킵니다.
-  flat은 그 크기로 펼치고, `--hier`는 변형마다 한 번 분석합니다(`[in INV wn=...]`처럼 보임). 크기를 바꾸지 않는 값과
-  master가 선언하지 않은 key(`GEOMOD`, `nf_n` 등)는 무시합니다. 이름 규칙(`std_cell`, `blackbox`, `open`)과 amsplan의
-  master 출력은 원래 이름을 씁니다. 적용한 instance / 변형 수를 경고 한 줄로 알리고, 변형이 10만 개를 넘으면 나머지는
-  기본값으로 두고 경고합니다. **이전에는** 적용하지 않아 강도 비교(keeper 대 write)가 틀릴 수 있었습니다.
-  계산할 수 없는 크기는 1로 읽고 경고합니다. `W`가 없고 `nfin`이 있으면 `W = nfin × nf`(fin 개수 단위)로 읽고 경고합니다.
-  `=` 앞뒤의 공백(`W = 1u`)도 됩니다.
+- 크기: `M` 줄의 `W`, `L`, `M`(병렬 개수), `X` 줄의 `M=`을 읽어 기록하지만 **판정에는 쓰지 않습니다** (모든 MOS는 같은
+  세기). 값은 접미사 있는 숫자(`1u`, `0.5um`, `2MEG`, `1e-6`)나 식(`W='2*wp'`, `W={k*wn}`, `max(..)`)이고, `.PARAM` 값과
+  subckt parameter 기본값(`.SUBCKT INV a y wp=1u`, `PARAM: wp=1u`)으로 계산합니다. 계산한 값을 쓰는 곳은 저항값(10T 판정,
+  `switch` 규칙)과 amsplan 출력입니다. instance 줄의 크기 parameter로 변형을 만들지 않습니다 (master 하나로 분석).
+  계산할 수 없는 값은 경고하고, 저항값이면 short로 읽습니다. `=` 앞뒤의 공백(`W = 1u`)도 됩니다.
 - 노드 `0`은 SPICE ground입니다: 모든 층에서 같은 net이고 supply로 봅니다.
 - `.GLOBAL` net 중 supply 이름이 아닌 것(global clock 등)을 subckt 안에서 port 없이 쓰면, 그 net을 그 subckt와
   위의 모든 subckt에 port로 덧붙여 계층을 따라 넘깁니다 (연결은 같음; `--hier`도 연결이 끊기지 않음; 경고로 알림).
@@ -98,34 +90,29 @@ Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집�
 - 같은 방식으로 `res` / `cap` 규칙에 맞는 `X` 줄(노드 2개, 또는 3번째가 substrate인 3개, 위치로 연결)은 앞의 두
   노드 사이 저항 / 커패시터입니다 (`XR1 a b rppoly l=..`). 규칙이 없으면 정의 없는 master로 목록에 올라 실행이
   멈춥니다 (위). 한 master가 여러 규칙에 맞으면 경고하고 instance로 둡니다.
-- 커패시터는 net이 떠 있을 수 있을 때만(loop filter, dynamic node) 그 net을 analog로 만듭니다;
-  복원되는 logic net(latch 노드, clock 선)에 붙은 cap은 loop를 끊지 않습니다.
+- 커패시터는 읽어서 기록하지만 판정에는 쓰지 않습니다 (AC 결합 pulse는 찾지 않음).
 
-처리 단계 (`src/circuit.rs`, `src/analysis.rs`의 모듈 문서 참고):
+처리 단계 (규칙 R1~R8은 저장소 README "탐지 규칙과 한계"; `src/circuit.rs`, `src/analysis.rs`의 모듈 문서):
 
-1. P/N 극성: model 규칙이 있으면 그것으로, 없으면 토폴로지로 정합니다: 같은 bulk = 같은 종류;
-   상보 쌍(같은 gate, 다른 supply rail) = 반대 종류 (parity가 있는 union-find). 절대 방향
-   (어느 쪽이 P인지)은 W/L 투표로 정하며, 보고되는 phase에만 영향이 있고 loop parity에는 영향이 없습니다.
-2. 각 `V*` net의 rail 값(high/low)을 그 net을 쓰는 소자의 극성으로 정합니다.
-3. Channel-connected component(CCC)와 비율 강도(W/L)를 쓰는 switch-level 평가.
-4. CCC별 진리표 -> 부호 있는 net 그래프 (pos / neg / binate / weak / opaque).
-5. Logic 간선 위의 거친 SCC (analog 노드에서 나가는 간선은 끊음: RC 노드, cap, diode, opaque CCC),
-   반전 parity, 정확한 window 검사 (모든 입력 x 모든 초기 상태):
-   Comb (가짜 loop, level shifter) / Memory / Oscillates.
-6. TOP clock에서 root + phase와 함께 clock 전파. 각 CCC를 지날 때 같은 root의 phase를 아는
-   clock은 모두 함께 바뀌고(CK와 CKB), 다른 입력은 모든 값을 가집니다 (inverter로 만든
-   EN/ENB 쌍은 상보 관계를 유지). 어떤 입력 설정에서 root 0과 1일 때 다른 값으로 구동되는
-   출력은 clock 성격입니다: CK를 data로, 별도 enable을 가진 tri-state driver는 gated clock
-   (phase 알려짐)이고, CK를 select로 쓰는 mux는 phase를 모르는 clock 성격입니다. 규칙:
-   clock 성격 입력이 clock 성격 출력을 만들면 그 출력은 clock 성격이며, storage까지 어떤
-   logic이든 통과합니다 (latch가 경계). Precharge / domino 노드는 clock과 함께 펄스하므로
-   역시 clock 성격이고, 떠 있으며 margin에 민감하므로 `dynamic`으로 표시합니다 (tri-state
-   clock driver도 마찬가지). TOP clock에서 도달하는 oscillator는 생성된 root(PLL)가 되고,
-   자율적으로 clock되는 상태 loop는 divider root가 됩니다.
-7. Storage SCC를 clock phase 조건으로 latch core로 나누고 분류합니다:
-   TransparentLatch (transparent phase 포함), ClockedRegenerative, Keeper, UnclockedBistable.
-   약한 keeper가 있는 loop도 hold phase에서 loop가 닫히면 TransparentLatch입니다 (pulsed half
-   latch). Domino처럼 precharge phase에 loop가 끊기면 Keeper로 남습니다.
+1. 읽기(R1)와 rail 값(R2): 위.
+2. Channel-connected component(CCC)와 switch-level 평가(R3): 모든 MOS와 10T 미만 저항은 같은 세기의 switch이고,
+   서로 다른 값이 싸우면 X입니다. 값은 0 / 1 / X / Z.
+3. CCC별 진리표(입력 14개까지) -> 부호 있는 net 그래프 (pos / neg / binate / opaque).
+4. Loop(R4): net 그래프의 SCC. cycle parity로 짝수(저장 후보) / 홀수 / 혼합을 표시하고, 저장 후보는 clock 위상별로
+   나눈 core로 latch 여부를 봅니다.
+5. Clock 전파(R5): TOP clock에서 root + phase와 함께 (TOP clock net 자체는 출력 driver 등 다른 clock이 구동해도 그 root로 고정). 각 CCC에서 같은 root의 phase를 아는 clock은 모두 함께 바뀌고
+   (CK와 CKB), 다른 입력은 모든 값을 가집니다 (inverter로 만든 EN/ENB 쌍은 상보 관계 유지). 어떤 입력 값에서 root 0과
+   1일 때 다른 값으로 구동되는 출력은 clock입니다. 입력이 모두 한 `src`의 clock이면 X도 오가는 것으로 봅니다.
+   clock마다 `src`(root에서 오는 길에 다른 입력이 처음 섞인 net)를 함께 넘깁니다. Precharge / domino 노드처럼 떠
+   있을 수 있는 clock net은 `dynamic`으로 표시합니다.
+6. Loop 시뮬레이션(R5 / R6): clock이 들어가는 loop마다 root별로 그 clock 입력을 함께 12주기 움직이고, 나머지 입력은
+   모든 값(12개까지), 초기값은 모두 0과 모두 1에서 돌립니다. 마지막 8주기에서 loop net이 반주기마다 바뀌면 clock을
+   따라감, 2 / 3 / 4 주기마다 반복하면 분주기(`DIVn` root), X나 불규칙 / 안정되지 않음은 입력이 clock뿐일 때만 따라감
+   (위상 모름)입니다. 입력이 clock뿐이고 따라가면 pass 단(LS)이라 저장이 아니며 clock이 지나갑니다. 안정되지 않는 loop는
+   발진기로 경고합니다(R4, root로 쓰지 않음). 시뮬레이션하지 못하는 loop(R8)는 들어오는 root를 위상 모름으로 넘기고
+   `undecided_loop`입니다.
+7. Latch 분류(R6): 저장 core에 clock이 들어가면 latch. data가 한 위상에서 저장 net을 정하고 다른 위상에서 loop가
+   닫히면 `TransparentLatch`(transparent 위상 포함), 그 밖은 `ClockedOther`, clock이 없으면 `UnclockedBistable`.
 8. 동적 latch (`Report::dyn_latches`): loop가 없는 CCC 출력 중, 한 clock phase에서는 모든
    data 값에 대해 떠 있고(hold) 다른 phase에서는 data를 따라가는 net입니다 (동적 TG / C2MOS
    latch, TSPC). Precharge된 입력은 clock만으로 상수가 되면 phase마다 대입합니다. latch 목록에
@@ -144,22 +131,14 @@ Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집�
   instance가 하나 더 열리는 수정에서는 큰 라운드가 한 번 더 돌아 오히려 느렸습니다).
 - Parse는 netlist를 약 1 MB 단위로 나눠 모든 core에서 token화하고 순서대로 합칩니다 (결과는
   순차 parse와 같음, `cdl::tests`).
-- Loop window 검사는 window 모양으로 memo합니다 (같은 latch는 한 번만 시뮬레이션).
-- 모드에 따라 바뀌는 loop: clock이 닿지 않는 정적 입력(극성 / 모드 pin)의 어떤 값에서는 상태를
-  유지하지만 다른 값에서는 안정되지 않는 loop(짝수로 확실하지 않은 것)는 storage가 아니라
-  oscillator(가능한 clock root)로 봅니다. 예: self-reset one-shot의 delay chain에 XOR(r, POL)이
-  있으면 POL=1에서 one-shot, POL=0에서 dynamic latch. report에
-  `(mode: holds state only for some static input values)`로 표시됩니다.
+- Loop 시뮬레이션은 loop마다 window clock 입력 값으로 memo합니다 (clock이 바뀐 loop만 다시 돌림).
 - 출력: `--latches out.jsonl`은 clock되는 latch마다 레코드 하나를 줍니다: `ctrl` (net, root,
   inverted), `data`, `storage`, `out`, `class`, `transparent_when`, `samples_clock`, `divider`,
   `review`.
-- `review`: 검토가 필요한 이유 코드 목록 (비어 있으면 확신). `dynamic_ctrl` (ctrl이 floating 가능: precharge 노드 /
-  tri-state clock driver), `sampled_loop` (window가 커서 샘플링했고 기억 증거는 못 찾았지만 TOP clock이 닿는 카운터로 본 loop; 샘플링에서 기억 증거를 찾은 latch에는 붙지 않음), `undetermined_loop`,
-  `dynamic_storage` (feedback 없는 charge 저장), `samples_clock`. pulsefind와 같은 코드를 씁니다.
-  저신뢰 후보(확정할 수 없지만 빠뜨리지 않으려고 내는 레코드)에는 `opaque_ccc` (opaque CCC 안의 cross-coupled 쌍),
-  `keeper_half_latch` (clock되는 domino keeper 노드, class `KeeperHalfLatch`), `blackbox_clock` (root `BBOX_<net>`:
-  clock 입력이 있는 black box의 구동원 없는 출력), `ac_coupled_clock` (root `ACPULSE_<net>`: clock에 capacitor로
-  결합된 노드)이 붙습니다. 자세한 기준은 저장소 README의 "탐지 범위와 한계".
+- `review`: 검토가 필요한 이유 코드 목록 (비어 있으면 확신). `undecided_loop` (R8: 시뮬레이션하지 않은 loop),
+  `opaque_ccc` (표 없는 CCC 안의 cross-coupled 쌍, 구조로만 찾음), `dynamic_storage` (feedback 없는 charge 저장),
+  `samples_clock` (data 입력이 다른 root의 clock), `blackbox_clock` (root `BBOX_<net>`: clock 입력이 있는 black box의
+  구동원 없는 출력). pulsefind와 같은 코드를 씁니다. 자세한 기준은 저장소 README의 "탐지 규칙과 한계".
 
 ## `--cone`: clock cone만 flatten
 
@@ -200,7 +179,7 @@ red-team 70개 사례 전부에서 `--cone`이 full flatten과 같은 latch를 �
 
 한계: 분석 자체는 incremental이 아님 (위 cache 항목), 큰 cell(소자 256개 초과)을 지나는 loop의
 극성은 따라가지 않음 (`open =` 규칙 사용), CCC 진리표는 전수 계산 (입력 <= 14개),
-window 검사는 입력 <= 12개 / loop net <= 10개. MSRV 1.88; 의존성 하나 (`regex`, MSRV 1.65).
+loop 시뮬레이션은 고정 입력 <= 12개 / loop net <= 64개 (R8). MSRV 1.88; 의존성 하나 (`regex`, MSRV 1.65).
 
 ## `--hier`: subckt별 분석, instance마다 재사용 (full chip 권장)
 

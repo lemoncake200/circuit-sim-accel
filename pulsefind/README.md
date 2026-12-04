@@ -43,8 +43,7 @@ cargo test
    root 값에서 도통하면, 그 값에서 transparent한 latch로 보고합니다.
 5. **review 태그**: pulse는 latch에 닿을 때만 의미가 있으므로, 애매한 경우는 따로 보고하지 않고
    해당 latch 레코드의 `review` 목록에 붙입니다 (비어 있으면 깨끗한 latch):
-   - `dynamic_ctrl`: ctrl이 precharge/tri-state 노드.
-   - `sampled_loop`: latch loop가 커서 샘플링했고 기억 증거는 못 찾았지만 카운터로 본 loop (샘플링에서 기억 증거를 찾은 latch에는 붙지 않음).
+   - `undecided_loop`: latch loop가 너무 커서 시뮬레이션하지 못함 (R8).
    - `from_data_net`: data net에서 만든 pulse.
    - pulse가 특정 side 입력 조건에서만 생기는 것(gated)과 폭(단 수)은 latch 검토 사유가 아니라
      root record의 정보로만 둡니다 (목표는 어느 latch가 clock / pulse로 제어되는가이고, 언제
@@ -56,7 +55,7 @@ cargo test
      생기는 hazard).
    - `unclassified_odd_loop`는 clock이 닿지만 너무 커서 pulse / 발진을 확인하지 못한 홀수 loop에도 붙습니다.
      이 loop는 버리지 않고 `ODDLOOPk` root로 만들어 뒤 latch를 저신뢰 후보로 냅니다.
-   - 저신뢰 후보 코드 `opaque_ccc`, `keeper_half_latch`, `blackbox_clock`, `ac_coupled_clock`은 latchfind와 같습니다
+   - 저신뢰 후보 코드 `opaque_ccc`, `blackbox_clock`은 latchfind와 같습니다
      ([latchfind/README.md](../latchfind/README.md)).
 
 ## `--hier`: full chip (subckt별 분석, instance마다 재사용)
@@ -125,7 +124,9 @@ pulsefind chip.cdl --top TOP --clock CK --clock WCK --hier --timing > out.jsonl
 시험 netlist 10개(latch가 있는 모든 경우)에서 flat과 같은 latch / ctrl / input, 같은 종류의
 root를 찾습니다 (`tests/hier.rs`; ATD는 `--hier-open-all`에서).
 
-측정 (2026-12-02, 이 컨테이너 4 core, release; 생성기는 `benches/`):
+측정 (2026-12-02, 이 컨테이너 4 core, release; 생성기는 `benches/`).
+생성기 netlist의 MOS model은 `pch` / `nch`이므로 rules 파일에 `nmos = nch.*`, `pmos = pch.*`가
+필요합니다 (R1: model 규칙에 맞지 않는 MOS가 있으면 실행이 멈춤):
 
 | netlist | flat | `--hier` |
 | --- | --- | --- |
@@ -158,10 +159,10 @@ Net 이름은 flat 이름입니다 (각 net의 가장 위쪽 이름, instance �
 
 ## 한계
 
-- Pulse 폭은 ps가 아니라 단 수입니다; 짧은 펄스가 살아남는지는 W/L이나 시뮬레이션이 필요합니다.
+- Pulse 폭은 ps가 아니라 단 수입니다; 짧은 펄스가 살아남는지는 시뮬레이션이 필요합니다 (소자 크기는 보지 않음, R3).
 - Flat 실행: buffer tree 위의 latch instance 400개에 약 0.34초 (driver 하나가 latch 8개를
   구동해도 모두 찾음, latchfind가 static gate 출력에서 CCC를 자르기 때문).
-- Domino/precharge 노드로 만든 펄스는 pulse로 판정하지 않습니다 (그런 ctrl은 `dynamic_ctrl`로
-  표시). 지연 경로 안의 loop(Schmitt)와 RC 등 analog 지연 소자로 만든 펄스도 다루지 않습니다.
+- Domino/precharge 노드로 만든 펄스는 pulse로 판정하지 않습니다. 지연 경로 안의 loop(Schmitt), ratioed
+  소자의 싸움(X, R3), RC 등 analog 지연 소자(capacitor는 무시, R3)로 만든 펄스도 다루지 않습니다.
 - 진리표가 없는 큰 CCC, 입력이 4개를 넘는 side logic CCC, 6개를 넘는 side 입력은 크기 제한으로
   끊깁니다 (`size_limited`).

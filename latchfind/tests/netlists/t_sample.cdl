@@ -1,0 +1,18 @@
+* Clocks as latch data (R5 / R6).
+* XP: phase detector of one root: CK samples its own delayed copy (CK -> 4
+*     inverters -> ckd): same root, fixed phase: the output is a constant,
+*     not a clock, and the latch is a latch of CK.
+* XS: CK samples CK2, another root: the output follows CK2 (a clock), and
+*     the latch is still a latch of CK.
+.SUBCKT TOP CK CK2 QP QS VDD VSS
+XB1 CK ckb VDD VSS INV
+XB2 ckb ckbuf VDD VSS INV
+XD1 CK d1 VDD VSS INV
+XD2 d1 d2 VDD VSS INV
+XD3 d2 d3 VDD VSS INV
+XD4 d3 ckd VDD VSS INV
+XP ckd QP ckbuf ckb VDD VSS TGLAT
+XC CK2 c2b VDD VSS INV
+XC2 c2b c2 VDD VSS INV
+XS c2 QS ckbuf ckb VDD VSS TGLAT
+.ENDS

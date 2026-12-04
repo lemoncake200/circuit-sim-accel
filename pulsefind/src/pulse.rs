@@ -528,7 +528,7 @@ impl<'a> Detector<'a> {
         for (li, l) in self.rep.loops.iter().enumerate() {
             let touches_clock = l.nets.iter().any(|n| self.is_clock(*n) || self.rep.reach_top[*n as usize]);
             let (even, odd, complete) = cycle_parities(ckt, self.rep, li);
-            if !odd || l.counter || l.divider {
+            if !odd || l.divider {
                 continue; // storage (incl. clocked counters / dividers): latchfind's business
             }
             let in_loop: HashSet<u32> = l.nets.iter().copied().collect();

@@ -2,6 +2,14 @@
 //! flat and `--hier`, and `res` rules for `X` resistors.
 use latchfind::{analysis, cache::CccCache, cdl, circuit::Circuit, cone::ConeState, config::Config, hier::Hier, latches};
 
+/// The test netlists name their MOS models `nch*` / `pch*`: P / N comes only
+/// from these model rules (sizes are never used).
+#[allow(dead_code)]
+fn models_parse(extra: &str) -> Result<Config, String> {
+    Config::parse(&format!("nmos = nch.*\npmos = pch.*\n{extra}"))
+}
+
+
 /// A resistor switch cell (X resistors of an undefined model) in the clock path.
 const RSW: &str = "\
 .SUBCKT RSW t1 t2 t3
@@ -40,7 +48,7 @@ XL dd Q ckbuf ckb VDD VSS TGLAT
 fn run(net: &str, rules: &str) -> ((usize, Vec<String>), (usize, Vec<String>)) {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
     let texts = vec![std::fs::read_to_string(format!("{dir}cells.cdl")).unwrap(), net.to_string()];
-    let cfg = Config::parse(rules).unwrap();
+    let cfg = models_parse(rules).unwrap();
     let clocks = vec!["CK".to_string()];
     let lib = cdl::parse_all(&texts, &cfg).unwrap();
     let ckt = Circuit::build(lib.flatten(Some("TOP"), &cfg).unwrap(), &cfg);

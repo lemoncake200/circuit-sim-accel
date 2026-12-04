@@ -1,46 +1,46 @@
 * Synthetic cell library. ALL MOS use the same model name "m0": the tool must
 * infer P/N from topology only. Subckt/instance names are never read by analysis.
 .SUBCKT INV a y VDD VSS
-MP y a VDD VDD m0 W=2u L=0.1u
-MN y a VSS VSS m0 W=1u L=0.1u
+MP y a VDD VDD pch W=2u L=0.1u
+MN y a VSS VSS nch W=1u L=0.1u
 .ENDS
 .SUBCKT NAND2 a b y VDD VSS
-MP1 y a VDD VDD m0 W=2u L=0.1u
-MP2 y b VDD VDD m0 W=2u L=0.1u
-MN1 y a x VSS m0 W=1u L=0.1u
-MN2 x b VSS VSS m0 W=1u L=0.1u
+MP1 y a VDD VDD pch W=2u L=0.1u
+MP2 y b VDD VDD pch W=2u L=0.1u
+MN1 y a x VSS nch W=1u L=0.1u
+MN2 x b VSS VSS nch W=1u L=0.1u
 .ENDS
 * TG latch, transparent when ck=1 (ckb = !ck): TG in, inverter, clocked-inverter feedback
 .SUBCKT TGLAT d q ck ckb VDD VSS
-MN1 d ck n1 VSS m0 W=1u L=0.1u
-MP1 d ckb n1 VDD m0 W=2u L=0.1u
+MN1 d ck n1 VSS nch W=1u L=0.1u
+MP1 d ckb n1 VDD pch W=2u L=0.1u
 XI1 n1 n2 VDD VSS INV
-MP2 p1 n2 VDD VDD m0 W=2u L=0.1u
-MP3 n1 ck p1 VDD m0 W=2u L=0.1u
-MN3 n1 ckb s1 VSS m0 W=1u L=0.1u
-MN2 s1 n2 VSS VSS m0 W=1u L=0.1u
+MP2 p1 n2 VDD VDD pch W=2u L=0.1u
+MP3 n1 ck p1 VDD pch W=2u L=0.1u
+MN3 n1 ckb s1 VSS nch W=1u L=0.1u
+MN2 s1 n2 VSS VSS nch W=1u L=0.1u
 XI2 n2 q VDD VSS INV
 .ENDS
 * C2MOS latch, transparent when ck=1: clocked inverter in, clocked inverter feedback
 .SUBCKT C2LAT d q ck ckb VDD VSS
-MPa pa d VDD VDD m0 W=2u L=0.1u
-MPb n1 ckb pa VDD m0 W=2u L=0.1u
-MNb n1 ck na VSS m0 W=1u L=0.1u
-MNa na d VSS VSS m0 W=1u L=0.1u
+MPa pa d VDD VDD pch W=2u L=0.1u
+MPb n1 ckb pa VDD pch W=2u L=0.1u
+MNb n1 ck na VSS nch W=1u L=0.1u
+MNa na d VSS VSS nch W=1u L=0.1u
 XI1 n1 n2 VDD VSS INV
-MP2 p1 n2 VDD VDD m0 W=2u L=0.1u
-MP3 n1 ck p1 VDD m0 W=2u L=0.1u
-MN3 n1 ckb s1 VSS m0 W=1u L=0.1u
-MN2 s1 n2 VSS VSS m0 W=1u L=0.1u
+MP2 p1 n2 VDD VDD pch W=2u L=0.1u
+MP3 n1 ck p1 VDD pch W=2u L=0.1u
+MN3 n1 ckb s1 VSS nch W=1u L=0.1u
+MN2 s1 n2 VSS VSS nch W=1u L=0.1u
 XI2 n2 q VDD VSS INV
 .ENDS
 * Jam latch: strong TG input overpowers a weak static feedback inverter
 .SUBCKT JAMLAT d q ck ckb VDD VSS
-MN1 d ck n1 VSS m0 W=1u L=0.1u
-MP1 d ckb n1 VDD m0 W=2u L=0.1u
+MN1 d ck n1 VSS nch W=1u L=0.1u
+MP1 d ckb n1 VDD pch W=2u L=0.1u
 XI1 n1 n2 VDD VSS INV
-MPw n1 n2 VDD VDD m0 W=0.2u L=0.2u
-MNw n1 n2 VSS VSS m0 W=0.1u L=0.2u
+MPw n1 n2 VDD VDD pch W=0.2u L=0.2u
+MNw n1 n2 VSS VSS nch W=0.1u L=0.2u
 XI2 n2 q VDD VSS INV
 .ENDS
 * Master-slave DFF, rising edge: master transparent ck=0, slave transparent ck=1
@@ -52,7 +52,7 @@ XS qm q cki ckb VDD VSS TGLAT
 .ENDS
 * current-starved inverter (VCO stage), ctl = analog control
 .SUBCKT CSINV a y ctl VDD VSS
-MP y a VDD VDD m0 W=2u L=0.1u
-MN y a m VSS m0 W=1u L=0.1u
-MNc m ctl VSS VSS m0 W=1u L=0.1u
+MP y a VDD VDD pch W=2u L=0.1u
+MN y a m VSS nch W=1u L=0.1u
+MNc m ctl VSS VSS nch W=1u L=0.1u
 .ENDS

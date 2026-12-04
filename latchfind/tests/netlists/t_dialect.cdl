@@ -9,7 +9,7 @@ XR2 a b EMR Rt=1
 XL0 d<0> q<0> ck ckb VDD VSS TGLAT   $ bit 0
 XL1 d<1> q<1> ck ckb VDD VSS TGLAT
 * decoupling-style MOS cap and an explicit cap on the storage nodes
-MC0 VSS XL0/n1 VSS VSS m0 w=1u l=1u
+MC0 VSS XL0/n1 VSS VSS nch w=1u l=1u
 .ENDS
 .SUBCKT TOP CK DIN<1:0> Q<1:0> VDD VSS
 XB1 CK ckb VDD VSS INV

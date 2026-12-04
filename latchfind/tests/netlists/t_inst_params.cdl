@@ -1,18 +1,17 @@
-* Gates sized by instance parameters (`XK1 n1 n2 VDD VSS PINV WN=0.2u WP=0.2u`).
-* The jam latch keeper is a weak PINV only through those values; with the
-* master defaults (WN=2u WP=4u) the keeper beat the clocked write stack and
-* the latch came out as ClockedOther with no root / phase.
+* Jam latches whose keepers carry instance size parameters (WN= / WP=).
+* Sizes are not used: the write against the keeper is X, the latch is a
+* clocked latch of CK with its transparent phase unknown.
 .SUBCKT PINV A Y VDD VSS WN=2u WP=4u
-MP Y A VDD VDD m0 W=WP L=0.1u
-MN Y A VSS VSS m0 W=WN L=0.1u
+MP Y A VDD VDD pch W=WP L=0.1u
+MN Y A VSS VSS nch W=WN L=0.1u
 .ENDS
 .SUBCKT JAMP CK D DB Q VDD VSS KW=0.2u
 XK1 n1 n2 VDD VSS PINV WN=KW WP=KW
 XK2 n2 n1 VDD VSS PINV WN=KW WP=KW
-MW1 n1 CK a1 VSS m0 W=1u L=0.1u
-MD1 a1 D VSS VSS m0 W=1u L=0.1u
-MW2 n2 CK a2 VSS m0 W=1u L=0.1u
-MD2 a2 DB VSS VSS m0 W=1u L=0.1u
+MW1 n1 CK a1 VSS nch W=1u L=0.1u
+MD1 a1 D VSS VSS nch W=1u L=0.1u
+MW2 n2 CK a2 VSS nch W=1u L=0.1u
+MD2 a2 DB VSS VSS nch W=1u L=0.1u
 XO n2 Q VDD VSS PINV
 .ENDS
 .SUBCKT TOP CK D DB Q1 Q2 VDD VSS

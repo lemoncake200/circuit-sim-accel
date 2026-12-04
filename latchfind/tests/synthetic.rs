@@ -1,11 +1,19 @@
 //! Synthetic netlists that exercise the topology-only recognition.
-//! Every MOS uses the same model name ("m0"); net names are only used here,
-//! in the test, to look up results.
-use latchfind::analysis::{analyze, CoreClass, Report, Verdict};
+//! MOS models are `nch*` / `pch*` (P / N from the model rules only); net
+//! names are only used here, in the test, to look up results.
+use latchfind::analysis::{analyze, CoreClass, Report};
 use latchfind::{cdl, circuit::Circuit, config::Config};
 
+/// The test netlists name their MOS models `nch*` / `pch*`: P / N comes only
+/// from these model rules (sizes are never used).
+#[allow(dead_code)]
+fn models_parse(extra: &str) -> Result<Config, String> {
+    Config::parse(&format!("nmos = nch.*\npmos = pch.*\n{extra}"))
+}
+
+
 fn run(case: &str, clocks: &[&str]) -> (Circuit, Report) {
-    run_cfg(case, clocks, &Config::default())
+    run_cfg(case, clocks, &models_parse("").unwrap())
 }
 
 fn run_cfg(case: &str, clocks: &[&str], cfg: &Config) -> (Circuit, Report) {
@@ -18,8 +26,7 @@ fn run_cfg(case: &str, clocks: &[&str], cfg: &Config) -> (Circuit, Report) {
     let ckt = Circuit::build(flat, cfg);
     let clocks: Vec<String> = clocks.iter().map(|s| s.to_string()).collect();
     let rep = analyze(&ckt, &clocks).unwrap();
-    assert_eq!(ckt.typing.conflicts, 0);
-    assert_eq!(ckt.typing.typed, ckt.typing.mos, "all MOS typed without model names");
+    assert_eq!(ckt.typing.typed, ckt.typing.mos, "all MOS typed by the model rules");
     (ckt, rep)
 }
 
@@ -38,10 +45,23 @@ fn tg_latch() {
 }
 
 #[test]
+fn top_clock_keeps_its_root() {
+    // a TOP clock is its own root even where another clock drives the same
+    // net (a bidirectional pad written by the output driver)
+    let (c, r) = run("t_bidir_pad", &["DQS", "OCK"]);
+    assert_eq!(latch(&c, &r, "XL/n1"), ("DQS".into(), true));
+}
+
+#[test]
 fn c2mos_and_jam_latch() {
     let (c, r) = run("t_c2lat", &["CK"]);
     assert_eq!(latch(&c, &r, "XL/n1"), ("CK".into(), true));
-    assert_eq!(latch(&c, &r, "XJ/n1"), ("CK".into(), false)); // clocks swapped
+    // jam latch: the write fights the keeper (X, sizes decide nothing): a
+    // clocked latch whose transparent phase is not known
+    let (_, j) = r.core_of(&c, "XJ/n1").unwrap();
+    let j = j.unwrap();
+    assert_eq!(j.class, CoreClass::ClockedOther);
+    assert!(!j.clock_inputs.is_empty());
 }
 
 #[test]
@@ -64,31 +84,38 @@ fn sr_latch_unclocked() {
 
 #[test]
 fn pll_generated_clock() {
+    // R4: an oscillator (the VCO ring) is never a clock root, only warned;
+    // the latch it clocks is found when one of its nets is given as --clock
     let (c, r) = run("t_pll", &["CK"]);
     let (osc, _) = r.core_of(&c, "s1").unwrap();
     assert!(osc.oscillator && osc.osc_from_top);
     let (free, _) = r.core_of(&c, "r1").unwrap();
     assert!(free.oscillator && !free.osc_from_top);
-    assert!(latch(&c, &r, "XL/n1").0.starts_with("OSC"));
+    assert_eq!(r.free_oscillators().len(), 2);
+    assert_eq!(r.core_of(&c, "XL/n1").unwrap().1.unwrap().class, CoreClass::UnclockedBistable);
     assert_eq!(latch(&c, &r, "XP/n1"), ("CK".into(), true));
+    let (c, r) = run("t_pll", &["CK", "s3"]);
+    assert_eq!(latch(&c, &r, "XL/n1").0, "s3");
 }
 
 #[test]
 fn pll_with_feedback_loop() {
+    // the whole PLL is one loop; it does not settle with CK held (the VCO):
+    // warned as an oscillator, and the phase detector is a latch of CK
     let (c, r) = run("t_pll_fb", &["CK"]);
     let (osc, _) = r.core_of(&c, "s1").unwrap();
-    assert!(osc.oscillator && osc.osc_from_top && osc.nets.len() == 3);
-    assert!(latch(&c, &r, "XL/n1").0.starts_with("OSC"));
-    assert!(r.core_of(&c, "XF/XM/n1").unwrap().0.divider);
-    let (_, pd) = r.core_of(&c, "XP/n1").unwrap();
-    assert!(pd.unwrap().samples_clock, "phase-detector latch samples a clock");
+    assert!(osc.oscillator);
+    assert_eq!(latch(&c, &r, "XP/n1"), ("CK".into(), true));
 }
 
 #[test]
-fn domino_keeper_is_not_a_latch() {
+fn domino_keeper_is_a_latch() {
+    // R6: an even loop (inverter + keeper) a clock enters, with data: a latch
+    // (the data must hold while the clock evaluates)
     let (c, r) = run("t_domino", &["CK"]);
-    let (_, core) = r.core_of(&c, "dn").unwrap();
-    assert_eq!(core.unwrap().class, CoreClass::Keeper { clocked: true });
+    let (l, core) = r.core_of(&c, "dn").unwrap();
+    assert!(l.storage());
+    assert!(!core.unwrap().clock_inputs.is_empty());
 }
 
 #[test]
@@ -100,9 +127,15 @@ fn sense_amp_is_clocked_storage() {
 #[test]
 fn level_shifter_is_transparent_for_clock() {
     let (c, r) = run("t_ls", &["CK"]);
+    // R6: the level shifter's inputs are CK's clocks only and it follows them
+    // (its fight is X: sizes decide nothing): a pass stage, not a latch
     let (ls, _) = r.core_of(&c, "a").unwrap();
-    assert_eq!(ls.verdict, Verdict::Comb);
-    assert_eq!(latch(&c, &r, "XL/n1"), ("CK".into(), true));
+    assert!(ls.pass && !ls.storage(), "{ls:?}");
+    let recs = latchfind::latches::latches(&c, &r, false);
+    assert_eq!(recs.len(), 1, "only the latch behind the level shifter");
+    assert_eq!(rec_names(&c, &recs[0].storage), ["XL/n1", "XL/n2"]);
+    assert_eq!(recs[0].root.map(|x| r.roots[x].as_str()), None);
+    assert!(recs[0].ctrl.iter().all(|x| x.root.map(|k| r.roots[k].as_str()) == Some("CK")));
 }
 
 #[test]
@@ -120,27 +153,26 @@ fn v_net_is_always_a_supply() {
 }
 
 #[test]
-fn model_patterns_fix_orientation() {
-    // without rules: structure still finds the latch, but W/L sizing is misleading,
-    // so the absolute phase comes out flipped
-    let (c, r) = run("t_models", &["CK"]);
-    assert_eq!(latch(&c, &r, "XL/n1"), ("CK".into(), false));
-    // with model-name rules: correct phase, no disagreement with structure's polarity classes
+fn model_rules_decide_polarity() {
+    // P / N come only from the model rules: without them nothing is typed
+    let (c, _) = {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
+        let texts = vec![
+            std::fs::read_to_string(format!("{dir}cells.cdl")).unwrap(),
+            std::fs::read_to_string(format!("{dir}t_models.cdl")).unwrap(),
+        ];
+        let cfg = Config::default();
+        let flat = cdl::load(&texts, Some("TOP"), &cfg).unwrap();
+        let ckt = Circuit::build(flat, &cfg);
+        let rep = analyze(&ckt, &["CK".to_string()]).unwrap();
+        (ckt, rep)
+    };
+    assert_eq!(c.typing.typed, 0);
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
-    let cfg = Config::parse(&std::fs::read_to_string(format!("{dir}rules.cfg")).unwrap()).unwrap();
+    let cfg = models_parse(&std::fs::read_to_string(format!("{dir}rules.cfg")).unwrap()).unwrap();
     let (c, r) = run_cfg("t_models", &["CK"], &cfg);
     assert_eq!(latch(&c, &r, "XL/n1"), ("CK".into(), true));
-    assert_eq!(c.typing.model_typed, c.typing.mos);
-    assert_eq!(c.typing.model_mismatch, 0);
     assert_eq!(c.flat.std_cells.iter().filter(|s| s.2 == "INV").count(), 5);
-}
-
-#[test]
-fn wrong_model_pattern_is_flagged() {
-    // a pattern that calls every device NMOS contradicts the polarity classes
-    let cfg = Config::parse("nmos = nch_.*|pch_.*\n").unwrap();
-    let (c, _) = run_cfg("t_models", &["CK"], &cfg);
-    assert!(c.typing.model_mismatch > 0);
 }
 
 fn rec_names(c: &Circuit, v: &[u32]) -> Vec<String> {
@@ -193,13 +225,12 @@ fn broadcast_driver_does_not_merge_latches() {
 
 #[test]
 fn blackboxed_macros_pass_reachability_but_not_clocks() {
-    let cfg = Config::parse("blackbox = ANA_.*|ARRAY_.*\n").unwrap();
+    let cfg = models_parse("blackbox = ANA_.*|ARRAY_.*\n").unwrap();
     let (c, r) = run_cfg("t_blackbox", &["CK"], &cfg);
     assert_eq!(c.flat.blackboxes.len(), 2);
     assert!(c.flat.net("XA/cell").is_none(), "array internals not flattened");
     let (osc, _) = r.core_of(&c, "s1").unwrap();
     assert!(osc.oscillator && osc.osc_from_top, "PLL reached through the black-boxed charge pump");
-    assert!(latch(&c, &r, "XL/n1").0.starts_with("OSC"));
     let rd = c.flat.net("rd").unwrap();
     assert!(!r.clocks.contains_key(&rd), "array output must not become clock-like");
 }
@@ -239,14 +270,15 @@ fn gated_and_muxed_clocks() {
 }
 
 #[test]
-fn wide_window_latch_found_by_sampling() {
-    // window has > 12 inputs: not enumerated exhaustively; the corner samples
-    // (every enable on, clock off) give a memory witness
+fn wide_loop_is_a_latch_for_review() {
+    // more than 12 held inputs: not simulated (R8); still an even loop a
+    // clock enters, so a latch, flagged `undecided_loop`
     let (c, r) = run("t_wide", &["CK"]);
     let (l, core) = r.core_of(&c, "n1").unwrap();
-    assert_eq!(l.verdict, Verdict::Memory);
-    assert!(!l.sampled);
+    assert!(l.undecided && l.storage());
     assert!(!core.unwrap().clock_inputs.is_empty());
+    let recs = latchfind::latches::latches(&c, &r, false);
+    assert!(recs.iter().any(|x| x.review.iter().any(|t| t == "undecided_loop")));
 }
 
 #[test]
@@ -259,19 +291,28 @@ fn diff_receiver_with_mirror_load_passes_clock() {
 }
 
 #[test]
-fn polarity_xor_in_self_reset_loop_is_a_one_shot() {
-    // POL=0 turns the loop into a dynamic latch (memory), POL=1 into a one-shot;
-    // POL is a static pin, so the loop is a possible clock root and XL is clocked
-    let (c, r) = run("t_xorsrc", &["CK"]);
-    let li = r.loop_of[c.flat.net("dn").unwrap() as usize].unwrap();
-    assert!(r.loops[li].config_osc && r.loops[li].oscillator && !r.loops[li].storage());
-    assert!(latch(&c, &r, "XL/n1").0.starts_with("OSC"));
+fn one_shot_is_not_a_clock_here() {
+    // a self-reset loop makes a pulse, which no settled value shows: pulses
+    // are R7 (pulsefind); latchfind alone leaves XL unclocked
+    for case in ["t_xorsrc", "t_xor9"] {
+        let (c, r) = run(case, &["CK"]);
+        assert_eq!(r.core_of(&c, "XL/n1").unwrap().1.unwrap().class, CoreClass::UnclockedBistable, "{case}");
+    }
 }
 
 #[test]
-fn polarity_xor_loop_with_many_static_inputs() {
-    let (c, r) = run("t_xor9", &["CK"]);
-    let li = r.loop_of[c.flat.net("dn").unwrap() as usize].unwrap();
-    assert!(r.loops[li].config_osc, "{:?}", r.loops[li].verdict);
-    assert!(latch(&c, &r, "XL/n1").0.starts_with("OSC"));
+fn clock_as_latch_data() {
+    // same root, fixed phase (phase detector): output constant, not a clock;
+    // another root as data: the output follows it. Both are latches of CK.
+    let (c, r) = run("t_sample", &["CK", "CK2"]);
+    // data and control of one root cannot be told apart by moving the root:
+    // a clocked latch, transparent phase not decided
+    let (_, p) = r.core_of(&c, "XP/n1").unwrap();
+    assert_eq!(p.unwrap().class, CoreClass::ClockedOther);
+    assert_eq!(latch(&c, &r, "XS/n1"), ("CK".into(), true));
+    let clk = |n: &str| r.clocks.get(&c.flat.net(n).unwrap()).map(|k| r.roots[k.root].clone());
+    assert_eq!(clk("QP"), None, "same-root sampling makes no clock");
+    assert_eq!(clk("QS"), Some("CK2".into()), "other-root sampling passes CK2");
+    let (_, s) = r.core_of(&c, "XS/n1").unwrap();
+    assert!(s.unwrap().samples_clock);
 }

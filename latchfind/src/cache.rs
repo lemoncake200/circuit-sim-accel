@@ -17,8 +17,8 @@ use std::io::{Read, Write};
 use std::sync::Arc;
 
 const MAGIC: &[u8; 4] = b"LFC2";
-/// Bump when the evaluator, RATIO or the signature encoding changes.
-pub const VERSION: u32 = 2; // 2: resistor to a rail is a weak load
+/// Bump when the evaluator or the signature encoding changes.
+pub const VERSION: u32 = 4; // 3: sizes not used; 4: a resistor conducts like a MOS, a fight is X
 
 #[derive(Debug, Clone)]
 pub struct Shape {

@@ -106,7 +106,7 @@ fn ui_flow_over_http() {
         serde_json::json!({ "req": {
             "netlists": [format!("{m}/../latchfind/tests/netlists/cells.cdl"),
                          format!("{m}/tests/netlists/pipeline.cdl")],
-            "top": "TOP", "clocks": ["CK"], "rules": "" } }),
+            "top": "TOP", "clocks": ["CK"], "rules": format!("{m}/tests/netlists/models.rules") } }),
     );
     assert!(s["ok"]["latches"].as_array().unwrap().len() >= 4, "{s}");
     let g = call("suggest", serde_json::json!({ "target": "XT" }))["ok"].clone();

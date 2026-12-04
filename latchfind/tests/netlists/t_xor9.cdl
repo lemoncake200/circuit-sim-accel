@@ -3,33 +3,33 @@
 .SUBCKT XOR2 a b y VDD VSS
 XIA a ab VDD VSS INV
 XIB b bb VDD VSS INV
-MP0 n1 a VDD VDD m0 W=2u L=0.1u
-MP1 n1 b VDD VDD m0 W=2u L=0.1u
-MP2 y ab n1 VDD m0 W=2u L=0.1u
-MP3 y bb n1 VDD m0 W=2u L=0.1u
-MN0 y a n2 VSS m0 W=1u L=0.1u
-MN1 n2 b VSS VSS m0 W=1u L=0.1u
-MN2 y ab n3 VSS m0 W=1u L=0.1u
-MN3 n3 bb VSS VSS m0 W=1u L=0.1u
+MP0 n1 a VDD VDD pch W=2u L=0.1u
+MP1 n1 b VDD VDD pch W=2u L=0.1u
+MP2 y ab n1 VDD pch W=2u L=0.1u
+MP3 y bb n1 VDD pch W=2u L=0.1u
+MN0 y a n2 VSS nch W=1u L=0.1u
+MN1 n2 b VSS VSS nch W=1u L=0.1u
+MN2 y ab n3 VSS nch W=1u L=0.1u
+MN3 n3 bb VSS VSS nch W=1u L=0.1u
 .ENDS
 .SUBCKT NAND3 a b c y VDD VSS
-MP1 y a VDD VDD m0 W=2u L=0.1u
-MP2 y b VDD VDD m0 W=2u L=0.1u
-MP3 y c VDD VDD m0 W=2u L=0.1u
-MN1 y a x1 VSS m0 W=1u L=0.1u
-MN2 x1 b x2 VSS m0 W=1u L=0.1u
-MN3 x2 c VSS VSS m0 W=1u L=0.1u
+MP1 y a VDD VDD pch W=2u L=0.1u
+MP2 y b VDD VDD pch W=2u L=0.1u
+MP3 y c VDD VDD pch W=2u L=0.1u
+MN1 y a x1 VSS nch W=1u L=0.1u
+MN2 x1 b x2 VSS nch W=1u L=0.1u
+MN3 x2 c VSS VSS nch W=1u L=0.1u
 .ENDS
 .SUBCKT TOP CK POL E1 E2 E3 E4 E5 E6 E7 E8 D Q VDD VSS
-MPR dn rstb VDD VDD m0 W=2u L=0.1u
-MNE dn CK VSS VSS m0 W=2u L=0.1u
+MPR dn rstb VDD VDD pch W=2u L=0.1u
+MNE dn CK VSS VSS nch W=2u L=0.1u
 XO dn P VDD VSS INV
 XX P POL x0 VDD VSS XOR2
 XN1 x0 E1 E2 x1 VDD VSS NAND3
 XN2 x1 E3 E4 x2 VDD VSS NAND3
 XN3 x2 E5 E6 x3 VDD VSS NAND3
 XN4 x3 E7 E8 rstb VDD VSS NAND3
-MPK dn P VDD VDD m0 W=0.2u L=0.5u
+MPK dn P VDD VDD pch W=0.2u L=0.5u
 XPB P PB VDD VSS INV
 XL D Q P PB VDD VSS TGLAT
 .ENDS

@@ -17,12 +17,11 @@
 //! multiplies every device under it (flattening). A value may be a number with
 //! an engineering suffix or an expression (quoted or not) over `.PARAM` values
 //! and the subckt's own parameter defaults (`.SUBCKT name ports k=v` or
-//! `PARAM: k=v`). Parameter values given on an instance line
-//! (`XI1 a y INV wn=0.2u`) are applied: a master whose sizes change under them
-//! gets a variant `MASTER k=v ...` (see [`Library::specialize`]), warned with
-//! a count. A size that cannot be evaluated is
-//! warned and read as 1. A MOS without `W` but with `nfin` gets `W = nfin * nf`
-//! (fins as width units), warned.
+//! `PARAM: k=v`). Sizes are read and kept but no judgment uses them
+//! (device sizes never decide a result); parameter values on an instance line
+//! (`XI1 a y INV wn=0.2u`) therefore change nothing, except resistance keys
+//! (see [`Library::apply_cells`]). A value that cannot be evaluated is
+//! warned.
 //!
 //! Node `0` is the SPICE ground: global, and a supply. A `.GLOBAL` net that is
 //! not supply-named and is used inside a subckt without being its port is
@@ -154,21 +153,12 @@ enum Elem {
     /// (`$PINS`), parallel to `nodes`; put in port order by [`Library::finish`].
     /// `params`: parameter values given on the line other than `M`, as one
     /// interned text `k=v k=v` (lower-case keys; the same set on many instances
-    /// is stored once); applied to the master by [`Library::specialize`]
-    /// (resistance keys excepted: they decide a `switch`, see
-    /// [`Library::apply_cells`]).
+    /// is stored once); only resistance keys are used (they decide a `switch`,
+    /// see [`Library::apply_cells`]).
     Inst { name: Name, nodes: Vec<Name>, master: Name, wl: Option<(f64, f64)>, m: f64, pins: Option<Box<[Name]>>, params: Option<Name> },
     /// `X` with `Rt=`: a strap, closed (short) when rt < RT_OPEN. Cell rules
     /// (`short` / `switch`) also make straps (rt 0), after the selector rule.
     Strap { a: Name, b: Name, rt: f64 },
-}
-
-/// The master name of a subckt name: a parameter variant made by
-/// [`Library::specialize`] is `MASTER k=v ...` (netlist names never hold a
-/// space). Used by the name rules and wherever a master name is reported to
-/// another tool.
-pub fn base_name(n: &str) -> &str {
-    n.split(' ').next().unwrap_or(n)
 }
 
 /// `A<3:0>` -> A<3>, A<2>, A<1>, A<0>; anything else unchanged.
@@ -270,8 +260,6 @@ pub struct Library {
     /// `.PARAM` values outside any subckt, lower-case keys (later wins).
     params: Vec<(String, String)>,
     stats: ParseStats,
-    /// Parameter variants made by [`Library::specialize`]: variant name -> master.
-    variant_of: HashMap<String, String>,
     /// Netlist problems found while reading (`parse_all` / `Library::finish`):
     /// undefined masters, pin-count mismatches, duplicate or unterminated
     /// subckts, recursive instances. The run goes on; these are for the user.
@@ -596,7 +584,6 @@ impl Library {
             let (elems, exprs, local) = match owner {
                 Some(o) => {
                     let s = self.subckts.get_mut(o).expect("listed subckt");
-                    // kept: `specialize` evaluates them again with instance parameters
                     (&mut s.elems, s.exprs.clone(), s.params.iter().cloned().collect::<HashMap<String, String>>())
                 }
                 None => (&mut self.top_elems, std::mem::take(&mut self.top_exprs), HashMap::new()),
@@ -689,7 +676,7 @@ impl Library {
                 Some(o) => &self.subckts[o].elems,
                 None => &self.top_elems,
             };
-            let hit = elems.iter().any(|e| matches!(e, Elem::Inst { master, .. } if cfg.cell_rule(base_name(master)).is_some()));
+            let hit = elems.iter().any(|e| matches!(e, Elem::Inst { master, .. } if cfg.cell_rule(master).is_some()));
             if !hit {
                 continue;
             }
@@ -712,7 +699,7 @@ impl Library {
                 };
                 let sub = self.subckts.get(&**master);
                 let res_on_line = params.as_deref().and_then(|p| kv_text(p).find(|(k, _)| is_res_key(k)).map(|(_, v)| v.to_string()));
-                let rule: Option<(CellKind, &[String])> = cfg.cell_rule(base_name(master)).map(|r| (r.kind, &r.pins[..]));
+                let rule: Option<(CellKind, &[String])> = cfg.cell_rule(master).map(|r| (r.kind, &r.pins[..]));
                 let what = (|| {
                     let Some((kind, pins)) = rule else { return Do::Keep };
                     // pins -> positions on the line
@@ -812,13 +799,13 @@ impl Library {
                     .subckts
                     .values()
                     .flat_map(|s| s.elems.iter())
-                    .filter_map(|e| if let Elem::Inst { master, .. } = e { Some(self.master_of(master)) } else { None })
+                    .filter_map(|e| if let Elem::Inst { master, .. } = e { Some(&**master) } else { None })
                     .collect();
                 Some(
                     self.order
                         .iter()
                         .rev()
-                        .find(|n| !used.contains(n.as_str()) && !self.variant_of.contains_key(n.as_str()))
+                        .find(|n| !used.contains(n.as_str()))
                         .ok_or("no top cell")?
                         .clone(),
                 )
@@ -839,8 +826,20 @@ impl Library {
             None => ("(top)", &self.top_elems[..]),
         }];
         let mut m: std::collections::BTreeMap<String, Undefined> = Default::default();
+        let mut models: std::collections::BTreeMap<String, Undefined> = Default::default();
         while let Some((owner, elems)) = stack.pop() {
             for e in elems {
+                if let Elem::Dev { name, kind: DevKind::Mos, nodes, model, .. } = e {
+                    if cfg.model_is_p(model).is_none() {
+                        let x = models.entry(model.to_string()).or_insert_with(|| Undefined { master: model.to_string(), model: true, ..Default::default() });
+                        x.instances += 1;
+                        if x.example.is_empty() {
+                            let ns: Vec<&str> = nodes.iter().map(|n| &**n).collect();
+                            x.example = format!("in {owner}: {name} {} {model}", ns.join(" "));
+                        }
+                    }
+                    continue;
+                }
                 let Elem::Inst { name, nodes, master, params, .. } = e else { continue };
                 if let Some((k, s)) = self.subckts.get_key_value(&**master) {
                     if seen.insert(k.as_str()) {
@@ -871,6 +870,9 @@ impl Library {
         }
         let mut v: Vec<Undefined> = m.into_values().collect();
         v.sort_by(|a, b| b.instances.cmp(&a.instances).then_with(|| a.master.cmp(&b.master)));
+        let mut vm: Vec<Undefined> = models.into_values().collect();
+        vm.sort_by(|a, b| b.instances.cmp(&a.instances).then_with(|| a.master.cmp(&b.master)));
+        v.extend(vm);
         Ok(v)
     }
 
@@ -950,185 +952,6 @@ impl Library {
             used.join(", "),
             memo.len()
         ));
-    }
-
-    /// Instance parameter values (`XI1 a y INV wn=0.2u wp=0.4u`), called by
-    /// [`parse_all`] after [`Library::finish`]. A master whose sizes (or the
-    /// parameter values it passes to its own children) change under the values
-    /// an instance gives gets a variant: a copy with those values as defaults,
-    /// named `MASTER k=v ...` (a space never occurs in a netlist name). The
-    /// instance then points to the variant, so a flat run sizes its devices as
-    /// written and `--hier` analyzes each variant once. Values that change no
-    /// size, and keys the master does not declare, make no variant. Rules
-    /// (`std_cell`, `blackbox`, `open`) match the master name ([`base_name`]);
-    /// [`Instance::master`] keeps the variant name (the hierarchy key).
-    pub fn specialize(&mut self) {
-        const MAX_VARIANTS: usize = 100_000;
-        let global: HashMap<String, String> = self.params.iter().cloned().collect();
-        fn sig(m: &Subckt, local: &HashMap<String, String>, global: &HashMap<String, String>) -> Vec<u64> {
-            let ev = |t: &Option<String>| -> u64 {
-                t.as_ref().and_then(|t| eval_expr(t, &|n| lookup(n, local, global, 0))).map_or(u64::MAX, f64::to_bits)
-            };
-            let mut v = vec![];
-            for (_, x) in &m.exprs {
-                v.extend([ev(&x.w), ev(&x.l), ev(&x.m), ev(&x.nfin), ev(&x.nf), ev(&x.r)]);
-            }
-            for e in &m.elems {
-                if let Elem::Inst { params: Some(ps), .. } = e {
-                    for (_, t) in kv_text(ps).filter(|(k, _)| !is_res_key(k)) {
-                        v.push(eval_expr(t, &|n| lookup(n, local, global, 0)).map_or(u64::MAX, f64::to_bits));
-                    }
-                }
-            }
-            v
-        }
-        let mut memo: HashMap<(String, Vec<(String, u64)>), Option<Name>> = HashMap::new();
-        let mut base_sig: HashMap<String, Vec<u64>> = HashMap::new();
-        let mut work: Vec<Option<String>> = self.order.iter().cloned().map(Some).chain(std::iter::once(None)).collect();
-        let mut renames: Vec<(Option<String>, usize, Name)> = vec![];
-        let (mut applied, mut made, mut capped) = (0usize, 0usize, 0usize);
-        let mut example = String::new();
-        let mut bad = (0usize, String::new());
-        let mut wi = 0;
-        while wi < work.len() {
-            let owner = work[wi].clone();
-            wi += 1;
-            let (elems, local): (&Vec<Elem>, HashMap<String, String>) = match &owner {
-                Some(o) => {
-                    let sub = &self.subckts[o];
-                    (&sub.elems, sub.params.iter().cloned().collect())
-                }
-                None => (&self.top_elems, HashMap::new()),
-            };
-            let mut todo: Vec<(usize, String, Vec<(String, f64)>)> = vec![];
-            for (k, e) in elems.iter().enumerate() {
-                let Elem::Inst { name, master, params: Some(ps), nodes, .. } = e else { continue };
-                let Some(m) = self.subckts.get(&**master) else { continue };
-                if m.params.is_empty() || m.ports.len() != nodes.len() {
-                    continue;
-                }
-                let mut ov: Vec<(String, f64)> = vec![];
-                for (key, t) in kv_text(ps) {
-                    if is_res_key(key) || !m.params.iter().any(|(mk, _)| mk == key) {
-                        continue;
-                    }
-                    match eval_expr(t, &|n| lookup(n, &local, &global, 0)) {
-                        Some(x) => {
-                            ov.retain(|(k2, _)| k2 != key);
-                            ov.push((key.to_string(), x));
-                        }
-                        None => {
-                            if bad.0 == 0 {
-                                bad.1 = format!("{}/{name} {key}={t}", owner.as_deref().unwrap_or("(top)"));
-                            }
-                            bad.0 += 1;
-                        }
-                    }
-                }
-                if !ov.is_empty() {
-                    ov.sort_by(|a, b| a.0.cmp(&b.0));
-                    todo.push((k, master.to_string(), ov));
-                }
-            }
-            for (k, master, ov) in todo {
-                let key = (master.clone(), ov.iter().map(|(k, x)| (k.clone(), x.to_bits())).collect::<Vec<_>>());
-                let var = match memo.get(&key) {
-                    Some(v) => v.clone(),
-                    None => {
-                        let m = &self.subckts[&master];
-                        let dflt: HashMap<String, String> = m.params.iter().cloned().collect();
-                        let mut env = dflt.clone();
-                        for (k, x) in &ov {
-                            env.insert(k.clone(), format!("{x:e}"));
-                        }
-                        let b = base_sig.entry(master.clone()).or_insert_with(|| sig(m, &dflt, &global)).clone();
-                        let v = if sig(m, &env, &global) == b {
-                            None
-                        } else if made >= MAX_VARIANTS {
-                            capped += 1;
-                            None
-                        } else {
-                            let base = self.variant_of.get(&master).cloned().unwrap_or_else(|| master.clone());
-                            let tag: Vec<String> = ov.iter().map(|(k, x)| format!("{k}={x:e}")).collect();
-                            let mut vname = format!("{base} {}", tag.join(" "));
-                            while self.subckts.contains_key(&vname) {
-                                vname.push('\'');
-                            }
-                            let mut vs = m.clone();
-                            for (k, x) in &ov {
-                                match vs.params.iter_mut().find(|(pk, _)| pk == k) {
-                                    Some(p) => p.1 = format!("{x:e}"),
-                                    None => vs.params.push((k.clone(), format!("{x:e}"))),
-                                }
-                            }
-                            let local: HashMap<String, String> = vs.params.iter().cloned().collect();
-                            let exprs = std::mem::take(&mut vs.exprs);
-                            for (ei, x) in &exprs {
-                                let ev = |t: &Option<String>| t.as_ref().and_then(|t| eval_expr(t, &|n| lookup(n, &local, &global, 0)));
-                                let (w, l, mm, nfin, nf) = (ev(&x.w), ev(&x.l), ev(&x.m), ev(&x.nfin), ev(&x.nf));
-                                let (sw, sl) = size_of(w, l, mm, nfin, nf);
-                                match &mut vs.elems[*ei as usize] {
-                                    Elem::Dev { w, l, .. } => (*w, *l) = (sw, sl),
-                                    Elem::Inst { wl, m: im, .. } => {
-                                        if wl.is_some() {
-                                            *wl = Some((sw, sl));
-                                        }
-                                        if x.m.is_some() {
-                                            *im = mm.filter(|&m| m > 0.0).unwrap_or(1.0);
-                                        }
-                                    }
-                                    Elem::Strap { .. } => {}
-                                }
-                            }
-                            vs.exprs = exprs;
-                            if made == 0 {
-                                example = vname.clone();
-                            }
-                            made += 1;
-                            self.variant_of.insert(vname.clone(), base);
-                            self.subckts.insert(vname.clone(), vs);
-                            self.order.push(vname.clone());
-                            work.push(Some(vname.clone()));
-                            Some(Name::from(vname.as_str()))
-                        };
-                        memo.insert(key, v.clone());
-                        v
-                    }
-                };
-                if let Some(v) = var {
-                    applied += 1;
-                    renames.push((owner.clone(), k, v));
-                }
-            }
-        }
-        for (owner, k, v) in renames {
-            let elems = match &owner {
-                Some(o) => &mut self.subckts.get_mut(o).expect("listed subckt").elems,
-                None => &mut self.top_elems,
-            };
-            if let Elem::Inst { master, .. } = &mut elems[k] {
-                *master = v;
-            }
-        }
-        if made > 0 {
-            self.warnings.push(format!(
-                "{applied} instance(s) give parameter values that change sizes: applied through {made} master variant(s) (named `MASTER k=v ...`), e.g. {example}"
-            ));
-        }
-        if capped > 0 {
-            self.warnings.push(format!(
-                "more than {MAX_VARIANTS} master variants from instance parameters: {capped} more parameter set(s) not applied (sizes use the master defaults)"
-            ));
-        }
-        if bad.0 > 0 {
-            self.warnings.push(format!("{} instance parameter value(s) could not be evaluated (not applied), e.g. {}", bad.0, bad.1));
-        }
-    }
-
-    /// The master a subckt name stands for: itself, or the master of a
-    /// parameter variant ([`Library::specialize`]).
-    pub fn master_of<'a>(&'a self, name: &'a str) -> &'a str {
-        self.variant_of.get(name).map_or(name, |b| b.as_str())
     }
 
     /// Cells made only of `Rt` straps (metal option / EM cells), called by
@@ -1332,18 +1155,12 @@ impl Library {
         }
         if st.size_fail.0 > 0 {
             w.push(format!(
-                "{} device/instance size(s) could not be evaluated (read as 1; strength comparisons involving them are unreliable), e.g. {}",
+                "{} parameter value(s) could not be evaluated (a resistance among them is read as a short; sizes are not used), e.g. {}",
                 st.size_fail.0, st.size_fail.1
             ));
         }
         if st.open_res.0 > 0 {
             w.push(format!("{} resistor(s) of 10T or more read as open (not connected), e.g. {}", st.open_res.0, st.open_res.1));
-        }
-        if st.no_w.0 > 0 {
-            w.push(format!("{} MOS without W= (read as W=1; strength comparisons involving them are unreliable), e.g. {}", st.no_w.0, st.no_w.1));
-        }
-        if st.nfin_w.0 > 0 {
-            w.push(format!("{} MOS without W= but with nfin: width read as nfin * nf (fin count), e.g. {}", st.nfin_w.0, st.nfin_w.1));
         }
     }
 
@@ -1963,7 +1780,7 @@ impl Library {
                         ports: m.ports.iter().cloned().zip(ids.iter().copied()).collect(),
                     });
                     if let Some(t) = std_type {
-                        f.std_cells.push((path.clone(), base_name(master).to_string(), t));
+                        f.std_cells.push((path.clone(), master.to_string(), t));
                     }
                     if blackbox {
                         let hub = new_net(f, names, &format!("{path}/__blackbox__"));
@@ -2206,7 +2023,11 @@ pub fn print_warnings(w: &[String], max: usize) {
 /// One undefined master (see [`Library::undefined_masters`]).
 #[derive(Debug, Clone, Default)]
 pub struct Undefined {
+    /// The master name, or for `model` the MOS model name.
     pub master: String,
+    /// A MOS model that neither `nmos` nor `pmos` matches (R1: P / N come
+    /// from the model rules only); `instances` counts its device lines.
+    pub model: bool,
     /// instance lines under the top cell
     pub instances: usize,
     /// pin counts seen (sorted)
@@ -2234,11 +2055,22 @@ pub fn gate_undefined(lib: &Library, top: Option<&str>, cfg: &Config, allow: boo
 /// The one-line warning when undefined masters are read as black boxes
 /// (`--allow-undefined`): most instances first, the first five by name.
 pub fn undefined_warning(u: &[Undefined]) -> String {
+    let (um, u): (Vec<&Undefined>, Vec<&Undefined>) = u.iter().partition(|x| x.model);
+    let mw = if um.is_empty() {
+        String::new()
+    } else {
+        let ex: Vec<String> = um.iter().take(5).map(|x| format!("{} ({})", x.master, x.instances)).collect();
+        format!("{} MOS model(s) match neither nmos nor pmos, read as unknown (neither on nor off): {}{}", um.len(), ex.join(", "), if um.len() > 5 { ", ..." } else { "" })
+    };
+    if u.is_empty() {
+        return mw;
+    }
+    let mw = if mw.is_empty() { mw } else { format!("; {mw}") };
     let total: usize = u.iter().map(|x| x.instances).sum();
     let top: Vec<String> = u.iter().take(5).map(|x| format!("{} ({})", x.master, x.instances)).collect();
     let more = if u.len() > 5 { ", ..." } else { "" };
     format!(
-        "{} undefined master(s), {total} instance line(s) read as black boxes (contents unknown: a clock into one makes its undriven outputs BBOX_<net> roots, latches behind get review blackbox_clock): {}{more}",
+        "{} undefined master(s), {total} instance line(s) read as black boxes (contents unknown: a clock into one makes its undriven outputs BBOX_<net> roots, latches behind get review blackbox_clock): {}{more}{mw}",
         u.len(),
         top.join(", ")
     )
@@ -2249,10 +2081,29 @@ pub fn undefined_warning(u: &[Undefined]) -> String {
 /// copy into `--config` and uncomment.
 pub fn undefined_report(u: &[Undefined]) -> String {
     use std::fmt::Write;
+    let (um, u): (Vec<&Undefined>, Vec<&Undefined>) = u.iter().partition(|x| x.model);
     let total: usize = u.iter().map(|x| x.instances).sum();
     let mut s = String::new();
+    if !um.is_empty() {
+        let _ = writeln!(s, "{} MOS model(s) that neither the `nmos` nor the `pmos` rule matches (P / N come only from these rules):", um.len());
+        for x in &um {
+            let _ = writeln!(s, "  {:<24} {:>6} device line(s)  {}", x.master, x.instances, x.example);
+        }
+        let _ = writeln!(s);
+        let _ = writeln!(s, "Add each model to a rule in the --config file (regexes matching the whole name), e.g.:");
+        for x in &um {
+            let re = regex::escape(&x.master);
+            let _ = writeln!(s, "# nmos = {re}");
+            let _ = writeln!(s, "# pmos = {re}");
+        }
+        let _ = writeln!(s);
+        if u.is_empty() {
+            let _ = write!(s, "Or pass --allow-undefined to read those devices as unknown (neither on nor off).");
+            return s;
+        }
+    }
     let _ = writeln!(s, "{} master(s) used without a .SUBCKT definition and without a rule ({} instance line(s)):", u.len(), total);
-    for x in u {
+    for x in &u {
         let pins: Vec<String> = x.pins.iter().map(|p| p.to_string()).collect();
         let _ = writeln!(
             s,
@@ -2268,7 +2119,7 @@ pub fn undefined_report(u: &[Undefined]) -> String {
     let _ = writeln!(s, "Tell the tool what each one is: add the netlist that defines it, or a rule to the --config file.");
     let _ = writeln!(s, "Stub (uncomment one line per cell; patterns are regexes matching the whole name):");
     let _ = writeln!(s);
-    for x in u {
+    for x in &u {
         let re = regex::escape(&x.master);
         let n = x.pins.iter().copied().max().unwrap_or(0);
         let _ = writeln!(s, "# {}  ({} inst, {} pin(s){})", x.master, x.instances, n, if x.params.is_empty() { String::new() } else { format!(", params {}", x.params.join(",")) });
@@ -2284,7 +2135,7 @@ pub fn undefined_report(u: &[Undefined]) -> String {
         }
     }
     let _ = writeln!(s);
-    let _ = write!(s, "Or pass --allow-undefined to read them all as black boxes (latches behind them get review blackbox_clock).");
+    let _ = write!(s, "Or pass --allow-undefined to read them all as black boxes (latches behind them get review blackbox_clock){}.", if um.is_empty() { "" } else { " and the MOS of unmatched models as unknown" });
     s
 }
 
@@ -2296,7 +2147,6 @@ pub fn parse_all(texts: &[String], cfg: &Config) -> Result<Library, String> {
     lib.eval_sizes();
     lib.resolve_x_mos(cfg);
     lib.finish();
-    lib.specialize();
     lib.resolve_selectors();
     lib.apply_cells(cfg);
     lib.thread_globals(cfg);
@@ -2800,7 +2650,8 @@ XR A VDD VSS LOOPY
             assert!(w.contains(k), "missing warning {k:?} in:\n{w}");
         }
         // undefined masters are listed for the tools to stop on (not warned)
-        let u = lib.undefined_masters(Some("TOP"), &Config::default()).unwrap();
+        let cfg = Config::parse("nmos = nch\npmos = pch").unwrap();
+        let u = lib.undefined_masters(Some("TOP"), &cfg).unwrap();
         assert_eq!(u.len(), 1);
         assert_eq!((u[0].master.as_str(), u[0].instances, &u[0].pins[..]), ("NOSUCH", 1, &[4][..]));
         assert_eq!(u[0].example, "in TOP: X2 A Z VDD VSS NOSUCH");
@@ -2936,43 +2787,6 @@ XB a y VDD VSS BUF M=4
     /// Lines that cannot be read are warnings, never a failed run; and what
     /// the reader skipped or guessed is listed.
     #[test]
-    fn instance_parameters_size_a_variant() {
-        let t = "\
-.SUBCKT INVP a y VDD VSS wn=1u wp=2u
-MP y a VDD VDD p W=wp L=0.1u
-MN y a VSS VSS n W=wn L=0.1u
-.ENDS
-.SUBCKT BUF a y VDD VSS w=1u
-X1 a m VDD VSS INVP wn=w wp='2*w'
-X2 m y VDD VSS INVP
-.ENDS
-.SUBCKT TOP a y z q VDD VSS
-XA a y VDD VSS BUF w=0.5u
-XB a z VDD VSS BUF
-XC a q VDD VSS INVP WN=1u geomod=0
-.ENDS
-";
-        let cfg = Config::parse("supply = V.*\nstd_cell.INV = INVP").unwrap();
-        let lib = super::parse_all(&[t.to_string()], &cfg).unwrap();
-        let w = lib.warnings.join("\n");
-        // XA (BUF w=0.5u) and, inside that variant, its X1 (INVP wn=0.5u wp=1u);
-        // XB's X1 and XC give the defaults back, geomod is not a parameter of INVP
-        assert!(w.contains("2 instance(s) give parameter values that change sizes: applied through 2 master variant(s)"), "{w}");
-        let f = lib.flatten(None, &cfg).unwrap();
-        let dw = |n: &str| f.devices.iter().find(|d| d.name == n).unwrap_or_else(|| panic!("{n}")).w;
-        assert_eq!((dw("XA/X1/MN"), dw("XA/X1/MP")), (0.5e-6, 1e-6));
-        assert_eq!((dw("XA/X2/MN"), dw("XA/X2/MP")), (1e-6, 2e-6));
-        assert_eq!((dw("XB/X1/MN"), dw("XB/X1/MP")), (1e-6, 2e-6));
-        assert_eq!(dw("XC/MN"), 1e-6);
-        // the hierarchy key is the variant; rules and reports see the master
-        let xa = f.instances.iter().find(|i| i.path == "XA/X1").unwrap();
-        assert_eq!(xa.master, "INVP wn=5e-7 wp=1e-6");
-        assert_eq!(super::base_name(&xa.master), "INVP");
-        assert!(f.std_cells.iter().all(|c| c.1 == "INVP" && c.2 == "INV"), "{:?}", f.std_cells);
-        assert_eq!(f.std_cells.len(), 5);
-    }
-
-    #[test]
     fn unread_input_is_warned() {
         let t = "\
 + W=1u
@@ -3005,9 +2819,7 @@ XB2 a VDD VSS B M=2
             "2 malformed line(s) skipped, e.g. in A: MOS line with fewer than 4 nodes",
             "1 .ENDS with no open subckt (after A)",
             "1 '+' continuation line(s)",
-            "1 device/instance size(s) could not be evaluated (read as 1; strength comparisons involving them are unreliable), e.g. A/MP W=wq",
-            "1 MOS without W= (read as W=1",
-            "1 MOS without W= but with nfin: width read as nfin * nf (fin count), e.g. A/MN",
+            "1 parameter value(s) could not be evaluated (a resistance among them is read as a short; sizes are not used), e.g. A/MP W=wq",
             "subckt STUB has nothing inside: 1 instance(s)",
             "$PINS of 1 instance(s) of INV leave a port open or name a pin INV does not have",
         ] {

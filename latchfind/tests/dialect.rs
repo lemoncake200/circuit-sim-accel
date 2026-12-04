@@ -3,6 +3,14 @@
 //! must be warned. Files: tests/netlists/dialect/.
 use latchfind::{analysis::analyze, cache::CccCache, cdl, circuit::Circuit, cone::ConeState, config::Config, hier::Hier, latches};
 
+/// The test netlists name their MOS models `nch*` / `pch*`: P / N comes only
+/// from these model rules (sizes are never used).
+#[allow(dead_code)]
+fn models_parse(extra: &str) -> Result<Config, String> {
+    Config::parse(&format!("nmos = nch.*\npmos = pch.*\n{extra}"))
+}
+
+
 fn dir() -> String {
     concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/dialect/").to_string()
 }
@@ -11,7 +19,7 @@ fn dir() -> String {
 /// names so that `ck$b` compares with `ckb`.
 fn run(file: &str) -> (Vec<String>, Vec<String>, String) {
     let (texts, mut warn) = cdl::read_netlists(&[format!("{}{file}", dir())]).unwrap();
-    let cfg = Config::default();
+    let cfg = models_parse("").unwrap();
     let lib = cdl::parse_all(&texts, &cfg).unwrap();
     warn.extend(lib.warnings.iter().cloned());
     let clocks = vec!["CK".to_string()];

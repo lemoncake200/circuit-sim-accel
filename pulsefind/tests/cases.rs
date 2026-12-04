@@ -3,6 +3,12 @@ use pulsefind::latches::LatchIo;
 use pulsefind::pulse::{Finding, Kind, Options};
 use pulsefind::{run, Output};
 
+/// The test netlists name their MOS models `nch` / `pch`: P / N comes only
+/// from these model rules (sizes are never used).
+fn models() -> Config {
+    Config::parse("nmos = nch.*\npmos = pch.*\n").unwrap()
+}
+
 const CELLS: &str = include_str!("netlists/cells.cdl");
 
 fn go(extra: &str, top: &str, clocks: &[&str]) -> (Circuit, Output) {
@@ -11,7 +17,7 @@ fn go(extra: &str, top: &str, clocks: &[&str]) -> (Circuit, Output) {
 
 fn go_opt(extra: &str, top: &str, clocks: &[&str], opt: Options) -> (Circuit, Output) {
     let texts = vec![CELLS.to_string(), extra.to_string()];
-    let cfg = Config::default();
+    let cfg = models();
     let flat = cdl::load(&texts, Some(top), &cfg).expect("load");
     let ckt = Circuit::build(flat, &cfg);
     let clocks: Vec<String> = clocks.iter().map(|s| s.to_string()).collect();

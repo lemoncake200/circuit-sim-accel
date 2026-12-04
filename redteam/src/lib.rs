@@ -157,24 +157,24 @@ impl Ctx {
                 let l = &rep.loops[li];
                 let core = l.cores.iter().find(|c| c.nets.contains(&n));
                 format!(
-                    "loop {:?}/{:?}{}, core {:?}",
+                    "loop {:?}{}{}{}, core {:?}",
                     l.parity,
-                    l.verdict,
                     if l.oscillator { " osc" } else { "" },
+                    if l.pass { " pass" } else { "" },
+                    if l.undecided { " undecided" } else { "" },
                     core.map(|c| format!("{:?} clocks={:?}", c.class, c.clock_inputs.iter().map(|&x| self.name(x)).collect::<Vec<_>>()))
                 )
             }
         }
     }
 
-    /// `net` is reported only as a low-confidence keeper half-latch (domino
-    /// node with a keeper), not as a latch.
+    /// `net` (a clocked node held by a keeper: domino) is reported as a latch
+    /// (R6: an even loop a clock enters, with data).
     pub fn keeper_candidate(&self, net: &str) -> Result<(), String> {
         let n = self.net(net)?;
         match self.pf.latches.iter().find(|l| l.storage.contains(&n)) {
-            Some(l) if l.class == "KeeperHalfLatch" && l.review.iter().any(|r| r.starts_with("keeper_half_latch")) => Ok(()),
-            Some(l) => Err(format!("{net}: reported as {} latch (root {}), want a keeper_half_latch candidate", l.class, l.root)),
-            None => Err(format!("{net}: not reported (want a keeper_half_latch candidate)")),
+            Some(_) => Ok(()),
+            None => Err(format!("{net}: not reported (want a latch: clocked keeper loop)")),
         }
     }
 
@@ -232,13 +232,13 @@ impl Ctx {
         }
     }
 
-    /// Every MOS typed and no polarity conflicts.
+    /// Every MOS typed by the model rules.
     pub fn typed(&self) -> Result<(), String> {
         let t = &self.ckt.typing;
-        if t.typed == t.mos && t.conflicts == 0 && t.model_mismatch == 0 {
+        if t.typed == t.mos {
             Ok(())
         } else {
-            Err(format!("typing: {}/{} typed, {} conflicts, {} model mismatches", t.typed, t.mos, t.conflicts, t.model_mismatch))
+            Err(format!("typing: {}/{} typed by the model rules", t.typed, t.mos))
         }
     }
 
@@ -293,6 +293,21 @@ impl Ctx {
 // ------------------------------------------------------------------ cone mode
 /// Latches (by storage net names) that latchfind finds on the full flat netlist
 /// but not with `--cone` (only the instances the clock reaches flattened).
+/// R1: with `rules`, a run on `top` stops before the analysis because some
+/// MOS model matches neither `nmos` nor `pmos` (the `--check` list names it).
+pub fn stops_on_untyped_models(top: &str, rules: &str) -> Result<(), String> {
+    let cfg = Config::parse(rules)?;
+    let texts: Vec<String> =
+        FILES.iter().map(|f| std::fs::read_to_string(format!("{DIR}{f}")).map_err(|e| format!("{f}: {e}"))).collect::<Result<_, _>>()?;
+    let lib = cdl::parse_all(&texts, &cfg)?;
+    let u = lib.undefined_masters(Some(top), &cfg)?;
+    if u.iter().any(|x| x.model) {
+        Ok(())
+    } else {
+        Err(format!("no untyped MOS model listed: {:?}", u.iter().map(|x| &x.master).collect::<Vec<_>>()))
+    }
+}
+
 /// A non-empty result means the cone dropped a latch: a false negative.
 pub fn cone_misses(top: &str, clocks: &[&str], rules: Option<&str>) -> Result<Vec<String>, String> {
     let rules_text = match rules {

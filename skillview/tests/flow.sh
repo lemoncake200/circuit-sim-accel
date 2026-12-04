@@ -23,6 +23,10 @@ for t in latchfind pulsefind skillview; do
 done
 n=$here/netlists
 fail() { echo "FAIL: $*"; exit 1; }
+# P / N come only from the model rules (the test netlists use pch / nch)
+printf 'nmos = nch.*\npmos = pch.*\n' > "$tmp/rules.cfg"
+CSA_RULES=$tmp/rules.cfg
+export CSA_RULES
 
 shells=""
 for s in sh dash bash; do command -v $s >/dev/null 2>&1 && shells="$shells $s"; done

@@ -3,12 +3,12 @@
 .SUBCKT TOP CK DIN Q VDD VPP VSS
 XB1 CK in_ VDD VSS INV
 XB2 in_ inb VDD VSS INV
-MP1 a b VPP VPP m0 W=0.5u L=0.1u
-MP2 b a VPP VPP m0 W=0.5u L=0.1u
-MN1 a in_ VSS VSS m0 W=2u L=0.1u
-MN2 b inb VSS VSS m0 W=2u L=0.1u
-MPo hck b VPP VPP m0 W=2u L=0.1u
-MNo hck b VSS VSS m0 W=1u L=0.1u
+MP1 a b VPP VPP pch W=0.5u L=0.1u
+MP2 b a VPP VPP pch W=0.5u L=0.1u
+MN1 a in_ VSS VSS nch W=2u L=0.1u
+MN2 b inb VSS VSS nch W=2u L=0.1u
+MPo hck b VPP VPP pch W=2u L=0.1u
+MNo hck b VSS VSS nch W=1u L=0.1u
 XB3 hck hckb VDD VSS INV
 XD DIN dd VDD VSS INV
 XL dd Q hck hckb VDD VSS TGLAT

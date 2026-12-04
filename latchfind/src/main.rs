@@ -312,7 +312,7 @@ fn warn_free_osc(list: Vec<Vec<String>>) {
         return;
     }
     eprintln!(
-        "[warn] {} oscillating loop(s) not reached from --clock (not used as clock roots; if one is a clock source, add one of its nets as --clock):",
+        "[warn] {} oscillating loop(s) (never used as clock roots; if one is a clock source, add one of its nets as --clock):",
         list.len()
     );
     for l in list.iter().take(20) {

@@ -8,7 +8,7 @@ cells = open(sys.argv[6]).read()
 nT, nA, nB, nC, nD = map(int, sys.argv[1:6])
 o = [cells]
 w = o.append
-w(".SUBCKT BIT WL BL VDD VSS\nM0 BL WL SN VSS MB W=0.1u L=0.05u\nC0 SN VSS 10f\n.ENDS")
+w(".SUBCKT BIT WL BL VDD VSS\nM0 BL WL SN VSS nch W=0.1u L=0.05u\nC0 SN VSS 10f\n.ENDS")
 bls = " ".join(f"BL{i}" for i in range(64))
 w(f".SUBCKT ROW WL {bls} VDD VSS")
 for i in range(64):
@@ -20,13 +20,13 @@ for r in range(64):
     w(f"XR{r} WL{r} {bls} VDD VSS ROW")
 w(".ENDS")
 w(""".SUBCKT SA BL BLB SAE VDD VSS
-MP0 BL BLB PS VDD MA W=1u L=0.1u
-MP1 BLB BL PS VDD MA W=1u L=0.1u
-MN0 BL BLB NS VSS MB W=1u L=0.1u
-MN1 BLB BL NS VSS MB W=1u L=0.1u
-MN2 NS SAE VSS VSS MB W=2u L=0.1u
+MP0 BL BLB PS VDD pch W=1u L=0.1u
+MP1 BLB BL PS VDD pch W=1u L=0.1u
+MN0 BL BLB NS VSS nch W=1u L=0.1u
+MN1 BLB BL NS VSS nch W=1u L=0.1u
+MN2 NS SAE VSS VSS nch W=2u L=0.1u
 XI SAE SAEB VDD VSS INV
-MP2 PS SAEB VDD VDD MA W=2u L=0.1u
+MP2 PS SAEB VDD VDD pch W=2u L=0.1u
 .ENDS
 .SUBCKT PGEN CK P PB VDD VSS
 XD0 CK D1 VDD VSS DINV

@@ -1,22 +1,22 @@
 * level shifters on a clock path (cross-coupled PMOS + NMOS pull-downs fed by a clock and its complement)
 .SUBCKT LS in_ inb b VPP VSS
-MP1 a b VPP VPP m0 W=0.5u L=0.1u
-MP2 b a VPP VPP m0 W=0.5u L=0.1u
-MN1 a in_ VSS VSS m0 W=2u L=0.1u
-MN2 b inb VSS VSS m0 W=2u L=0.1u
+MP1 a b VPP VPP pch W=0.5u L=0.1u
+MP2 b a VPP VPP pch W=0.5u L=0.1u
+MN1 a in_ VSS VSS nch W=2u L=0.1u
+MN2 b inb VSS VSS nch W=2u L=0.1u
 .ENDS
 .SUBCKT LSS in_ inb b VPP VSS
-MP1 a b VPP VPP m0 W=0.5u L=0.1u
-MP2 b a VPP VPP m0 W=0.5u L=0.1u
-MN1 a in_ VSS VSS m0 W=2u L=0.1u
-MN2 b inb VSS VSS m0 W=2u L=0.1u
+MP1 a b VPP VPP pch W=0.5u L=0.1u
+MP2 b a VPP VPP pch W=0.5u L=0.1u
+MN1 a in_ VSS VSS nch W=2u L=0.1u
+MN2 b inb VSS VSS nch W=2u L=0.1u
 .ENDS
 .SUBCKT LSGH CK D Q VDD VPP VSS
 XN CK D in_ VDD VSS NAND2
 XI in_ inb VDD VSS INV
 XLS in_ inb b VPP VSS LSS
-MPo Q b VPP VPP m0 W=2u L=0.1u
-MNo Q b VSS VSS m0 W=1u L=0.1u
+MPo Q b VPP VPP pch W=2u L=0.1u
+MNo Q b VSS VSS nch W=1u L=0.1u
 .ENDS
 .SUBCKT LSA CK DIN Q VDD VPP VSS
 * LS inline, in / inb buffered from CK separately (4 and 3 stages)
@@ -27,12 +27,12 @@ XA4 a3 in_ VDD VSS INV
 XC1 CK c1 VDD VSS INV
 XC2 c1 c2 VDD VSS INV
 XC3 c2 inb VDD VSS INV
-MP1 a b VPP VPP m0 W=0.5u L=0.1u
-MP2 b a VPP VPP m0 W=0.5u L=0.1u
-MN1 a in_ VSS VSS m0 W=2u L=0.1u
-MN2 b inb VSS VSS m0 W=2u L=0.1u
-MPo hck b VPP VPP m0 W=2u L=0.1u
-MNo hck b VSS VSS m0 W=1u L=0.1u
+MP1 a b VPP VPP pch W=0.5u L=0.1u
+MP2 b a VPP VPP pch W=0.5u L=0.1u
+MN1 a in_ VSS VSS nch W=2u L=0.1u
+MN2 b inb VSS VSS nch W=2u L=0.1u
+MPo hck b VPP VPP pch W=2u L=0.1u
+MNo hck b VSS VSS nch W=1u L=0.1u
 XB3 hck hckb VDD VSS INV
 XD DIN dd VDD VSS INV
 XL dd Q hck hckb VDD VSS TGLAT
@@ -43,8 +43,8 @@ XA1 CK a1 VDD VSS INV
 XA2 a1 in_ VDD VSS INV
 XC1 CK inb VDD VSS INV
 XLS in_ inb b VPP VSS LS
-MPo hck b VPP VPP m0 W=2u L=0.1u
-MNo hck b VSS VSS m0 W=1u L=0.1u
+MPo hck b VPP VPP pch W=2u L=0.1u
+MNo hck b VSS VSS nch W=1u L=0.1u
 XB3 hck hckb VDD VSS INV
 XD DIN dd VDD VSS INV
 XL dd Q hck hckb VDD VSS TGLAT

@@ -8,7 +8,7 @@ fn circuit() -> Circuit {
     let texts = ["cells.cdl", "t_hier.cdl"]
         .map(|f| std::fs::read_to_string(format!("{dir}{f}")).unwrap())
         .to_vec();
-    let cfg = Config::default();
+    let cfg = Config::parse("nmos = nch\npmos = pch\n").unwrap();
     Circuit::build(cdl::load(&texts, Some("TOP"), &cfg).unwrap(), &cfg)
 }
 

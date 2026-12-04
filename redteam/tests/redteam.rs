@@ -72,8 +72,6 @@ fn hier_matches_full() {
 /// Hierarchy-split variants whose `--hier` result still differs from the flat
 /// original, with the reason. A fix makes the test fail here: remove the entry.
 const SPLIT_KNOWN: &[(&str, &str, &str)] = &[
-    ("redteam/div2_async_reset", "loop2", "divider with async reset alone in a cell: review gets undetermined_loop"),
-    ("redteam/glitch_free_clock_switch", "loop2", "same divider (async reset) alone in a cell: review undetermined_loop"),
     ("redteam/quadrature_pulse", "loop2", "P = J0 & !J1 of a Johnson divider: the DIV root's phase reference is one loop net picked by net order (flat changes too)"),
 ];
 
