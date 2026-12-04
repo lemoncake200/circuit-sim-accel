@@ -103,6 +103,8 @@ pub struct Flat {
     pub std_cells: Vec<(String, String, String)>,
     /// Names of nets merged away by `Rt` shorts -> the surviving net id.
     pub aliases: FxHashMap<String, u32>,
+    /// `.GLOBAL` nets (and node `0`).
+    pub globals: crate::fx::FxHashSet<u32>,
 }
 
 /// Answer of the `flatten_with` predicate for one instance.
@@ -1699,7 +1701,9 @@ impl Library {
                 return id;
             }
             let id = if self.is_global(n) {
-                new_net(f, names, n)
+                let id = new_net(f, names, n);
+                f.globals.insert(id);
+                id
             } else {
                 let id = f.net_names.len() as u32;
                 f.net_names.push(format!("{prefix}{n}"));

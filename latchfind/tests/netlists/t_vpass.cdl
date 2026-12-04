@@ -1,0 +1,31 @@
+* A clock gated through two transmission gates in series; the node between
+* them happens to be named like a supply (VMID). Read as a supply it cut the
+* clock path (latch missed). In a cell, the same shape on a port named VMID2
+* (brought in from outside) stays a supply.
+.SUBCKT TG2 A Y EN ENB VDD VSS
+MN1 VMID EN A VSS m0 W=1u L=0.1u
+MP1 VMID ENB A VDD m0 W=2u L=0.1u
+MN2 Y EN VMID VSS m0 W=1u L=0.1u
+MP2 Y ENB VMID VDD m0 W=2u L=0.1u
+.ENDS
+.SUBCKT TOP CK EN ENB D D2 Q Q2 VDD VSS
+XB1 CK ck1 VDD VSS INV
+MN1 VCKM EN ck1 VSS m0 W=1u L=0.1u
+MP1 VCKM ENB ck1 VDD m0 W=2u L=0.1u
+MN2 ck2 EN VCKM VSS m0 W=1u L=0.1u
+MP2 ck2 ENB VCKM VDD m0 W=2u L=0.1u
+XB2 ck2 ckb VDD VSS INV
+XL D ck2 ckb Q VDD VSS TLATCH
+XG ck1 c2 EN ENB VDD VSS TG2
+XB3 c2 cb VDD VSS INV
+XL2 D2 c2 cb Q2 VDD VSS TLATCH
+.ENDS
+.SUBCKT TLATCH D CK CKB Q VDD VSS
+MN1 D CK n1 VSS m0 W=1u L=0.1u
+MP1 D CKB n1 VDD m0 W=2u L=0.1u
+XI1 n1 n2 VDD VSS INV
+XI2 n2 n3 VDD VSS INV
+MN2 n3 CKB n1 VSS m0 W=1u L=0.1u
+MP2 n3 CK n1 VDD m0 W=2u L=0.1u
+XO n2 Q VDD VSS INV
+.ENDS
