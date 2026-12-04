@@ -7,6 +7,8 @@
 //! supply   = V.*            # net names that are supplies (default: V.*)
 //! nmos     = nch.*|nmos.*   # MOS model names that are NMOS
 //! pmos     = pch.*|pmos.*   # MOS model names that are PMOS
+//! res      = rppoly.*|rm.*  # `X` lines (2 or 3 nodes) of an undefined master that are resistors
+//! cap      = cmim.*|cfmom.* # ... that are capacitors
 //! std_cell.INV   = SG_INV.*|C_INV.*   # standard gates per type (subckt names)
 //! std_cell.NAND2 = SG_ND2.*
 //! std_cell       = SG_.*              # untyped standard cell
@@ -36,6 +38,11 @@ pub struct Config {
     /// (gate type, pattern); type is "" when untyped.
     pub std_cell: Vec<(String, Regex)>,
     pub blackbox: Vec<Regex>,
+    /// `X` lines whose master is not a defined subckt and matches one of these
+    /// are read as a resistor (`res`) or a capacitor (`cap`) between their first
+    /// two nodes (a third node, the substrate / bulk, is ignored).
+    pub res: Vec<Regex>,
+    pub cap: Vec<Regex>,
     /// `--cone` mode: subckts always expanded (e.g. PLL/DLL, whose output clock
     /// is generated behind storage and is not reached by clock propagation).
     pub open: Vec<Regex>,
@@ -47,7 +54,7 @@ fn whole(p: &str) -> Result<Regex, String> {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { supply: vec![whole("[Vv].*").unwrap()], nmos: vec![], pmos: vec![], std_cell: vec![], blackbox: vec![], open: vec![] }
+        Config { supply: vec![whole("[Vv].*").unwrap()], nmos: vec![], pmos: vec![], std_cell: vec![], blackbox: vec![], res: vec![], cap: vec![], open: vec![] }
     }
 }
 
@@ -67,6 +74,8 @@ impl Config {
                 "pmos" => c.pmos.push(re),
                 "std_cell" => c.std_cell.push((String::new(), re)),
                 "blackbox" => c.blackbox.push(re),
+                "res" => c.res.push(re),
+                "cap" => c.cap.push(re),
                 "open" => c.open.push(re),
                 k if k.starts_with("std_cell.") => c.std_cell.push((k["std_cell.".len()..].to_string(), re)),
                 other => return Err(format!("line {}: unknown key {other}", no + 1)),

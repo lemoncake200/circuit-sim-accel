@@ -744,23 +744,53 @@ impl Library {
         }
     }
 
-    /// `X` lines that are MOS devices (called by [`parse_all`] before
-    /// [`Library::finish`]): an instance whose master is not a defined subckt
-    /// (in any letter case) and matches exactly one of the `nmos` / `pmos` rules
-    /// becomes a MOS (`d g s b`, model = master), or a MOS capacitor when
-    /// d == s, as an `M` line would. A defined subckt of that name always wins
-    /// (a PDK wrapper cell is flattened as usual). An instance with another
-    /// node count stays an (unresolved) instance, with a warning.
+    /// `X` lines that are devices (called by [`parse_all`] before
+    /// [`Library::finish`]). An instance whose master is not a defined subckt
+    /// (in any letter case) and matches exactly one device rule becomes that
+    /// device:
+    /// - `nmos` / `pmos`: a MOS (`d g s b`, model = master), or a MOS capacitor
+    ///   when d == s, as an `M` line would; needs exactly 4 nodes.
+    /// - `res` / `cap`: a resistor / capacitor between the first two nodes; needs
+    ///   2 or 3 nodes (the third, substrate / bulk, is ignored).
+    ///
+    /// A defined subckt of that name always wins (a PDK wrapper cell is
+    /// flattened as usual). Pins given by name (`$PINS`) or another node count
+    /// leave it an (unresolved) instance, with a warning.
     pub fn resolve_x_mos(&mut self, cfg: &Config) {
-        if cfg.nmos.is_empty() && cfg.pmos.is_empty() {
+        if cfg.nmos.is_empty() && cfg.pmos.is_empty() && cfg.res.is_empty() && cfg.cap.is_empty() {
             return;
         }
+        #[derive(Clone, Copy, PartialEq)]
+        enum K {
+            None,
+            Mos,
+            Res,
+            Cap,
+            Ambiguous,
+        }
         let defined: crate::fx::FxHashSet<String> = self.order.iter().map(|n| n.to_lowercase()).collect();
-        let mut memo: FxHashMap<Name, bool> = FxHashMap::default();
-        let mut is_model = |m: &Name| *memo.entry(m.clone()).or_insert_with(|| !defined.contains(&m.to_lowercase()) && cfg.model_is_p(m).is_some());
+        let mut memo: FxHashMap<Name, K> = FxHashMap::default();
+        let mut kind_of = |m: &Name| {
+            *memo.entry(m.clone()).or_insert_with(|| {
+                if defined.contains(&m.to_lowercase()) {
+                    return K::None;
+                }
+                let mos = cfg.nmos.iter().chain(&cfg.pmos).any(|r| r.is_match(m));
+                let res = cfg.res.iter().any(|r| r.is_match(m));
+                let cap = cfg.cap.iter().any(|r| r.is_match(m));
+                match (mos, res, cap) {
+                    (false, false, false) => K::None,
+                    (true, false, false) if cfg.model_is_p(m).is_some() => K::Mos,
+                    (false, true, false) => K::Res,
+                    (false, false, true) => K::Cap,
+                    _ => K::Ambiguous,
+                }
+            })
+        };
         let empty: Name = Name::from("");
-        let mut made: std::collections::BTreeMap<String, (usize, String)> = Default::default();
-        let mut bad: std::collections::BTreeMap<(String, usize), (usize, String)> = Default::default();
+        let mut made: std::collections::BTreeMap<(&'static str, String), (usize, String)> = Default::default();
+        let mut bad: std::collections::BTreeMap<(&'static str, String, usize), (usize, String)> = Default::default();
+        let mut ambiguous: std::collections::BTreeMap<String, (usize, String)> = Default::default();
         let owners: Vec<Option<String>> = self.order.iter().cloned().map(Some).chain(std::iter::once(None)).collect();
         for owner in &owners {
             let elems = match owner {
@@ -768,31 +798,63 @@ impl Library {
                 None => &mut self.top_elems,
             };
             for e in elems.iter_mut() {
-                let Elem::Inst { name, nodes, master, wl, .. } = e else { continue };
-                if !is_model(master) {
+                let Elem::Inst { name, nodes, master, wl, pins, .. } = e else { continue };
+                let k = kind_of(master);
+                if k == K::None {
                     continue;
                 }
                 let where_ = format!("{}/{}", owner.as_deref().unwrap_or("(top)"), name);
-                let Some((w, l)) = *wl else {
-                    bad.entry((master.to_string(), nodes.len())).or_insert((0, where_)).0 += 1;
-                    continue;
+                let what = match k {
+                    K::Mos => "MOS",
+                    K::Res => "resistor",
+                    K::Cap => "capacitor",
+                    _ => {
+                        ambiguous.entry(master.to_string()).or_insert((0, where_)).0 += 1;
+                        continue;
+                    }
                 };
-                made.entry(master.to_string()).or_insert((0, where_)).0 += 1;
-                let nodes = std::mem::take(nodes);
-                *e = if nodes[0] == nodes[2] {
-                    Elem::Dev { name: name.clone(), kind: DevKind::Cap, nodes: vec![nodes[1].clone(), nodes[0].clone()], w: 1.0, l: 1.0, model: empty.clone() }
-                } else {
-                    Elem::Dev { name: name.clone(), kind: DevKind::Mos, nodes, w, l, model: master.clone() }
+                let fits = pins.is_none()
+                    && match k {
+                        K::Mos => wl.is_some(),
+                        _ => (2..=3).contains(&nodes.len()),
+                    };
+                if !fits {
+                    bad.entry((what, master.to_string(), nodes.len())).or_insert((0, where_)).0 += 1;
+                    continue;
+                }
+                made.entry((what, master.to_string())).or_insert((0, where_)).0 += 1;
+                let mut nodes = std::mem::take(nodes);
+                *e = match k {
+                    K::Mos => {
+                        let (w, l) = wl.expect("checked");
+                        if nodes[0] == nodes[2] {
+                            Elem::Dev { name: name.clone(), kind: DevKind::Cap, nodes: vec![nodes[1].clone(), nodes[0].clone()], w: 1.0, l: 1.0, model: empty.clone() }
+                        } else {
+                            Elem::Dev { name: name.clone(), kind: DevKind::Mos, nodes, w, l, model: master.clone() }
+                        }
+                    }
+                    _ => {
+                        nodes.truncate(2);
+                        let kind = if k == K::Res { DevKind::Res } else { DevKind::Cap };
+                        Elem::Dev { name: name.clone(), kind, nodes, w: 1.0, l: 1.0, model: empty.clone() }
+                    }
                 };
             }
         }
-        for (m, (n, w)) in made {
-            self.warnings.push(format!("X instance(s) of {m} read as MOS ({m} matches a nmos/pmos rule and is not a subckt): {n}, e.g. {w}"));
+        for ((what, m), (n, w)) in made {
+            let rule = match what {
+                "MOS" => "a nmos/pmos rule",
+                "resistor" => "a res rule",
+                _ => "a cap rule",
+            };
+            self.warnings.push(format!("X instance(s) of {m} read as {what} ({m} matches {rule} and is not a subckt): {n}, e.g. {w}"));
         }
-        for ((m, pins), (n, w)) in bad {
-            self.warnings.push(format!(
-                "{m} matches a nmos/pmos rule but {n} X instance(s) give {pins} pins (a MOS needs d g s b): left unresolved, e.g. {w}"
-            ));
+        for ((what, m, pins), (n, w)) in bad {
+            let need = if what == "MOS" { "a MOS needs d g s b, by position" } else { "needs 2 or 3 nodes, by position" };
+            self.warnings.push(format!("{m} matches a {what} rule but {n} X instance(s) give {pins} pins ({need}): left unresolved, e.g. {w}"));
+        }
+        for (m, (n, w)) in ambiguous {
+            self.warnings.push(format!("{m} matches more than one of the nmos/pmos/res/cap rules: {n} X instance(s) left unresolved, e.g. {w}"));
         }
     }
 
@@ -2103,7 +2165,7 @@ XB out in vss nmos_model
         let w = lib.warnings.join("\n");
         assert!(!w.contains("pmos_model is not defined"), "{w}");
         assert!(w.contains("X instance(s) of pmos_model read as MOS"), "{w}");
-        assert!(w.contains("nmos_model matches a nmos/pmos rule but 1 X instance(s) give 3 pins"), "{w}");
+        assert!(w.contains("nmos_model matches a MOS rule but 1 X instance(s) give 3 pins"), "{w}");
         let f = lib.flatten(Some("T"), &cfg).unwrap();
         let kinds: Vec<_> = f.devices.iter().map(|d| (d.name.as_str(), d.kind)).collect();
         assert_eq!(kinds, [("XM1", DevKind::Mos), ("XM2", DevKind::Mos), ("XC1", DevKind::Cap)]);
@@ -2121,6 +2183,42 @@ XB out in vss nmos_model
         let wrap = format!("{t}.SUBCKT PMOS_MODEL d g s b\nMP d g s b pch\n.ENDS\n");
         let lib = super::parse_all(&[wrap], &cfg).unwrap();
         assert!(!lib.warnings.join("\n").contains("pmos_model read as MOS"));
+    }
+
+    /// Issue #61: `X` resistors / capacitors of an undefined model master become
+    /// devices through the `res` / `cap` rules (2 or 3 nodes); otherwise they stay
+    /// empty instances and cut the cell.
+    #[test]
+    fn x_line_res_cap_rules() {
+        let t = "\
+.SUBCKT RSW t1 t2 t3
+XR1 t1 t3 rppoly w=1u l=2u
+XR2 t2 t3 sub rppoly
+XC1 t3 0 cmim
+XC2 t1 t2 t3 sub cmim
+XB t1 t2 t3 $PINS a=t1 b=t2 rppoly
+.ENDS
+";
+        let cfg = Config::parse("res = rp.*\ncap = cm.*\n").unwrap();
+        let lib = super::parse_all(&[t.to_string()], &cfg).unwrap();
+        let w = lib.warnings.join("\n");
+        assert!(w.contains("X instance(s) of rppoly read as resistor (rppoly matches a res rule"), "{w}");
+        assert!(w.contains("X instance(s) of cmim read as capacitor"), "{w}");
+        assert!(w.contains("cmim matches a capacitor rule but 1 X instance(s) give 4 pins"), "{w}");
+        let f = lib.flatten(Some("RSW"), &cfg).unwrap();
+        let devs: Vec<_> = f.devices.iter().map(|d| (d.name.as_str(), d.kind, f.name(d.pins[0]).to_string(), f.name(d.pins[1]).to_string())).collect();
+        assert_eq!(
+            devs,
+            [
+                ("XR1", DevKind::Res, "t1".to_string(), "t3".to_string()),
+                ("XR2", DevKind::Res, "t2".to_string(), "t3".to_string()),
+                ("XC1", DevKind::Cap, "t3".to_string(), "0".to_string()),
+            ]
+        );
+        // one master matching two rules is left alone, with a warning
+        let both = Config::parse("res = r.*|c.*\ncap = cm.*\n").unwrap();
+        let lib = super::parse_all(&[t.to_string()], &both).unwrap();
+        assert!(lib.warnings.join("\n").contains("cmim matches more than one of the nmos/pmos/res/cap rules"));
     }
     #[test]
     fn numbers_and_expressions() {
