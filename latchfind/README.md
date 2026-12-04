@@ -40,9 +40,11 @@ hub에 묶입니다 (PLL 도달성은 통과하고, loop를 만들지 않으며,
 P / N은 model 규칙(`nmos` / `pmos`)으로만 정합니다. 어느 규칙에도 맞지 않는 MOS model이 있으면 정의 없는 cell과
 같이 분석 전에 멈추고 `# nmos = ..` / `# pmos = ..` 초안을 보여 줍니다 (`--allow-undefined`면 그 MOS는 on / off를 모르는
 X 소자). `supply =` 규칙(기본 `V*`)에 맞는 net은 예외 없이 supply입니다 (구조를 보고 신호로 바꾸지 않음). supply의
-rail 값은 bulk로만 정합니다: PMOS bulk에만 쓰이면 high, NMOS bulk에만 쓰이면 low, 둘 다이거나 어느 bulk에도 쓰이지 않으면
-값 모름. 값 모르는 supply가 gate / source / drain에 닿는 MOS는 X로 읽고, 그런 net은 실행 시작에 경고 한 줄로 나열합니다
-(`[netlist] warning: N supply net(s) are used by MOS, but are on no MOS bulk ...`, `--hier`는 `[hier] warning:`과
+rail 값은 bulk로 정합니다: PMOS bulk에만 쓰이면 high, NMOS bulk에만 쓰이면 low, 둘 다이면 값 모름. 어느 bulk에도
+쓰이지 않으면 source / drain으로 정합니다: PMOS에만 쓰이면 high, NMOS에만 쓰이면 low, 둘 다이거나 gate에만 쓰이면
+값 모름 (channel 양 끝이 모두 supply인 clamp / power switch MOS는 세지 않음). `--hier`도 cell 밖 연결까지 합친 전체
+netlist 기준으로 같은 값을 씁니다 (테스트 `rails_from_sources_without_bulk`). 값 모르는 supply가 gate / source / drain에 닿는 MOS는 X로 읽고, 그런 net은 실행 시작에 경고 한 줄로 나열합니다
+(`[netlist] warning: N supply net(s) are used by MOS, but neither their MOS bulks nor their MOS sources say ...`, `--hier`는 `[hier] warning:`과
 `master/net`). Standard cell instance는 종류와 함께 기록합니다.
 
 Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집합을 따름):

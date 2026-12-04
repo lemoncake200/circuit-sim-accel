@@ -250,8 +250,10 @@ pub fn run_with(
 ) -> Result<(Circuit, Report, ConeStats), String> {
     let chan_ports = lib.channel_ports();
     let sizes = lib.subtree_sizes();
-    let hashes = summary::subtree_hashes(lib, summary::fnv(0, format!("{cfg:?}").as_bytes()));
-    let (sums, built) = summary::summarize(lib, cfg, cache, &hashes, &state.summaries);
+    let masks = lib.rail_masks(cfg, top);
+    let mut hashes = summary::subtree_hashes(lib, summary::fnv(0, format!("{cfg:?}").as_bytes()));
+    summary::mix_rail_masks(lib, &mut hashes, &masks);
+    let (sums, built) = summary::summarize(lib, cfg, cache, &hashes, &state.summaries, &masks);
     let mut open: FxHashSet<String> = FxHashSet::default();
 
     // names of clock-like / storage nets seen so far: a child on such a net is
@@ -280,7 +282,10 @@ pub fn run_with(
                 rss_mb().0
             );
         }
-        let ckt = Circuit::build_cached(flat, cfg, cache);
+        // closed children's supply use counts too (R2 over the whole netlist)
+        let master = lib.top_choice(top)?;
+        let hints = crate::circuit::Hints { rail_use: summary::rail_use_hint(&flat, &masks, master.as_deref()), ..Default::default() };
+        let ckt = Circuit::build_hinted(flat, cfg, cache, &hints);
         let rep = analyze(&ckt, clocks)?;
         // hot: clock-like nets and storage nets of clocked latches (open any reader);
         // warm: nets of a CCC with a clock-like input (open only instances whose

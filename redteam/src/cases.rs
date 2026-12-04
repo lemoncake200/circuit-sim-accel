@@ -515,9 +515,9 @@ pub fn all() -> Vec<Case> {
             clocks: &["CK"],
             rules: None,
             status: Pass,
-            // R2: VSS is on no bulk, so its level is unknown (warned); the
-            // latch is still one of CK, phase unknown
-            check: |c| vec![c.supply("VSS", true), c.latch("XL/n1", Some("CK"), None)],
+            // R2: VSS is on no bulk but only on NMOS sources, so it is low and
+            // the latch phase is known
+            check: |c| vec![c.supply("VSS", true), c.latch("XL/n1", Some("CK"), Some(true))],
         },
         Case {
             name: "regulated_vint",

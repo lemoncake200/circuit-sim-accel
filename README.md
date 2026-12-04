@@ -282,7 +282,7 @@ GitHub에 접근할 수 없는 환경에서도 손으로 옮겨 적을 수 있�
 | 규칙 | 내용 |
 | --- | --- |
 | R1 읽기 | `supply =`(기본 `V.*`)에 맞는 net과 node `0`은 예외 없이 supply. P / N은 `nmos` / `pmos` model 규칙으로만 정함. 정의 없는 cell, 규칙에 맞지 않는 MOS model은 분석 전에 멈추고 묻습니다 (위). 10T 이상 저항은 open. TOP port는 외부 입력 |
-| R2 rail | supply가 PMOS bulk에만 쓰이면 high, NMOS bulk에만 쓰이면 low. 둘 다이거나 어느 bulk에도 쓰이지 않으면 값 모름: 그 supply가 gate / source / drain에 닿는 MOS는 X로 읽고, 그런 supply를 경고 한 줄(`supply net(s) are used by MOS, but are on no MOS bulk ...`)에 나열 |
+| R2 rail | supply가 PMOS bulk에만 쓰이면 high, NMOS bulk에만 쓰이면 low, 둘 다이면 값 모름. 어느 bulk에도 쓰이지 않으면 PMOS source / drain에만 쓰이면 high, NMOS source / drain에만 쓰이면 low, 둘 다이거나 gate에만 쓰이면 값 모름 (channel 양 끝이 모두 supply인 MOS(clamp, power switch)는 세지 않음). `--hier`도 cell 밖 연결까지 합친 전체 netlist 기준으로 같은 값을 씀. 값 모름 supply가 gate / source / drain에 닿는 MOS는 X로 읽고, 그런 supply를 경고 한 줄(`supply net(s) are used by MOS, but neither their MOS bulks nor their MOS sources say ...`)에 나열 |
 | R3 소자 | 모든 MOS는 같은 세기의 switch (W / L / 배수 등 크기는 쓰지 않음). 10T 미만 저항은 도선, capacitor는 무시. 값은 0 / 1 / X / Z이고, 서로 다른 값이 싸우면 X (어느 쪽이 이기는지 정하지 않음). 완전한 static gate 출력에서 나가는 pass 소자는 그 출력에서 끊음 |
 | R4 loop | net graph의 SCC가 loop. 짝수 cycle이 있으면 저장 후보. 홀수 loop가 clock 없이 돌거나 clock을 넣어도 안정되지 않으면 발진기: 경고만 하고 새 root로 쓰지 않음 (그 net을 `--clock`에 주면 root) |
 | R5 clock | `--clock`에서 시작. gate / loop마다 한 root의 clock 입력을 함께 움직이고 나머지 입력은 가능한 모든 값으로 고정했을 때, 출력이 0과 1을 오가면 그 root의 clock. 입력이 그 root의 clock뿐이면(아래 `src`) X(싸움, 발진)도 오가는 것으로 봄. clock은 저장 구조에서도 멈추지 않음. `--clock` net은 다른 clock이 같은 net을 구동해도(양방향 pad) 그 root로 고정 |
@@ -332,7 +332,7 @@ pulsefind는 여기에 `from_data_net`, `size_limited`, `unclassified_odd_loop`,
 | --- | --- | --- |
 | 크기(ratio)로 동작하는 회로: 약한 keeper를 이기는 write, ratioed one-shot(CK NMOS가 keeper / reset PMOS를 이겨야 함), Schmitt trigger | 싸움은 X(R3). latch는 찾지만 위상(`transparent_when`)은 모름. ratio로 pulse를 만드는 one-shot은 pulse가 나오지 않아 그 뒤 latch를 놓치고, 지연 경로의 Schmitt는 극성을 몰라 pulse로 보지 않음(latch는 CK의 latch로 찾음) | redteam `bus_holder`, `gio_bus_keeper`, `oneshot_xor_reset`, `schmitt_delay_chop`, 테스트 `jam_latch_without_sizes` |
 | capacitor 결합 (AC coupling, RC 미분기 pulse) | capacitor는 무시(R3): 결합 node는 저항 pull-up만 남아 pulse를 찾지 못하고 그 latch도 놓침 | redteam `rc_differentiator` |
-| 어느 bulk에도 쓰이지 않는 supply (NMOS bulk가 VBB인 cell의 VSS, gate에만 쓰인 VBIAS / VREF / VCTRL) | R2: 값 모름. 그 supply를 쓰는 MOS는 X라 지나는 clock / pulse가 멈추거나 위상을 모름. 경고 한 줄에 나열 | redteam `vss_not_bulk_tie_low`, `diff_receiver`, `cml_divider`, `diff_ring_vco` |
+| gate에만 쓰인 supply (VBIAS / VREF / VCTRL), 또는 bulk에 없이 PMOS와 NMOS source에 모두 쓰인 supply | R2: 값 모름. 그 supply를 쓰는 MOS는 X라 지나는 clock / pulse가 멈추거나 위상을 모름. 경고 한 줄에 나열 | redteam `diff_receiver`, `cml_divider`, `diff_ring_vco`, `dcc_integrator` |
 | `supply =` 규칙(기본 `V*`)에 맞는 이름의 신호 (`VCTRL`, 이름이 `V`로 시작하는 port) | 예외 없이 supply. 그 net을 지나는 clock / data는 끊김 | redteam `port_named_vout`, `lowercase_v_internal` |
 | 입력이 14개를 넘는 CCC (넓은 pass mux, bit line에 cell이 여러 개 붙은 sense amp) | R8: 표가 없어 loop를 시뮬레이션하지 않음. 안의 cross-coupled 쌍은 `opaque_ccc`, loop는 `undecided_loop` 후보. 쌍이 아닌 저장 구조는 놓침 | redteam `mux16_into_latch`, `blsa_8cells` |
 | 5 주기 이상마다 반복하는 분주기 | 분주기(새 root)로 보지 않음. 입력이 clock뿐이면 출력이 위상 모름으로 clock을 이어받고 loop는 pass(latch 아님) | 코드 (`simulate_loop`) |
@@ -402,7 +402,7 @@ flat과 `--hier` 모두 검사합니다 (테스트 `same_circuit_in_other_syntax
 | 저항값이 10T 이상인 저항, 저항 같은 parameter(`R`, `Rt`, `res`, `resistance`)가 10T 이상인 `X` instance (`R1 a b 10T`, `R=1e13`, `'2*rbig'`, `XEM a b EMSW R=10T`, pin 3개인 `XEM a b c EMSEL Rt=20T`) | open(연결 없음)으로 버리고 개수를 경고. cell 이름은 보지 않고 pin 수와 상관없음. `X` 줄의 `Rt=` strap과 같은 기준. 10T 미만이면 이전처럼 (`R`은 저항, pin 2~3개 `Rt`는 short, 그 밖의 `X`는 보통 instance). **이전에는** `R` 줄은 값과 상관없이 연결, pin 3개 이상 instance의 `R=`는 무시, pin 4개 이상의 `Rt=` 줄은 형식 오류 | 테스트 `same_circuit_in_other_syntax` (`open_res.cdl`), 단위 테스트 `resistor_of_10t_is_open` |
 | `Rt` strap만으로 된 cell(EM / metal option)에 닫힌 strap이 여러 개 (내부 node를 지나는 사슬, 독립 strap 두 개) | 모두 short. port 3개 이상을 한 net으로 묶는 strap만 selector의 선택 안 된 입력으로 보고 open (`Rt`가 같아 정할 수 없으면 닫고 경고). **이전에는** 가장 작은 strap 하나만 남겨 사슬 / 두 번째 strap이 끊기고, 그 길의 clock과 latch를 **놓침** | 테스트 `straps_and_clamps_on_clock_path` |
 | MOS bulk인데 `supply =` 규칙에 맞지 않는 net (`GND`, shield / dummy supply) | 경고 한 줄 (bulk 개수 순 5개). 신호로 읽히므로 실제 supply이면 그 위 gate가 rail을 잃고 clock이 조용히 멈춤. **이전에는** 경고 없음 | 테스트 `bulk_net_outside_supply_rule_is_warned` |
-| 한 cell에 clock buffer와 VDD-VSS 사이 큰 clamp NMOS(power clamp, dummy)가 같이 있음 | rail 값은 bulk로만 정하므로(R2) clamp는 영향 없음. **이전에는** `--hier`가 그 cell에서 VDD를 low로 읽어 clock이 멈추고 뒤 latch를 **놓침** (flat은 정상) | 테스트 `straps_and_clamps_on_clock_path` |
+| 한 cell에 clock buffer와 VDD-VSS 사이 큰 clamp NMOS(power clamp, dummy)가 같이 있음 | rail 값은 bulk로 먼저 정하므로(R2) clamp는 영향 없음. **이전에는** `--hier`가 그 cell에서 VDD를 low로 읽어 clock이 멈추고 뒤 latch를 **놓침** (flat은 정상) | 테스트 `straps_and_clamps_on_clock_path` |
 | `X` 줄의 `M=` (병렬 instance) | 그 아래 MOS의 W에 곱해 기록 (판정에는 쓰지 않음) | 단위 테스트 `instance_multiplier_scales_devices` |
 | instance 줄의 parameter 값 (`XI1 a y INV WN=0.2u WP=0.35u`) | 크기는 판정에 쓰지 않으므로 값마다 변형을 만들지 않고 master 하나로 분석. 저항 parameter(`R=`, `Rt=`)는 instance 값을 읽음 (`switch` 규칙, 10T open) | 테스트 `jam_latch_without_sizes` |
 | 계산할 수 없는 parameter 값 | 경고 한 줄. 저항값이면 short로 읽음 (크기는 쓰지 않으므로 영향 없음) | 코드 |
