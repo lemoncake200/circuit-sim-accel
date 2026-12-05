@@ -501,7 +501,8 @@ clock:DQS 145 → 147개(write leveling flop), pulse:CK 1,014 → 1,024개(A12 /
 
 새 latch는 모두 찾습니다. pulsefind가 느려진 원인은 auto precharge timer입니다: flag → ICLK flop 12단 → precharge pulse →
 flag reset이 홀수 loop(net 85개)로 잡혀, pulse 생성기인지 보는 toggle simulation을 loop마다 약 0.1 s 하고, 같은 PERI 층을
-여는 단계마다 다시 합니다(bank 8개 × 여러 번). 고칠 대상으로 남겨 둡니다. `--io 16`은 전에는 instance 줄 끝의 `$` 주석이
+여는 단계마다 다시 했습니다(bank 8개 × 여러 번). #86에서 같은 loop의 toggle 결과를 다른 context / 단계에서 재사용해
+64 Mb x8 10.2 s → 5.2 s, x16 11.6 s → 7.0 s, 512 Mb 18.1 s → 13.2 s가 되었습니다(출력 같음). `--io 16`은 전에는 instance 줄 끝의 `$` 주석이
 줄바꿈 뒤로 넘어가 읽히지 않았습니다(생성기 버그, 고침).
 
 이 칩에서 처음 드러난 문제 (모두 합성 예에서 확인, 실제 칩 결과 아님):
