@@ -14,10 +14,10 @@
 //! std_cell       = SG_.*              # untyped standard cell
 //! blackbox       = ARRAY_.*|ANA_.*    # subckts not flattened (cell arrays, analog macros)
 //! open           = PLL_.*|DLL_.*      # --cone: always expand (clocks generated behind storage)
-//! short:t1,t3    = RSW.*              # custom cells: these pins are one net (rest not connected)
-//! cut            = DUMMY_.*           # custom cells: not connected at all
-//! switch         = EM.*               # custom cells: R / Rt / res / resistance >= 10T open, else short
-//! switch:1,3     = EMSEL.*            # ... between these pins (name or 1-based position)
+//! cell NAND2X  = (A B Y VDD VSS) Y = !(A & B)   # a cell: its pins in line order, then OUT = expression
+//! cell EFUSE   = short                         # all pins one net
+//! cell RSW     = (T1 T2 T3) short T1 T3         # these pins one net, the rest not connected
+//! cell DUMMY.* = open                          # not connected at all
 //! open_10t       = FUSEBOX/R.*        # elements of 10T or more: open (CELL/ELEMENT)
 //! short_10t      = OPT/XR1            # ... short (first two nodes are one net)
 //! rail_high      = VBN|VREF.*         # supply nets that are high / low (original
@@ -31,19 +31,23 @@
 //!
 //! An element with a resistance of 10T or more (`R` line, `X .. Rt=` strap,
 //! `X` instance with `R=` / `Rt=` / `res=` / `resistance=`) is not read as open
-//! or short by the tools: a cell rule of its master (`X` instance), or an
-//! `open_10t` / `short_10t` rule on `CELL/ELEMENT` (the subckt the line is
-//! written in, `(top)` outside any) decides; otherwise the tools stop and list
+//! or short by the tools: an `open_10t` / `short_10t` rule on `CELL/ELEMENT`
+//! (the subckt the line is written in, `(top)` outside any) decides, also for
+//! an `X` instance whose master has a `cell` rule; otherwise the tools stop and list
 //! it like an undefined cell (`--allow-undefined`: read as open).
 //!
-//! Cell rules (`short`, `cut`, `switch`) apply to every instance of a matching
-//! master, defined or not; the instance's contents are not used. Pins are the
-//! master's port names, or 1-based positions on the instance line; without a
-//! pin list, `short` joins all pins and `switch` needs exactly two. A `switch`
-//! takes its resistance from the instance line, else from the master's
-//! parameter default. See `cdl::Library::apply_cells`. A master that is neither
-//! defined nor covered by a rule makes the tools stop and list it with a stub of
-//! these lines (`latchfind --check`), unless `--allow-undefined` is given.
+//! `cell` rules say what a cell is, by master name (a regex), for a master
+//! with no `.SUBCKT` definition (or to replace one): a boolean expression per
+//! output over its pins (`!`/`~` not, `&`/`*` and, `|`/`+` or, `^` xor, `0`,
+//! `1`, parentheses), `open`, or `short` (all pins, or the listed ones). The
+//! pin list names the instance's nodes in line order and must have as many
+//! pins as the instance; pins an expression does not use are not connected.
+//! An expression becomes complementary CMOS transistors in a generated subckt
+//! (see `cellexpr`). An instance with a resistance parameter of 10T or more
+//! is not decided by its cell rule: `open_10t` / `short_10t` decide it. A
+//! master that is neither defined nor covered by a rule makes the tools stop
+//! and list it with a stub of `cell` lines to fill in (`latchfind --check`),
+//! unless `--allow-undefined` is given.
 //!
 //! A black-boxed instance is not flattened. Its ports are tied to one hub net
 //! by influence-only edges: PLL / clock reachability passes through it, but it
@@ -75,7 +79,7 @@ pub struct Config {
     /// `--cone` mode: subckts always expanded (e.g. PLL/DLL, whose output clock
     /// is generated behind storage and is not reached by clock propagation).
     pub open: Vec<Regex>,
-    /// Custom cells: `short` / `cut` / `switch` rules, first match wins.
+    /// `cell` rules (expression / open / short), first match wins.
     pub cells: Vec<CellRule>,
     /// Elements of 10T or more by `CELL/ELEMENT`: open / short.
     pub open_10t: Vec<Regex>,
@@ -85,20 +89,13 @@ pub struct Config {
     pub rail_low: Vec<Regex>,
 }
 
-/// What a custom cell is (see the module doc).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CellKind {
-    Short,
-    Cut,
-    Switch,
-}
-
+/// A `cell` rule (see the module doc).
 #[derive(Debug, Clone)]
 pub struct CellRule {
-    pub kind: CellKind,
-    /// port names or 1-based positions; empty = default (see the module doc)
-    pub pins: Vec<String>,
     pub re: Regex,
+    /// the pin names in line order (empty: not given)
+    pub pins: Vec<String>,
+    pub body: crate::cellexpr::Body,
 }
 
 fn whole(p: &str) -> Result<Regex, String> {
@@ -120,8 +117,16 @@ impl Config {
                 continue;
             }
             let (k, v) = line.split_once('=').ok_or(format!("line {}: expected key = regex", no + 1))?;
+            let k = k.trim();
+            if k.starts_with("cell ") || k.starts_with("cell\t") {
+                let name = k[4..].trim();
+                let re = whole(name)?;
+                let (pins, body) = crate::cellexpr::parse_body(v).map_err(|e| format!("line {}: cell {name}: {e}", no + 1))?;
+                c.cells.push(CellRule { re, pins, body });
+                continue;
+            }
             let re = whole(v)?;
-            match k.trim() {
+            match k {
                 "supply" => c.supply.push(re),
                 "nmos" => c.nmos.push(re),
                 "pmos" => c.pmos.push(re),
@@ -136,17 +141,11 @@ impl Config {
                 "rail_low" => c.rail_low.push(re),
                 k if k.starts_with("std_cell.") => c.std_cell.push((k["std_cell.".len()..].to_string(), re)),
                 k if ["short", "cut", "switch"].contains(&k.split(':').next().unwrap_or("").trim()) => {
-                    let (kind, pins) = k.split_once(':').unwrap_or((k, ""));
-                    let kind = match kind.trim() {
-                        "short" => CellKind::Short,
-                        "cut" => CellKind::Cut,
-                        _ => CellKind::Switch,
-                    };
-                    let pins: Vec<String> = pins.split([',', ' ']).map(str::trim).filter(|p| !p.is_empty()).map(str::to_string).collect();
-                    if kind == CellKind::Cut && !pins.is_empty() {
-                        return Err(format!("line {}: cut takes no pin list", no + 1));
-                    }
-                    c.cells.push(CellRule { kind, pins, re });
+                    return Err(format!(
+                        "line {}: `{k}` rules were replaced by `cell NAME = ...` (a boolean expression, open or short), e.g. `cell {} = short`",
+                        no + 1,
+                        v.trim()
+                    ))
                 }
                 other => return Err(format!("line {}: unknown key {other}", no + 1)),
             }
@@ -159,7 +158,7 @@ impl Config {
 
     /// Supply-named net; node `0` (SPICE ground) always is.
     pub fn is_supply(&self, net: &str) -> bool {
-        net == "0" || self.supply.iter().any(|r| r.is_match(net))
+        net == "0" || net == crate::cellexpr::VDD || net == crate::cellexpr::VSS || self.supply.iter().any(|r| r.is_match(net))
     }
 
     /// [`crate::cdl::Library::rail_masks`] bits for a supply's original name
@@ -177,6 +176,13 @@ impl Config {
 
     /// Some(true) = PMOS, Some(false) = NMOS, None = unknown model.
     pub fn model_is_p(&self, model: &str) -> Option<bool> {
+        // MOS generated for `cell` expressions
+        if model == crate::cellexpr::NMOS {
+            return Some(false);
+        }
+        if model == crate::cellexpr::PMOS {
+            return Some(true);
+        }
         let n = self.nmos.iter().any(|r| r.is_match(model));
         let p = self.pmos.iter().any(|r| r.is_match(model));
         match (n, p) {
@@ -190,7 +196,7 @@ impl Config {
         self.open.iter().any(|r| r.is_match(subckt))
     }
 
-    /// The first custom-cell rule matching a master name.
+    /// The first `cell` rule matching a master name.
     pub fn cell_rule(&self, master: &str) -> Option<&CellRule> {
         self.cells.iter().find(|r| r.re.is_match(master))
     }

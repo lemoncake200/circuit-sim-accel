@@ -11,7 +11,8 @@ cargo run -- tests/netlists/t_models.cdl --top TOP --config tests/netlists/rules
 cargo test
 ```
 
-코드 위치: custom cell 규칙(`short` / `cut` / `switch`)은 `cdl::Library::apply_cells`, 정의 없는 cell 목록은
+코드 위치: `cell` 규칙(boolean 식 / open / short)은 `cdl::Library::apply_cells`, 식을 complementary CMOS subckt
+(`MASTER%cell`, supply `.GLOBAL %VDD/%VSS`)로 만드는 것은 `cellexpr::build`, 정의 없는 cell 목록은
 `cdl::Library::undefined_masters`와 `cdl::undefined_report`입니다. black box instance는 flatten하지 않고 port를 influence-only
 간선으로 hub에 묶습니다 (PLL 도달성은 통과하고, loop를 만들지 않으며, clock을 전파하지 않음).
 supply와 rail 값(R1, R2)은 `--hier`도 cell 밖 연결까지 합친 전체 netlist 기준으로 정합니다 (테스트 `rails_from_sources_without_bulk`).
@@ -37,7 +38,7 @@ supply와 rail 값(R1, R2)은 `--hier`도 cell 밖 연결까지 합친 전체 ne
 - `Rt=`가 있는 `X` 줄은 metal strap / EM 저항: 10T 미만이면 short(두 net이 합쳐지고 두 이름 모두로 찾을 수 있음). `Rt` strap만으로 된
   subckt에서 port 3개 이상을 한 net으로 묶게 되는 strap은 `Rt`가 작은 것부터 이어 가며 정합니다 (`I1-O Rt=0.1`, `I2-O Rt=1k`이면 `I1-O`만 short).
 - 10T 이상 저항(`R` 줄 값, 저항 parameter `R` / `Rt` / `res` / `resistance`(대소문자 무관)가 붙은 `X` 줄)은 pin 수와 cell 이름을 보지 않고
-  규칙으로 정합니다: `X` instance는 master의 cell 규칙, 그 밖은 `open_10t` / `short_10t = CELL/소자`(CELL은 그 줄의 subckt, 밖이면 `(top)`).
+  `open_10t` / `short_10t = CELL/소자` 규칙으로만 정합니다 (CELL은 그 줄의 subckt, 밖이면 `(top)`; master의 `cell` 규칙은 쓰지 않음).
   그 밖의 `R` 소자는 유한 저항.
 - drain == source인 MOS는 MOS 커패시터 (gate-drain cap으로 기록). 커패시터는 기록만 하고 판정에 쓰지 않습니다.
 - MOS bulk인데 `supply =`에 맞지 않는 net은 bulk 단자를 port를 따라 올라가 찾고 경고합니다.
@@ -233,7 +234,7 @@ clock은 층의 inverter를 거침), 같은 master의 문맥 수만큼 분석(`-
   **모든 V\* net은 어떤 소자의 source / drain / bulk로 쓰이는 rail**이고(gate에만 쓰이는 V\* net 없음), 신호는 V로 시작하지 않습니다.
 - CDL 문법: `.GLOBAL`(array rail), `*.PININFO`, `$` 주석, `+` 이어 쓰기, parameter cell과 instance parameter, `PARAM:`,
   `M=`, X 줄 MOS / 저항 / 커패시터, `R` / `C` 줄, `Q` / `D` 줄(경고와 함께 읽지 않음), e-fuse와 metal option cell
-  (`switch` 규칙, 10T open), bus port, master 앞의 `/`, 소문자 keyword.
+  (`cell .. = short`, 10T 이상은 `open_10t`), bus port, master 앞의 `/`, 소문자 keyword.
 
 DDR3 규격(JESD79-3의 명령, mode register, 기능)과 대조 (2026-12-05, 합성 칩이 무엇을 갖췄는지):
 
