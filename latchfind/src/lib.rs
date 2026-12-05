@@ -2,6 +2,7 @@
 pub mod analysis;
 pub mod cache;
 pub mod cdl;
+pub mod cellexpr;
 pub mod circuit;
 pub mod cone;
 pub mod config;

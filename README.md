@@ -102,10 +102,10 @@ cap      = cmim.*|cfmom.*           # ... 커패시터로
 std_cell.INV = SG_INV.*|C_INV.*    # 종류별 standard gate (subckt 이름)
 blackbox = ARRAY_.*|ANA_.*         # flatten하지 않음: cell array, analog macro
 open     = PLL_.*|DLL_.*           # --hier / --cone에서 항상 펼침 (아래 참고)
-short:t1,t3 = RSW.*                # custom cell: 이 pin들을 한 net으로 (나머지 pin은 연결 없음)
-cut      = DUMMY_.*                # custom cell: 아무 데도 연결하지 않음
-switch   = EM.*                    # custom cell(pin 2개): R / Rt / res / resistance가 10T 이상이면 open, 아니면 short
-switch:1,3 = EMSEL.*               # ... 이 두 pin 사이 (pin 이름 또는 1부터 센 위치)
+cell NAND2X = (A B Y VDD VSS) Y = !(A & B)   # 정의 없는 cell: pin을 줄 순서대로 쓰고 출력 = boolean 식
+cell EFUSE  = short                # 모든 pin을 한 net으로
+cell RSW    = (T1 T2 T3) short T1 T3   # 이 pin들만 한 net으로 (나머지 pin은 연결 없음)
+cell DUMMY_.* = open               # 아무 데도 연결하지 않음
 open_10t  = FUSEBOX/R.*            # 10T 이상 소자: open (CELL/소자 이름, CELL은 그 줄이 있는 subckt, 밖이면 (top))
 short_10t = OPT/XR1                # ... short (처음 두 node를 한 net으로)
 rail_high = VBN|VREF.*             # supply의 high / low를 직접 지정 (원래 이름). gate에만 쓰인 bias 등
@@ -113,11 +113,19 @@ rail_low  = VBBN                   # R2로 정하지 못하는 supply용. 둘 �
 ```
 
 - `blackbox`: 내용을 보지 않고 port끼리 도달 관계만 남깁니다. amsplan의 영역 탐색도 여기서 멈춥니다.
-- `short` / `cut` / `switch`: 정의가 없거나 내용을 믿을 수 없는 cell(저항 스위치, metal option 등)을 사용자가 정합니다.
-  맞는 master의 모든 instance에 적용하고, 정의가 있어도 내용은 쓰지 않습니다. pin은 master의 port 이름이나 instance 줄의
-  위치(1부터)입니다. 정의 없는 master는 이름이 없으므로 위치로 씁니다. pin 목록이 없으면 `short`는 모든 pin을 묶고
-  `switch`는 pin이 정확히 2개여야 합니다. `switch`의 저항은 instance 줄의 값, 없으면 master의 parameter 기본값입니다.
-  적용하지 못한 instance(없는 pin, 저항 없음)는 그대로 두고 경고합니다.
+- `cell 이름 = ...`: 정의가 없거나 내용을 믿을 수 없는 cell(저항 스위치, metal option, 빠진 gate 등)이 무엇인지 사용자가
+  직접 씁니다. 도구가 정해 둔 모양(template)은 없고, 다음 셋 중 하나입니다 (2026-12-05 사용자 결정).
+  - **boolean 식**: `(P1 P2 ..) OUT = 식; OUT2 = 식`. 괄호 안에 instance 줄의 node 순서대로 pin 이름을 모두 쓰고(개수가 줄과
+    같아야 함), 출력 pin마다 식을 씁니다. 연산자는 `!` / `~` not, `&` / `*` and, `|` / `+` or, `^` xor, `0`, `1`, 괄호이고
+    우선순위는 not > and > xor > or 입니다. 식에 자기 출력을 넣어도 됩니다 (예: `Q = D & E | Q & !E`, latch).
+    식은 도구 안에서 같은 세기의 complementary CMOS(출력마다 gate 하나, 필요하면 입력 / 출력 inverter)로 바뀌어
+    다른 cell과 똑같이 분석됩니다. 식에 쓰지 않은 pin(supply pin 포함)은 연결하지 않습니다.
+  - **open**: 아무 데도 연결하지 않음.
+  - **short**: pin 목록이 없으면 모든 pin, 있으면 그 pin들(이름 또는 1부터 센 위치)을 한 net으로. 나머지는 연결하지 않음.
+
+  맞는 master의 모든 instance에 적용하고, 정의가 있어도 내용은 쓰지 않습니다. pin 수가 다른 instance는 그대로 두고
+  경고합니다. 저항 parameter가 10T 이상인 instance는 cell 규칙이 아니라 `open_10t` / `short_10t`로 정합니다 (아래).
+  이전의 `short:..` / `cut` / `switch` 규칙은 없어졌고, 쓰면 무엇으로 바꿀지 알려 주는 오류가 납니다.
 
 #### 정의 없는 cell, 규칙에 맞지 않는 MOS model: 먼저 묻습니다
 
@@ -130,8 +138,9 @@ latchfind $N --check        # 목록과 초안만 출력 (남은 것이 없으�
 ```
 
 목록에는 master마다 instance 줄 수, pin 수, parameter 이름, 첫 instance 줄이 나오고, 이어서 cell마다
-`# blackbox = ..`, `# short:1,2 = ..`, `# switch:1,2 = ..`, `# cut = ..`(pin 2~3개면 `# res` / `# cap`도) 주석 줄이 나옵니다.
-cell마다 맞는 줄 하나의 주석을 풀어 `--config` 파일에 넣거나, 정의가 든 netlist를 추가하면 됩니다.
+`# cell 이름 = (P1 .. Pn) OUT = ...`, `# cell 이름 = open`, `# cell 이름 = short` 주석 줄이 나옵니다.
+cell마다 한 줄을 골라(식이면 pin 이름과 식을 채워) 주석을 풀고 `--config` 파일에 넣거나, 정의가 든 netlist를 추가하면 됩니다.
+10T 이상 소자는 `CELL/소자`마다 `open_10t` / `short_10t` 초안이 나옵니다.
 규칙에 맞지 않는 MOS model은 model마다 device 줄 수와 `# nmos = ..` / `# pmos = ..` 초안이 나옵니다. P / N은 model 규칙으로만
 정하고 크기나 연결로 추측하지 않습니다.
 `--allow-undefined`를 주면 멈추지 않고 남은 cell을 모두 black box로, 규칙에 맞지 않는 MOS는 on / off를 모르는 소자(X)로 읽습니다 (clock이 들어가면 구동원 없는 출력이
@@ -285,7 +294,7 @@ GitHub에 접근할 수 없는 환경에서도 손으로 옮겨 적을 수 있�
 
 | 규칙 | 내용 |
 | --- | --- |
-| R1 읽기 | 원래 이름(net을 만든 곳의 이름: TOP의 port와 net, cell 안에서 만든 net, `.GLOBAL`)이 `supply =`(기본 `V.*`)에 맞는 net과 node `0`은 예외 없이 supply. cell port 이름은 따지지 않음 (`--hier`도 같음: 모든 instance에서 supply에 연결된 port만 supply). P / N은 `nmos` / `pmos` model 규칙으로만 정함. 정의 없는 cell, 규칙에 맞지 않는 MOS model은 분석 전에 멈추고 묻습니다 (위). 10T 이상 값의 소자도 멈추고 묻습니다 (`open_10t` / `short_10t`). TOP port는 외부 입력 |
+| R1 읽기 | 원래 이름(net을 만든 곳의 이름: TOP의 port와 net, cell 안에서 만든 net, `.GLOBAL`)이 `supply =`(기본 `V.*`)에 맞는 net과 node `0`은 예외 없이 supply. cell port 이름은 따지지 않음 (`--hier`도 같음: 모든 instance에서 supply에 연결된 port만 supply). P / N은 `nmos` / `pmos` model 규칙으로만 정함. 정의 없는 cell, 규칙에 맞지 않는 MOS model은 분석 전에 멈추고 묻습니다 (위). 정의 없는 cell은 사용자가 `cell` 규칙으로 boolean 식 / open / short를 직접 씀 (도구가 모양을 고르지 않음). 10T 이상 값의 소자도 멈추고 묻습니다 (`open_10t` / `short_10t`). TOP port는 외부 입력 |
 | R2 rail | `rail_high` / `rail_low` 규칙이 원래 이름에 맞으면 그 값 (사용자 지정이 먼저, 둘 다 맞으면 값 모름). 그 밖에는 supply가 PMOS bulk에만 쓰이면 high, NMOS bulk에만 쓰이면 low, 둘 다이면 값 모름. 어느 bulk에도 쓰이지 않으면 PMOS source / drain에만 쓰이면 high, NMOS source / drain에만 쓰이면 low, 둘 다이거나 gate에만 쓰이면 값 모름 (channel 양 끝이 모두 supply인 MOS(clamp, power switch)는 세지 않음). `--hier`도 cell 밖 연결까지 합친 전체 netlist 기준으로 같은 값을 씀. 값 모름 supply가 gate / source / drain에 닿는 MOS는 X로 읽고, 그런 supply를 경고 한 줄(`supply net(s) are used by MOS, but neither their MOS bulks nor their MOS sources say ...`)에 나열. 경고에 나온 net이 bias / 기준 전압이면 `rail_high` / `rail_low`로 값을 주면 됨 (2026-12-04 사용자 결정: 도구가 추측하지 않고 사용자가 지정) |
 | R3 소자 | 모든 MOS는 같은 세기의 switch (W / L / 배수 등 크기는 쓰지 않음). 10T 미만 저항은 도선, capacitor는 무시. 값은 0 / 1 / X / Z이고, 서로 다른 값이 싸우면 X (어느 쪽이 이기는지 정하지 않음). 완전한 static gate 출력에서 나가는 pass 소자는 그 출력에서 끊음 |
 | R4 loop | net graph의 SCC가 loop. 짝수 cycle이 있으면 저장 후보. 홀수 loop가 clock 없이 돌거나 clock을 넣어도 안정되지 않으면 발진기: 경고만 하고 새 root로 쓰지 않음 (그 net을 `--clock`에 주면 root). 예외(2026-12-04 결정, recall 우선): pulsefind는 TOP clock이 닿지 않는 자유 발진기를 `FREEOSCk` root로 쓰고 그 latch에 `free_oscillator` review 코드를 붙여 저신뢰 후보로 냄 |
@@ -404,16 +413,16 @@ flat과 `--hier` 모두 검사합니다 (테스트 `same_circuit_in_other_syntax
 | `$PINS` (pin 이름으로 연결) | 정상. **이전에는** 주석으로 버려 pin 수 불일치로 instance를 비워 둠 | 같은 테스트 (`pins.cdl`) |
 | 노드 `0` | ground(global, supply). **이전에는** cell마다 따로인 이름 없는 신호 net | 같은 테스트 (`ground.cdl`) |
 | supply가 아닌 `.GLOBAL` net을 cell 안에서 port 없이 씀 (global clock) | 계층을 따라 port로 넘김. **이전에는** `--hier`에서 연결이 끊겨 그 clock의 latch를 **전부 놓침** (flat은 정상) | 테스트 `global_clock_inside_cells` |
-| 저항값이 10T 이상인 저항, 저항 같은 parameter(`R`, `Rt`, `res`, `resistance`)가 10T 이상인 `X` instance와 `Rt` strap (`R1 a b 10T`, `R=1e13`, `'2*rbig'`, `XEM a b EMSW R=10T`, pin 3개인 `XEM a b c EMSEL Rt=20T`) | open인지 short인지 정하지 않고 **분석 전에 멈추고 목록과 규칙 초안**을 보여 줌 (종료 코드 3, `--check`에도 나옴). `X` instance는 master의 cell 규칙(`switch` 등)이 정하고, 그 밖에는 `open_10t` / `short_10t = CELL/소자` 규칙이 정함 (둘 다 맞으면 오류). `--allow-undefined`면 open으로 읽고 경고. **이전에는** 묻지 않고 open으로 버림 | 단위 테스트 `resistor_of_10t_is_listed`, 테스트 `switch_by_resistance`, `same_circuit_in_other_syntax` (`open_res.cdl`) |
+| 저항값이 10T 이상인 저항, 저항 같은 parameter(`R`, `Rt`, `res`, `resistance`)가 10T 이상인 `X` instance와 `Rt` strap (`R1 a b 10T`, `R=1e13`, `'2*rbig'`, `XEM a b EMSW R=10T`, pin 3개인 `XEM a b c EMSEL Rt=20T`) | open인지 short인지 정하지 않고 **분석 전에 멈추고 목록과 규칙 초안**을 보여 줌 (종료 코드 3, `--check`에도 나옴). `open_10t` / `short_10t = CELL/소자` 규칙만 정함 (`X` instance는 master에 `cell` 규칙이 있어도 이 규칙으로 정함, 둘 다 맞으면 오류). `--allow-undefined`면 open으로 읽고 경고. **이전에는** 묻지 않고 open으로 버림 | 단위 테스트 `resistor_of_10t_is_listed`, 테스트 `elements_of_10t_are_decided_by_open_10t_and_short_10t`, `same_circuit_in_other_syntax` (`open_res.cdl`) |
 | `Rt` strap만으로 된 cell(EM / metal option)에 닫힌 strap이 여러 개 (내부 node를 지나는 사슬, 독립 strap 두 개) | 모두 short. port 3개 이상을 한 net으로 묶는 strap만 selector의 선택 안 된 입력으로 보고 open (`Rt`가 같아 정할 수 없으면 닫고 경고). **이전에는** 가장 작은 strap 하나만 남겨 사슬 / 두 번째 strap이 끊기고, 그 길의 clock과 latch를 **놓침** | 테스트 `straps_and_clamps_on_clock_path` |
 | MOS bulk인데 `supply =` 규칙에 맞지 않는 net (`GND`, shield / dummy supply) | 경고 한 줄 (bulk 개수 순 5개). 신호로 읽히므로 실제 supply이면 그 위 gate가 rail을 잃고 clock이 조용히 멈춤. **이전에는** 경고 없음 | 테스트 `bulk_net_outside_supply_rule_is_warned` |
 | 한 cell에 clock buffer와 VDD-VSS 사이 큰 clamp NMOS(power clamp, dummy)가 같이 있음 | rail 값은 bulk로 먼저 정하므로(R2) clamp는 영향 없음. **이전에는** `--hier`가 그 cell에서 VDD를 low로 읽어 clock이 멈추고 뒤 latch를 **놓침** (flat은 정상) | 테스트 `straps_and_clamps_on_clock_path` |
 | `X` 줄의 `M=` (병렬 instance) | 그 아래 MOS의 W에 곱해 기록 (판정에는 쓰지 않음) | 단위 테스트 `instance_multiplier_scales_devices` |
-| instance 줄의 parameter 값 (`XI1 a y INV WN=0.2u WP=0.35u`) | 크기는 판정에 쓰지 않으므로 값마다 변형을 만들지 않고 master 하나로 분석. 저항 parameter(`R=`, `Rt=`)는 instance 값을 읽음 (`switch` 규칙, 10T open) | 테스트 `jam_latch_without_sizes` |
+| instance 줄의 parameter 값 (`XI1 a y INV WN=0.2u WP=0.35u`) | 크기는 판정에 쓰지 않으므로 값마다 변형을 만들지 않고 master 하나로 분석. 저항 parameter(`R=`, `Rt=`)는 instance 값을 읽음 (10T 이상이면 `open_10t` / `short_10t`로 정함) | 테스트 `jam_latch_without_sizes` |
 | 계산할 수 없는 parameter 값 | 경고 한 줄. 저항값이면 short로 읽음 (크기는 쓰지 않으므로 영향 없음) | 코드 |
 | `D`, `Q`, `L`, `V`, `I`, `E`~`H` 등 다른 소자, `.LIB`, `.CONNECT` 등 지시어 | 읽지 않음. 종류별 개수와 예를 경고 (`.MODEL`, `.OPTION`, `.TEMP`, `.END`는 경고 없음) | 같은 테스트 (`ignored.cdl`) |
 | 형식이 틀린 줄 (노드가 모자란 `M` / `R` / `C`, master 없는 `X`) | 건너뛰고 경고. **이전에는** 한 줄 때문에 전체 실행이 실패 | 단위 테스트 `unread_input_is_warned` |
-| 정의 없는 master (`XS a b c RSW`, `.SUBCKT RSW`가 어디에도 없음) | 분석 전에 멈추고 목록 + 규칙 초안 출력. `short` / `cut` / `switch` / `blackbox` / `res` / `cap` 규칙이나 `--allow-undefined`(black box)로 진행. **이전에는** 빈 cell로 읽어(경고만) 그 cell을 지나는 clock이 끊기고 뒤의 latch를 목록에도 없이 놓침 (이슈 #61의 저항 스위치) | 테스트 `custom_cells.rs` |
+| 정의 없는 master (`XS a b c RSW`, `.SUBCKT RSW`가 어디에도 없음) | 분석 전에 멈추고 목록 + 규칙 초안 출력. 사용자가 `cell` 규칙(boolean 식 / `open` / `short`)으로 정하거나(`blackbox` / `res` / `cap` 규칙도 받음), `--allow-undefined`(black box)로 진행. **이전에는** 빈 cell로 읽어(경고만) 그 cell을 지나는 clock이 끊기고 뒤의 latch를 목록에도 없이 놓침 (이슈 #61의 저항 스위치) | 테스트 `custom_cells.rs` |
 | 중첩 `.SUBCKT` 정의 | 지원하지 않음. 앞 subckt를 닫고(경고), 짝 없는 `.ENDS`도 경고 | 같은 테스트 |
 | `.INCLUDE` 경로의 `$VAR` / `${VAR}` / `~` | 환경 변수로 펼침. 없는 변수는 경고하고 건너뜀 | 단위 테스트 `include_with_env_var` |
 | net 이름 대소문자 (`VDD`와 `vdd`) | 다른 net으로 봄 (Virtuoso 회로도처럼 구분) | 코드 |

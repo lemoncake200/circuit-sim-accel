@@ -21,18 +21,20 @@ cap    = cmim.*|cfmom.*            # X 줄 커패시터
 std_cell.INV   = SG_INV.*|C_INV.*  # 종류별 standard gate (subckt 이름)
 std_cell.NAND2 = SG_ND2.*
 blackbox = ARRAY_.*|ANA_.*         # flatten하지 않음: cell array, analog macro
-short:t1,t3 = RSW.*                # custom cell: 이 pin들을 한 net으로
-cut      = DUMMY_.*                # custom cell: 연결 없음
-switch   = EM.*                    # custom cell: R / Rt / res / resistance >= 10T open, 아니면 short
-switch:1,3 = EMSEL.*               # ... 이 두 pin 사이 (이름 또는 1부터 센 위치)
+cell NAND2X = (A B Y VDD VSS) Y = !(A & B)   # 정의 없는 cell: pin(줄 순서) 다음 출력 = boolean 식
+cell EFUSE  = short                # 모든 pin을 한 net으로
+cell RSW    = (T1 T2 T3) short T1 T3   # 이 pin들만 한 net으로
+cell DUMMY_.* = open               # 연결 없음
 open_10t  = FUSEBOX/R.*            # 10T 이상 소자: open (CELL/소자 이름)
 short_10t = OPT/XR1                # ... short (처음 두 node를 한 net으로)
 rail_high = VBN|VREF.*             # supply의 high / low를 직접 지정 (원래 이름). gate에만 쓰인 bias 등
 rail_low  = VBBN                   # R2로 정하지 못하는 supply용. 둘 다 맞으면 값 모름
 ```
 
-Custom cell 규칙(`short` / `cut` / `switch`)은 맞는 master의 모든 instance를 고정된 연결(short strap)로 바꾸거나
-버립니다. 정의가 있어도 내용은 쓰지 않습니다 (`cdl::Library::apply_cells`). 자세한 뜻은 루트 README.
+`cell` 규칙은 사용자가 쓴 boolean 식 / `open` / `short`로 맞는 master의 모든 instance를 바꿉니다. 식은 같은 세기의
+complementary CMOS로 만든 subckt(`MASTER%cell`, supply는 `.GLOBAL` `%VDD` / `%VSS`)가 되고(`cellexpr::build`),
+`short`는 고정 연결(strap), `open`은 instance를 버립니다. 정의가 있어도 내용은 쓰지 않습니다 (`cdl::Library::apply_cells`).
+10T 이상 저항 parameter를 가진 instance는 `open_10t` / `short_10t`로만 정합니다. 자세한 뜻은 루트 README.
 
 정의도 규칙도 없는 master가 top 아래에 남으면 실행은 분석 전에 멈추고(종료 코드 3) 목록과 규칙 파일 초안을
 출력합니다 (`cdl::Library::undefined_masters`, `cdl::undefined_report`). `--check`는 그 목록만 출력하고,
@@ -64,8 +66,7 @@ Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집�
   (빠진 port는 열린 net, 없는 pin 이름은 경고).
 - 크기: `M` 줄의 `W`, `L`, `M`(병렬 개수), `X` 줄의 `M=`을 읽어 기록하지만 **판정에는 쓰지 않습니다** (모든 MOS는 같은
   세기). 값은 접미사 있는 숫자(`1u`, `0.5um`, `2MEG`, `1e-6`)나 식(`W='2*wp'`, `W={k*wn}`, `max(..)`)이고, `.PARAM` 값과
-  subckt parameter 기본값(`.SUBCKT INV a y wp=1u`, `PARAM: wp=1u`)으로 계산합니다. 계산한 값을 쓰는 곳은 저항값(10T 판정,
-  `switch` 규칙)과 amsplan 출력입니다. instance 줄의 크기 parameter로 변형을 만들지 않습니다 (master 하나로 분석).
+  subckt parameter 기본값(`.SUBCKT INV a y wp=1u`, `PARAM: wp=1u`)으로 계산합니다. 계산한 값을 쓰는 곳은 저항값(10T 판정)과 amsplan 출력입니다. instance 줄의 크기 parameter로 변형을 만들지 않습니다 (master 하나로 분석).
   계산할 수 없는 값은 경고하고, 저항값이면 short로 읽습니다. `=` 앞뒤의 공백(`W = 1u`)도 됩니다.
 - 노드 `0`은 SPICE ground입니다: 모든 층에서 같은 net이고 supply로 봅니다.
 - `.GLOBAL` net 중 supply 이름이 아닌 것(global clock 등)을 subckt 안에서 port 없이 쓰면, 그 net을 그 subckt와
@@ -397,7 +398,7 @@ INV), enable ring oscillator, TG clock mux, ICG, 여러 clock에 물린 같은 m
   **모든 V\* net은 어떤 소자의 source / drain / bulk로 쓰이는 rail**이고(gate에만 쓰이는 V\* net 없음), 신호는 V로 시작하지 않습니다.
 - CDL 문법: `.GLOBAL`(array rail), `*.PININFO`, `$` 주석, `+` 이어 쓰기, parameter cell과 instance parameter, `PARAM:`,
   `M=`, X 줄 MOS / 저항 / 커패시터, `R` / `C` 줄, `Q` / `D` 줄(경고와 함께 읽지 않음), e-fuse와 metal option cell
-  (`switch` 규칙, 10T open), bus port, master 앞의 `/`, 소문자 keyword.
+  (`cell .. = short`, 10T 이상은 `open_10t`), bus port, master 앞의 `/`, 소문자 keyword.
 
 DDR3 규격(JESD79-3의 명령, mode register, 기능)과 대조 (2026-12-05, 합성 칩이 무엇을 갖췄는지):
 

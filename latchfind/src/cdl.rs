@@ -211,11 +211,10 @@ enum Elem {
     /// (`$PINS`), parallel to `nodes`; put in port order by [`Library::finish`].
     /// `params`: parameter values given on the line other than `M`, as one
     /// interned text `k=v k=v` (lower-case keys; the same set on many instances
-    /// is stored once); only resistance keys are used (they decide a `switch`,
-    /// see [`Library::apply_cells`]).
+    /// is stored once); listed for undefined masters.
     Inst { name: Name, nodes: Vec<Name>, master: Name, wl: Option<(f64, f64)>, m: f64, pins: Option<Box<[Name]>>, params: Option<Name> },
-    /// `X` with `Rt=`: a strap, closed (short) when rt < RT_OPEN. Cell rules
-    /// (`short` / `switch`) also make straps (rt 0), after the selector rule.
+    /// `X` with `Rt=`: a strap, closed (short) when rt < RT_OPEN. `cell ..
+    /// short` rules also make straps (rt 0), after the selector rule.
     Strap { a: Name, b: Name, rt: f64 },
 }
 
@@ -298,8 +297,8 @@ pub struct Big10T {
     pub name: String,
     /// the value as written
     pub value: String,
-    /// `open` / `short` (`open_10t` / `short_10t` rule), `cell` (a cell rule
-    /// of its master decides); `None`: no rule (read as open, listed)
+    /// `open` / `short` (`open_10t` / `short_10t` rule); `None`: no rule
+    /// (read as open, listed)
     pub decided: Option<&'static str>,
     /// the element as read
     elem: Elem,
@@ -313,15 +312,6 @@ fn lookup(n: &str, local: &HashMap<String, String>, global: &HashMap<String, Str
     }
     let v = local.get(n).or_else(|| global.get(n))?;
     eval_expr(v, &|x| lookup(x, local, global, depth + 1))
-}
-
-/// Like `lookup`, over several maps searched in order (first hit wins).
-fn lookup_layers(n: &str, layers: &[&HashMap<String, String>], depth: usize) -> Option<f64> {
-    if depth > 32 {
-        return None;
-    }
-    let v = layers.iter().find_map(|m| m.get(n))?;
-    eval_expr(v, &|x| lookup_layers(x, layers, depth + 1))
 }
 
 #[derive(Debug, Default)]
@@ -734,23 +724,19 @@ impl Library {
     }
 
     /// Elements of 10T or more ([`Big10T`], called by [`parse_all`] after
-    /// [`Library::eval_sizes`]): an `X` instance whose master has a cell rule
-    /// goes back in (the rule decides, [`Library::apply_cells`]); else an
-    /// `open_10t` / `short_10t` rule on `CELL/ELEMENT` decides (short: the
-    /// first two nodes are one net). Without a rule it stays open and is listed
+    /// [`Library::eval_sizes`]): an `open_10t` / `short_10t` rule on
+    /// `CELL/ELEMENT` decides (short: the first two nodes are one net), also
+    /// for an `X` instance whose master has a `cell` rule. Without a rule it stays open and is listed
     /// by [`Library::undefined_masters`]. A name matching both rules is an error.
     pub fn decide_10t(&mut self, cfg: &Config) -> Result<(), String> {
         let mut big = std::mem::take(&mut self.big_10t);
         for b in &mut big {
             let key = format!("{}/{}", b.owner, b.name);
-            let cell = matches!(&b.elem, Elem::Inst { master, .. } if cfg.cells.iter().any(|r| r.re.is_match(master)));
             let (open, short) = (cfg.open_10t.iter().any(|r| r.is_match(&key)), cfg.short_10t.iter().any(|r| r.is_match(&key)));
-            if !cell && open && short {
+            if open && short {
                 return Err(format!("{key} (value {}) matches both an open_10t and a short_10t rule", b.value));
             }
-            b.decided = if cell {
-                Some("cell")
-            } else if short {
+            b.decided = if short {
                 Some("short")
             } else if open {
                 Some("open")
@@ -766,7 +752,6 @@ impl Library {
                 }
             };
             match (b.decided, &b.elem) {
-                (Some("cell"), e) => elems.push(e.clone()),
                 (Some("short"), Elem::Strap { a, b: bb, .. }) => {
                     if let Some(Elem::Strap { rt, .. }) =
                         elems.iter_mut().find(|e| matches!(e, Elem::Strap { a: x, b: y, rt } if x == a && y == bb && *rt >= RT_OPEN))
@@ -781,30 +766,29 @@ impl Library {
             }
         }
         let count = |d: Option<&str>| big.iter().filter(|b| b.decided == d).count();
-        let (o, sh, c) = (count(Some("open")), count(Some("short")), count(Some("cell")));
-        if o + sh + c > 0 {
-            self.warnings.push(format!("elements of 10T or more decided by rules: {o} open (open_10t), {sh} short (short_10t), {c} by their cell rule"));
+        let (o, sh) = (count(Some("open")), count(Some("short")));
+        if o + sh > 0 {
+            self.warnings.push(format!("elements of 10T or more decided by rules: {o} open (open_10t), {sh} short (short_10t)"));
         }
         self.big_10t = big;
         Ok(())
     }
 
-    /// Custom cells (called by [`parse_all`] after [`Library::finish`]): every
-    /// instance of a master matching a `short` / `cut` / `switch` rule (see
-    /// `config`) is replaced by fixed straps between its pins, or dropped.
-    /// A switch is open when its resistance (`R`, `Rt`, `res`, `resistance`)
-    /// is 10T or more, else a short. Nothing happens without a rule: an
-    /// undefined master is listed for the user ([`Library::undefined_masters`]).
-    /// An instance a rule cannot be applied to (unknown pin, no resistance)
-    /// stays as it was, warned.
+    /// `cell` rules (called by [`parse_all`] after [`Library::finish`]): every
+    /// instance of a master matching one is dropped (`open`), replaced by
+    /// straps between its pins (`short`), or pointed at a generated subckt
+    /// that makes its outputs from the user's expressions (`MASTER%cell`,
+    /// complementary CMOS on the `.GLOBAL` supplies `%VDD` / `%VSS`, see
+    /// `cellexpr`). Nothing happens without a rule: an undefined master is
+    /// listed for the user ([`Library::undefined_masters`]). An instance whose
+    /// pin count differs from the rule's pin list stays as it was, warned.
     pub fn apply_cells(&mut self, cfg: &Config) {
-        use crate::config::CellKind;
-        let global: HashMap<String, String> = self.params.iter().cloned().collect();
+        use crate::cellexpr::Body;
         let owners: Vec<Option<String>> = self.order.iter().cloned().map(Some).chain(std::iter::once(None)).collect();
         // (master, kind) -> (instances, first example); and problems
         let mut done: std::collections::BTreeMap<(String, &'static str), (usize, String)> = Default::default();
         let mut bad: std::collections::BTreeMap<(String, String), (usize, String)> = Default::default();
-        let empty: HashMap<String, String> = HashMap::new();
+        let mut made: Vec<(String, Subckt)> = vec![];
         for owner in &owners {
             let elems = match owner {
                 Some(o) => &self.subckts[o].elems,
@@ -814,105 +798,90 @@ impl Library {
             if !hit {
                 continue;
             }
-            let local: HashMap<String, String> = owner.as_ref().map(|o| self.subckts[o].params.iter().cloned().collect()).unwrap_or_default();
             let elems = match owner {
                 Some(o) => std::mem::take(&mut self.subckts.get_mut(o).expect("listed subckt").elems),
                 None => std::mem::take(&mut self.top_elems),
             };
             let mut out = Vec::with_capacity(elems.len());
-            for e in elems {
-                enum Do {
-                    Keep,
-                    Fail(String),
-                    Drop(&'static str),
-                    Join(&'static str, Vec<usize>),
-                }
-                let Elem::Inst { name, nodes, master, params, .. } = &e else {
+            for mut e in elems {
+                let Elem::Inst { name, nodes, master, .. } = &mut e else {
                     out.push(e);
                     continue;
                 };
-                let sub = self.subckts.get(&**master);
-                let res_on_line = params.as_deref().and_then(|p| kv_text(p).find(|(k, _)| is_res_key(k)).map(|(_, v)| v.to_string()));
-                let rule: Option<(CellKind, &[String])> = cfg.cell_rule(master).map(|r| (r.kind, &r.pins[..]));
-                let what = (|| {
-                    let Some((kind, pins)) = rule else { return Do::Keep };
-                    // pins -> positions on the line
-                    let mut idx: Vec<usize> = vec![];
-                    for p in pins {
-                        let k = if let Ok(n) = p.parse::<usize>() {
-                            (n >= 1 && n <= nodes.len()).then(|| n - 1)
-                        } else {
-                            sub.and_then(|s| s.ports.iter().position(|q| **q == **p).or_else(|| s.ports.iter().position(|q| q.eq_ignore_ascii_case(p))))
-                                .filter(|&k| k < nodes.len())
-                        };
-                        match k {
-                            Some(k) => idx.push(k),
-                            None if sub.is_some() => return Do::Fail(format!("no pin {p}")),
-                            None => return Do::Fail(format!("pin {p}: an undefined master has no pin names, give positions (1, 2, ..)")),
-                        }
-                    }
-                    if pins.is_empty() {
-                        idx = (0..nodes.len()).collect();
-                    }
-                    match kind {
-                        CellKind::Cut => Do::Drop("cut"),
-                        CellKind::Short => Do::Join("short", idx),
-                        CellKind::Switch => {
-                            if idx.len() != 2 {
-                                return Do::Fail(format!("a switch needs two pins, {} given (list them: switch:a,b)", idx.len()));
-                            }
-                            // resistance: the line, else the master's default
-                            let raw = res_on_line
-                                .as_ref()
-                                .map(|v| v.to_string())
-                                .or_else(|| sub.and_then(|s| s.params.iter().find(|(k, _)| is_res_key(k)).map(|(_, v)| v.clone())));
-                            let Some(raw) = raw else {
-                                return Do::Fail("no resistance (R, Rt, res, resistance) on the line or as a master default".into());
-                            };
-                            let mdef: HashMap<String, String> = sub.map(|s| s.params.iter().cloned().collect()).unwrap_or_default();
-                            let layers = [&local, &mdef, &global, &empty];
-                            let Some(r) = parse_eng(&raw).or_else(|| eval_expr(&raw, &|x| lookup_layers(x, &layers, 0))) else {
-                                return Do::Fail(format!("cannot evaluate the resistance {raw}"));
-                            };
-                            if r >= RT_OPEN {
-                                Do::Drop("switch open")
-                            } else {
-                                Do::Join("switch short", idx)
-                            }
-                        }
-                    }
-                })();
+                let Some(rule) = cfg.cell_rule(master) else {
+                    out.push(e);
+                    continue;
+                };
                 let where_ = || format!("{}/{}", owner.as_deref().unwrap_or("(top)"), name);
-                match what {
-                    Do::Keep => {}
-                    Do::Fail(why) => {
-                        bad.entry((master.to_string(), why)).or_insert_with(|| (0, where_())).0 += 1;
+                if !rule.pins.is_empty() && rule.pins.len() != nodes.len() {
+                    let why = format!("the rule names {} pin(s), the line has {}", rule.pins.len(), nodes.len());
+                    bad.entry((master.to_string(), why)).or_insert_with(|| (0, where_())).0 += 1;
+                    out.push(e);
+                    continue;
+                }
+                match &rule.body {
+                    Body::Open => {
+                        done.entry((master.to_string(), "open")).or_insert_with(|| (0, where_())).0 += 1;
                     }
-                    Do::Drop(tag) => {
-                        done.entry((master.to_string(), tag)).or_insert_with(|| (0, where_())).0 += 1;
-                        continue;
-                    }
-                    Do::Join(tag, idx) => {
-                        done.entry((master.to_string(), tag)).or_insert_with(|| (0, where_())).0 += 1;
-                        for &k in &idx[1..] {
+                    Body::Short(idx) => {
+                        let idx: Vec<usize> = if idx.is_empty() { (0..nodes.len()).collect() } else { idx.clone() };
+                        if idx.iter().any(|&k| k >= nodes.len()) {
+                            let why = format!("short names pin {}, the line has {}", idx.iter().max().unwrap() + 1, nodes.len());
+                            bad.entry((master.to_string(), why)).or_insert_with(|| (0, where_())).0 += 1;
+                            out.push(e);
+                            continue;
+                        }
+                        done.entry((master.to_string(), "short")).or_insert_with(|| (0, where_())).0 += 1;
+                        for &k in idx.iter().skip(1) {
                             out.push(Elem::Strap { a: nodes[idx[0]].clone(), b: nodes[k].clone(), rt: 0.0 });
                         }
-                        continue;
+                    }
+                    Body::Logic(outs) => {
+                        done.entry((master.to_string(), "expression")).or_insert_with(|| (0, where_())).0 += 1;
+                        let gen = format!("{master}%cell");
+                        if !self.subckts.contains_key(&gen) && !made.iter().any(|m| m.0 == gen) {
+                            let elems = crate::cellexpr::build(&rule.pins, outs)
+                                .into_iter()
+                                .enumerate()
+                                .map(|(k, (p, d, g, sr, b))| Elem::Dev {
+                                    name: Name::from(format!("M{k}").as_str()),
+                                    kind: DevKind::Mos,
+                                    nodes: [d, g, sr, b].iter().map(|n| Name::from(n.as_str())).collect(),
+                                    w: 1e-6,
+                                    l: 1e-7,
+                                    model: Name::from(if p { crate::cellexpr::PMOS } else { crate::cellexpr::NMOS }),
+                                })
+                                .collect();
+                            let ports = rule.pins.iter().map(|p| Name::from(p.as_str())).collect();
+                            made.push((gen.clone(), Subckt { ports, elems, ..Default::default() }));
+                        }
+                        *master = Name::from(gen.as_str());
+                        out.push(e);
                     }
                 }
-                out.push(e);
             }
             match owner {
                 Some(o) => self.subckts.get_mut(o).expect("listed subckt").elems = out,
                 None => self.top_elems = out,
             }
         }
+        if !made.is_empty() {
+            for g in [crate::cellexpr::VDD, crate::cellexpr::VSS] {
+                if !self.globals.iter().any(|x| x == g) {
+                    self.globals.push(g.to_string());
+                }
+            }
+            for (n, sub) in made {
+                self.order.push(n.clone());
+                self.subckts.insert(n, sub);
+            }
+        }
         if !done.is_empty() {
             let v: Vec<String> = done.iter().map(|((m, k), (n, w))| format!("{m} {k} {n} (e.g. {w})")).collect();
-            self.warnings.push(format!("custom cells read by rule: {}", v.join(", ")));
+            self.warnings.push(format!("cells read by cell rule: {}", v.join(", ")));
         }
         for ((m, why), (n, w)) in bad {
-            self.warnings.push(format!("custom cell {m}: {n} instance(s) left as they were ({why}), e.g. {w}"));
+            self.warnings.push(format!("cell rule for {m}: {n} instance(s) left as they were ({why}), e.g. {w}"));
         }
     }
 
@@ -949,7 +918,7 @@ impl Library {
 
     /// Instances under the top cell (see [`Library::top_choice`]) whose
     /// master is not a defined subckt and that no rule covers (`blackbox`;
-    /// `res`, `cap`, `short`, `cut`, `switch` were already applied). These are
+    /// `res`, `cap` and `cell` were already applied). These are
     /// read as black boxes when allowed; the tools stop on them by default.
     /// Instances are counted per line in the netlist, not per flattened copy.
     pub fn undefined_masters(&self, top: Option<&str>, cfg: &Config) -> Result<Vec<Undefined>, String> {
@@ -2511,7 +2480,7 @@ pub fn undefined_report(u: &[Undefined]) -> String {
             let _ = writeln!(s, "  {:<32} {}", x.master, x.example);
         }
         let _ = writeln!(s);
-        let _ = writeln!(s, "Decide in the --config file (CELL/ELEMENT, regexes matching the whole name; or a cell rule for an X master):");
+        let _ = writeln!(s, "Decide each in the --config file, open or short (CELL/ELEMENT, regexes matching the whole name):");
         let mut by_cell: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
         for x in &ut {
             let (c, e) = x.master.rsplit_once('/').unwrap_or(("", &x.master));
@@ -2570,23 +2539,19 @@ fn undefined_report_rest(u: &[&Undefined]) -> String {
         );
     }
     let _ = writeln!(s);
-    let _ = writeln!(s, "Tell the tool what each one is: add the netlist that defines it, or a rule to the --config file.");
-    let _ = writeln!(s, "Stub (uncomment one line per cell; patterns are regexes matching the whole name):");
+    let _ = writeln!(s, "Tell the tool what each one is: add the netlist that defines it, or a `cell` line to the --config file:");
+    let _ = writeln!(s, "a boolean expression per output (name the pins in line order, then OUT = expression with");
+    let _ = writeln!(s, "! not, & and, | or, ^ xor, 0, 1, parentheses; pins not used are not connected), open, or short.");
+    let _ = writeln!(s, "Fill in one line per cell and uncomment it (the name is a regex matching the whole master name):");
     let _ = writeln!(s);
     for x in &u {
         let re = regex::escape(&x.master);
         let n = x.pins.iter().copied().max().unwrap_or(0);
-        let _ = writeln!(s, "# {}  ({} inst, {} pin(s){})", x.master, x.instances, n, if x.params.is_empty() { String::new() } else { format!(", params {}", x.params.join(",")) });
-        let _ = writeln!(s, "# blackbox = {re}          # contents unknown: a clock into it makes its undriven outputs BBOX roots");
-        if n >= 2 {
-            let _ = writeln!(s, "# short:1,2 = {re}         # these pins are one net (positions 1.., or pin names if defined)");
-            let _ = writeln!(s, "# switch:1,2 = {re}        # R / Rt / res / resistance >= 10T open, else short");
-        }
-        let _ = writeln!(s, "# cut = {re}               # not connected at all");
-        if (2..=3).contains(&n) {
-            let _ = writeln!(s, "# res = {re}               # resistor between the first two pins");
-            let _ = writeln!(s, "# cap = {re}               # capacitor between the first two pins");
-        }
+        let _ = writeln!(s, "# {}  ({} inst, {} pin(s){}), e.g. {}", x.master, x.instances, n, if x.params.is_empty() { String::new() } else { format!(", params {}", x.params.join(",")) }, x.example);
+        let names: Vec<String> = (1..=n).map(|k| format!("P{k}")).collect();
+        let _ = writeln!(s, "# cell {re} = ({}) OUT = ...", names.join(" "));
+        let _ = writeln!(s, "# cell {re} = open");
+        let _ = writeln!(s, "# cell {re} = short");
     }
     let _ = writeln!(s);
     let _ = write!(s, "Or pass --allow-undefined to read them all as black boxes (latches behind them get review blackbox_clock){}.", if um.is_empty() { "" } else { " and the MOS of unmatched models as unknown" });
