@@ -128,6 +128,19 @@ fn compose(b: u8, p: Pol) -> u8 {
     }
 }
 
+/// What the toggle search found on one odd loop (see `Detector::loops`): the
+/// boundary inputs it oscillates for, and the widest pulse a clock input makes.
+/// It depends only on the circuit, the loop and which boundary inputs are
+/// clocks, so `--hier` reuses it across contexts and rounds of a level.
+#[derive(Clone)]
+pub struct LoopCore {
+    osc_when: Vec<String>,
+    best: Option<(Pulse, u32, u32)>,
+}
+
+/// Toggle-search results by loop (see [`Detector::with_loop_memo`]).
+pub type LoopMemo = std::cell::RefCell<latchfind::fx::FxHashMap<u64, LoopCore>>;
+
 pub struct Detector<'a> {
     ckt: &'a Circuit,
     g: &'a Graph,
@@ -146,6 +159,8 @@ pub struct Detector<'a> {
     from_data: Vec<bool>,
     /// Per net: can reach a latch control (empty = every net); see [`Detector::with_ctrl`].
     ctrl: Vec<bool>,
+    /// Loop results kept across searches, and a fingerprint of this circuit.
+    loop_memo: Option<(&'a LoopMemo, u64)>,
 }
 
 impl<'a> Detector<'a> {
@@ -205,7 +220,7 @@ impl<'a> Detector<'a> {
                 }
             }
         }
-        Detector { ckt, g, rep, opt, stage, succ, pred, data_used: Default::default(), data_skipped: Default::default(), from_data, ctrl: vec![] }
+        Detector { ckt, g, rep, opt, stage, succ, pred, data_used: Default::default(), data_skipped: Default::default(), from_data, ctrl: vec![], loop_memo: None }
     }
 
     /// (reconvergence points examined from data stems, data stems skipped
@@ -218,6 +233,13 @@ impl<'a> Detector<'a> {
     /// latch control): a pulse elsewhere controls no latch.
     pub fn with_ctrl(mut self, ctrl: Vec<bool>) -> Self {
         self.ctrl = ctrl;
+        self
+    }
+
+    /// Reuse odd-loop toggle results from `memo` for circuits with the same
+    /// `ckt_key` (the caller's fingerprint of the circuit: same nets and devices).
+    pub fn with_loop_memo(mut self, memo: &'a LoopMemo, ckt_key: u64) -> Self {
+        self.loop_memo = Some((memo, ckt_key));
         self
     }
 
@@ -593,12 +615,76 @@ impl<'a> Detector<'a> {
                 continue;
             }
             let upv: Vec<usize> = up.iter().copied().collect();
+            let memo_key = self.loop_memo.map(|(_, ck)| {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                ck.hash(&mut h);
+                l.nets.hash(&mut h);
+                region.hash(&mut h);
+                // the region's logic itself (a level built with other rail values
+                // from its parent has the same nets but other tables)
+                for &c in &region {
+                    ckt.cccs[c].inputs.hash(&mut h);
+                    ckt.cccs[c].outputs.hash(&mut h);
+                    ckt.tables[c].as_ref().map(|t| &t.vals).hash(&mut h);
+                }
+                for &b in &bnd {
+                    (b, self.is_clock(b)).hash(&mut h);
+                }
+                h.finish()
+            });
+            let known = memo_key.and_then(|k| self.loop_memo.and_then(|(m, _)| m.borrow().get(&k).cloned()));
+            let LoopCore { osc_when, best } = match known {
+                Some(c) => c,
+                None => {
+                    let c = self.toggle_loop(l, &region, &upv, &bnd);
+                    if let (Some(k), Some((m, _))) = (memo_key, self.loop_memo) {
+                        let mut m = m.borrow_mut();
+                        if m.len() >= 4096 {
+                            m.clear();
+                        }
+                        m.insert(k, c.clone());
+                    }
+                    c
+                }
+            };
+            if !osc_when.is_empty() {
+                out.push(mk(
+                    Kind::Oscillator,
+                    l.nets[0],
+                    format!("{base}, oscillates when {}", osc_when.join(" | ")),
+                    vec![],
+                    "high",
+                    None,
+                ));
+            } else if let Some((p, x, b)) = best {
+                out.push(mk(
+                    Kind::OneShot,
+                    x,
+                    format!("{base}, never oscillates for constant inputs, triggered by {}", self.name(b)),
+                    vec![p],
+                    if even { "high" } else { "medium" },
+                    Some(b),
+                ));
+            } else if touches_clock {
+                out.push(mk(Kind::OddLoopStable, l.nets[0], base, vec![], "unknown", None));
+            }
+        }
+        out
+    }
+
+    /// Toggle search on one odd loop: settle it for every boundary assignment
+    /// (from several loop patterns and delay seeds), then toggle each clock
+    /// input and look for a pulse on the loop nets.
+    fn toggle_loop(&self, l: &latchfind::analysis::Loop, region: &[usize], upv: &[usize], bnd: &[u32]) -> LoopCore {
+        let ckt = self.ckt;
+        {
             let patterns = init_patterns(l.nets.len());
             let settle = |assign: usize, pat: &[bool], seed: u64| -> Option<Sim> {
-                let mut sim = Sim::new(ckt, self.g, &upv);
+                let mut sim = Sim::new(ckt, self.g, upv);
                 if seed != 0 {
                     let mut x = seed;
-                    for &c in &region {
+                    for &c in region {
                         x ^= x << 13;
                         x ^= x >> 7;
                         x ^= x << 17;
@@ -669,29 +755,8 @@ impl<'a> Detector<'a> {
                     }
                 }
             }
-            if !osc_when.is_empty() {
-                out.push(mk(
-                    Kind::Oscillator,
-                    l.nets[0],
-                    format!("{base}, oscillates when {}", osc_when.join(" | ")),
-                    vec![],
-                    "high",
-                    None,
-                ));
-            } else if let Some((p, x, b)) = best {
-                out.push(mk(
-                    Kind::OneShot,
-                    x,
-                    format!("{base}, never oscillates for constant inputs, triggered by {}", self.name(b)),
-                    vec![p],
-                    if even { "high" } else { "medium" },
-                    Some(b),
-                ));
-            } else if touches_clock {
-                out.push(mk(Kind::OddLoopStable, l.nets[0], base, vec![], "unknown", None));
-            }
+            LoopCore { osc_when, best }
         }
-        out
     }
 }
 

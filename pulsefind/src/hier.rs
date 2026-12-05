@@ -33,6 +33,9 @@ pub struct PulseHook {
     /// Findings of recent searches, by a fingerprint of the circuit and report
     /// (the same level in another context or round often searches the same).
     pub last: std::cell::RefCell<FxHashMap<u64, std::rc::Rc<Vec<Finding>>>>,
+    /// Odd-loop toggle results (see [`crate::pulse::LoopCore`]): a level searched
+    /// again in another context or round usually has the same loops.
+    pub loops: crate::pulse::LoopMemo,
 }
 
 fn kind_str(f: &Finding) -> &'static str {
@@ -57,7 +60,8 @@ impl LevelHook for PulseHook {
         // the search depends only on the circuit and `search`: a later round
         // whose seeds did not change, or another context that clocks the same
         // nets, gets the findings found before
-        let key = {
+        // the circuit: master and what is flattened
+        let ckt_key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             master.hash(&mut h);
@@ -66,6 +70,12 @@ impl LevelHook for PulseHook {
             for &i in &f.closed {
                 f.instances[i].path.hash(&mut h);
             }
+            h.finish()
+        };
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            ckt_key.hash(&mut h);
             let mut c: Vec<(u32, usize, Option<bool>)> = search.clocks.iter().map(|(&n, k)| (n, k.root, k.phase)).collect();
             c.sort_unstable();
             c.hash(&mut h);
@@ -93,7 +103,7 @@ impl LevelHook for PulseHook {
                     })
                     .map(|&n| ckt.flat.name(n).to_string())
                     .collect();
-                let det = Detector::new_from_data(ckt, &g, search, &srcs, self.opt, from_data.to_vec()).with_ctrl(ctrl.to_vec());
+                let det = Detector::new_from_data(ckt, &g, search, &srcs, self.opt, from_data.to_vec()).with_ctrl(ctrl.to_vec()).with_loop_memo(&self.loops, ckt_key);
                 let f = std::rc::Rc::new(det.run());
                 let (used, skipped) = det.data_work();
                 let mut dw = self.data_work.borrow_mut();
@@ -211,7 +221,7 @@ pub fn run(
         // every pulse is listed, not only those that control a latch
         opt.latch_only = false;
     }
-    let hook = PulseHook { opt, open_all, data_work: Default::default(), last: Default::default() };
+    let hook = PulseHook { opt, open_all, data_work: Default::default(), last: Default::default(), loops: Default::default() };
     let h = Hier::run_hooked(lib, top, cfg, clocks, &mut cache, &mut state, false, false, Some(&hook))?;
     let roots = h.derived_roots();
     let review: FxHashMap<String, Vec<String>> = roots.iter().map(|(n, _, r)| (n.clone(), r.clone())).collect();
