@@ -2,13 +2,10 @@
 
 분할 흐름을 위한 데스크톱 GUI입니다. [`amsplan`](../amsplan) 위의 얇은 창입니다.
 
-1. CDL + TOP clock(+ 선택 사항인 latchfind rules 파일)을 불러와 분석합니다.
-2. **target cell**을 고르면 그 앞 / 뒤의 가장 가까운 latch가 추천되어 미리 체크됩니다
-   (자유롭게 바꿀 수 있고, latch를 analog로 돌릴지도 고를 수 있습니다).
-3. **analog 영역**이 바로바로 갱신됩니다: SPICE instance, 방향(d2a / a2d)이 붙은 경계 net,
-   supply, 경고.
-4. 사이트 환경 디렉터리를 통해 출력 디렉터리에 AMS setup을 **생성**합니다
-   (`../amsplan/env/README.md` 참고).
+1. CDL, TOP clock, (선택) rules 파일을 불러와 분석합니다.
+2. **target cell**을 고르면 앞 / 뒤의 가장 가까운 latch가 추천되어 체크됩니다 (바꿀 수 있고, latch를 analog로 돌릴지도 고름).
+3. **analog 영역**이 바로 갱신됩니다: SPICE instance, 방향(d2a / a2d)이 붙은 경계 net, supply, 경고.
+4. 사이트 환경 디렉터리로 출력 디렉터리에 AMS setup을 **생성**합니다 (`../amsplan/env/README.md`).
 
 ```
 gui/
@@ -31,18 +28,15 @@ rustc 1.88.0, 주로 GPU 없이 remote X / VNC로 사용.
 
 ### RHEL 7.6: Tauri 창은 불가, 브라우저 모드 사용
 
-RHEL 7.6의 WebKitGTK는 `webkitgtk4-2.20.5`입니다. wry 0.24가 `webkit2gtk` 2.22 이상,
-`javascriptcore-rs-sys` 0.4가 `javascriptcoregtk-4.0` 2.24 이상을 pkg-config로 요구하므로 빌드 단계에서
-멈추고, 다른 곳에서 빌드한 바이너리도 실행되지 않습니다 (RHEL 7.7은 2.22.7이라 역시 불가, 7.9는 2.28.2).
-Tauri v1의 더 옛 버전으로 내리는 것은 유지보수가 끝난 webkit 바인딩에 묶이는 일이라 하지 않았습니다.
+RHEL 7.6의 WebKitGTK는 `webkitgtk4-2.20.5`인데 wry 0.24는 `webkit2gtk` 2.22 이상, `javascriptcore-rs-sys` 0.4는 `javascriptcoregtk-4.0`
+2.24 이상을 요구하므로 빌드도, 다른 곳에서 빌드한 바이너리 실행도 안 됩니다 (7.7은 2.22.7이라 불가, 7.9는 2.28.2). 유지보수가 끝난 webkit
+바인딩에 묶이는 더 옛 Tauri v1으로 내리지는 않았습니다.
 
-RHEL 7 지원이 필요한 동안의 **임시 방편**으로, 같은 `ui/`를 `mlsweb`(`../amsplan`의 바이너리)이 127.0.0.1의 HTTP로 서비스하고, RHEL 7.6의
-Firefox ESR로 엽니다. `ui/app.js`는 `window.__TAURI__`가 없으면 자동으로 HTTP로 호출합니다.
-사용법: [../amsplan/README.md](../amsplan/README.md#mlsweb-브라우저-모드).
+RHEL 7 지원이 필요한 동안의 **임시 방편**으로 `mlsweb`(`../amsplan`)이 같은 `ui/`를 127.0.0.1 HTTP로 서비스하고 Firefox ESR로 엽니다.
+`ui/app.js`는 `window.__TAURI__`가 없으면 HTTP로 호출합니다. 사용법: [../amsplan/README.md](../amsplan/README.md#mlsweb-브라우저-모드).
 
-Tauri v1은 upstream에서 유지보수 수정만 받습니다. 대상이 RHEL 9(`webkit2gtk4.1` 있음)로
-바뀌면 Tauri v2로의 전환은 범위가 정해진 작업입니다: `Cargo.toml`, `tauri.conf.json` 형식,
-`ui/app.js`의 `invoke` import. `amsplan`은 바뀌지 않습니다.
+Tauri v1은 유지보수 수정만 받습니다. 대상이 RHEL 9(`webkit2gtk4.1`)로 바뀌면 Tauri v2 전환은 `Cargo.toml`, `tauri.conf.json` 형식,
+`ui/app.js`의 `invoke` import만 바꾸면 됩니다 (`amsplan`은 그대로).
 
 ## 빌드와 실행
 
@@ -52,8 +46,7 @@ Tauri v1은 upstream에서 유지보수 수정만 받습니다. 대상이 RHEL 9
 dnf install gcc gcc-c++ make pkgconf-pkg-config webkit2gtk3-devel
 ```
 
-실행할 때는 공유 라이브러리(`webkit2gtk3`, `gtk3`)만 있으면 되고, 데스크톱/VNC 호스트에는
-보통 이미 설치되어 있습니다.
+실행에는 공유 라이브러리(`webkit2gtk3`, `gtk3`)만 있으면 됩니다 (데스크톱 / VNC 호스트에는 보통 있음).
 
 ```
 cd gui
@@ -62,23 +55,15 @@ cargo +1.88.0 build --locked --release
 ./target/release/mlsgui --env /path/to/site_env
 ```
 
-로직 테스트는 `../amsplan`에 있습니다 (headless).
-
-Node/npm과 `tauri-cli`가 필요 없습니다: 기본으로 켜진 `custom-protocol` feature가
-컴파일할 때 `ui/`를 바이너리에 넣습니다.
-
-Remote X / VNC: 창이 비어 있거나 느리면 `WEBKIT_DISABLE_COMPOSITING_MODE=1`로
-실행합니다 (소프트웨어 compositing 강제).
+- 로직 테스트는 `../amsplan`에 있습니다 (headless).
+- Node / npm과 `tauri-cli`는 필요 없습니다 (`custom-protocol` feature가 `ui/`를 바이너리에 넣음).
+- remote X / VNC에서 창이 비거나 느리면 `WEBKIT_DISABLE_COMPOSITING_MODE=1`로 실행합니다.
 
 ## 오프라인 / 프록시 빌드
 
-- `Cargo.lock`은 커밋되어 있고 rustc 1.88 기준으로 resolve되었습니다
-  (`CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo +1.88.0 generate-lockfile`).
-  항상 `--locked`로 빌드합니다.
-- 프록시를 통한 crates.io: `~/.cargo/config.toml`에 설정합니다
-  (`[source.crates-io] replace-with = "mirror"`와 `[source.mirror] registry = "sparse+https://..."`),
-  또는 접근 가능한 머신에서 `cargo vendor`로 한 번 vendor한 뒤 `vendor/`를 복사합니다.
-  이 저장소에는 registry가 하드코딩되어 있지 않습니다.
+- `Cargo.lock`은 rustc 1.88 기준으로 resolve되어 커밋되어 있습니다 (`CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo +1.88.0 generate-lockfile`). 항상 `--locked`.
+- 프록시: `~/.cargo/config.toml`에 `[source.crates-io] replace-with = "mirror"`와 `[source.mirror] registry = "sparse+https://..."`,
+  또는 접근 가능한 머신에서 `cargo vendor`한 `vendor/`를 복사합니다. 저장소에 registry를 하드코딩하지 않았습니다.
 
 ## 사이트별 부분의 위치
 
