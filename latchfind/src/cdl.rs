@@ -125,11 +125,21 @@ pub const RAIL_BULK_P: u8 = 1;
 pub const RAIL_BULK_N: u8 = 2;
 pub const RAIL_CHAN_P: u8 = 4;
 pub const RAIL_CHAN_N: u8 = 8;
+/// A `rail_high` / `rail_low` rule matches the net's original name.
+pub const RAIL_USER_H: u8 = 16;
+pub const RAIL_USER_L: u8 = 32;
 
-/// R2 from [`Library::rail_masks`] bits: high on PMOS bulks only, low on NMOS
-/// bulks only; on no bulk, high on PMOS sources only, low on NMOS sources only;
+/// R2 from [`Library::rail_masks`] bits: a `rail_high` / `rail_low` rule
+/// first (both: not known); then high on PMOS bulks only, low on NMOS bulks
+/// only; on no bulk, high on PMOS sources only, low on NMOS sources only;
 /// otherwise not known.
 pub fn rail_of_mask(m: u8) -> Option<bool> {
+    match m & (RAIL_USER_H | RAIL_USER_L) {
+        RAIL_USER_H => return Some(true),
+        RAIL_USER_L => return Some(false),
+        0 => {}
+        _ => return None,
+    }
     match (m & (RAIL_BULK_P | RAIL_BULK_N), m & (RAIL_CHAN_P | RAIL_CHAN_N)) {
         (RAIL_BULK_P, _) => Some(true),
         (RAIL_BULK_N, _) => Some(false),
@@ -1723,6 +1733,15 @@ impl Library {
                         }
                     }
                     _ => {}
+                }
+            }
+            // `rail_high` / `rail_low` by original name: the nets made here
+            // (a cell's port is named by its parent; the top's ports are its own)
+            let is_top = m.is_empty() || top.as_deref() == Some(m);
+            for n in root.keys() {
+                let bits = cfg.rail_bits(n);
+                if bits != 0 && (is_top || !ports.iter().any(|p| **p == **n)) {
+                    add(n, bits, &mut mask, &mut global);
                 }
             }
             let pm: Vec<u8> = ports.iter().map(|p| find(&root, p).and_then(|r| mask.get(&r)).copied().unwrap_or(0)).collect();

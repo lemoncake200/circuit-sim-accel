@@ -99,6 +99,16 @@ pub fn all() -> Vec<Case> {
             check: |c| vec![c.clock("ICLK", "CK_t"), c.latch("XF/XM/N1", Some("CK_t"), None), c.latch("XF/XS/N1", Some("CK_t"), None)],
         },
         Case {
+            name: "diff_receiver_rail_rule",
+            area: Clock,
+            source: "diff_receiver with its bias level given by the user (rail_high = VBIAS)",
+            top: "C_DIFFRX",
+            clocks: &["CK_t:CK_c"],
+            rules: Some("nmos = nch.*\npmos = pch.*\nrail_high = VBIAS"),
+            status: Pass,
+            check: |c| vec![c.clock("ICLK", "CK_t"), c.latch("XF/XM/N1", Some("CK_t"), None), c.latch("XF/XS/N1", Some("CK_t"), None)],
+        },
+        Case {
             name: "div2_sync_reset",
             area: Clock,
             source: "WCK/CK divide-by-2 with synchronous reset (DFF + NAND feedback)",

@@ -123,7 +123,7 @@ pub fn unknown_rail_warning(names: &[String]) -> Option<String> {
     Some(format!(
         "{} supply net(s) are used by MOS, but neither their MOS bulks nor their MOS sources say whether \
          they are high or low (only gates, or both PMOS and NMOS): those devices are read as unknown (X), so a clock or \
-         pulse through them may stop: {}{}",
+         pulse through them may stop (a rail_high / rail_low rule gives the level): {}{}",
         names.len(),
         ex.join(", "),
         if names.len() > ex.len() { ", ..." } else { "" }
@@ -195,6 +195,15 @@ impl Circuit {
                         }
                     }
                 }
+            }
+        }
+        // `rail_high` / `rail_low` on the net's original name (a flat net
+        // keeps the name where it is made, below its instance path); a level
+        // built alone gets them in `hints.rail_use`
+        for n in 0..nn {
+            if sup[n] && !hints.rail_use.contains_key(&(n as u32)) {
+                let name = &flat.net_names[n];
+                used[n] |= cfg.rail_bits(name.rsplit('/').next().unwrap_or(name));
             }
         }
         // a level built alone: what the rest of the netlist does with its nets

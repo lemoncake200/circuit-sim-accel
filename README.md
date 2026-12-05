@@ -108,6 +108,8 @@ switch   = EM.*                    # custom cell(pin 2개): R / Rt / res / resis
 switch:1,3 = EMSEL.*               # ... 이 두 pin 사이 (pin 이름 또는 1부터 센 위치)
 open_10t  = FUSEBOX/R.*            # 10T 이상 소자: open (CELL/소자 이름, CELL은 그 줄이 있는 subckt, 밖이면 (top))
 short_10t = OPT/XR1                # ... short (처음 두 node를 한 net으로)
+rail_high = VBN|VREF.*             # supply의 high / low를 직접 지정 (원래 이름). gate에만 쓰인 bias 등
+rail_low  = VBBN                   # R2로 정하지 못하는 supply용. 둘 다 맞으면 값 모름
 ```
 
 - `blackbox`: 내용을 보지 않고 port끼리 도달 관계만 남깁니다. amsplan의 영역 탐색도 여기서 멈춥니다.
@@ -284,7 +286,7 @@ GitHub에 접근할 수 없는 환경에서도 손으로 옮겨 적을 수 있�
 | 규칙 | 내용 |
 | --- | --- |
 | R1 읽기 | 원래 이름(net을 만든 곳의 이름: TOP의 port와 net, cell 안에서 만든 net, `.GLOBAL`)이 `supply =`(기본 `V.*`)에 맞는 net과 node `0`은 예외 없이 supply. cell port 이름은 따지지 않음 (`--hier`도 같음: 모든 instance에서 supply에 연결된 port만 supply). P / N은 `nmos` / `pmos` model 규칙으로만 정함. 정의 없는 cell, 규칙에 맞지 않는 MOS model은 분석 전에 멈추고 묻습니다 (위). 10T 이상 값의 소자도 멈추고 묻습니다 (`open_10t` / `short_10t`). TOP port는 외부 입력 |
-| R2 rail | supply가 PMOS bulk에만 쓰이면 high, NMOS bulk에만 쓰이면 low, 둘 다이면 값 모름. 어느 bulk에도 쓰이지 않으면 PMOS source / drain에만 쓰이면 high, NMOS source / drain에만 쓰이면 low, 둘 다이거나 gate에만 쓰이면 값 모름 (channel 양 끝이 모두 supply인 MOS(clamp, power switch)는 세지 않음). `--hier`도 cell 밖 연결까지 합친 전체 netlist 기준으로 같은 값을 씀. 값 모름 supply가 gate / source / drain에 닿는 MOS는 X로 읽고, 그런 supply를 경고 한 줄(`supply net(s) are used by MOS, but neither their MOS bulks nor their MOS sources say ...`)에 나열 |
+| R2 rail | `rail_high` / `rail_low` 규칙이 원래 이름에 맞으면 그 값 (사용자 지정이 먼저, 둘 다 맞으면 값 모름). 그 밖에는 supply가 PMOS bulk에만 쓰이면 high, NMOS bulk에만 쓰이면 low, 둘 다이면 값 모름. 어느 bulk에도 쓰이지 않으면 PMOS source / drain에만 쓰이면 high, NMOS source / drain에만 쓰이면 low, 둘 다이거나 gate에만 쓰이면 값 모름 (channel 양 끝이 모두 supply인 MOS(clamp, power switch)는 세지 않음). `--hier`도 cell 밖 연결까지 합친 전체 netlist 기준으로 같은 값을 씀. 값 모름 supply가 gate / source / drain에 닿는 MOS는 X로 읽고, 그런 supply를 경고 한 줄(`supply net(s) are used by MOS, but neither their MOS bulks nor their MOS sources say ...`)에 나열. 경고에 나온 net이 bias / 기준 전압이면 `rail_high` / `rail_low`로 값을 주면 됨 (2026-12-04 사용자 결정: 도구가 추측하지 않고 사용자가 지정) |
 | R3 소자 | 모든 MOS는 같은 세기의 switch (W / L / 배수 등 크기는 쓰지 않음). 10T 미만 저항은 도선, capacitor는 무시. 값은 0 / 1 / X / Z이고, 서로 다른 값이 싸우면 X (어느 쪽이 이기는지 정하지 않음). 완전한 static gate 출력에서 나가는 pass 소자는 그 출력에서 끊음 |
 | R4 loop | net graph의 SCC가 loop. 짝수 cycle이 있으면 저장 후보. 홀수 loop가 clock 없이 돌거나 clock을 넣어도 안정되지 않으면 발진기: 경고만 하고 새 root로 쓰지 않음 (그 net을 `--clock`에 주면 root). 예외(2026-12-04 결정, recall 우선): pulsefind는 TOP clock이 닿지 않는 자유 발진기를 `FREEOSCk` root로 쓰고 그 latch에 `free_oscillator` review 코드를 붙여 저신뢰 후보로 냄 |
 | R5 clock | `--clock`에서 시작. gate / loop마다 한 root의 clock 입력을 함께 움직이고 나머지 입력은 가능한 모든 값으로 고정했을 때, 출력이 0과 1을 오가면 그 root의 clock. 입력이 그 root의 clock뿐이면(아래 `src`) X(싸움, 발진)도 오가는 것으로 봄. clock은 저장 구조에서도 멈추지 않음. `--clock` net은 다른 clock이 같은 net을 구동해도(양방향 pad) 그 root로 고정 |

@@ -20,7 +20,14 @@
 //! switch:1,3     = EMSEL.*            # ... between these pins (name or 1-based position)
 //! open_10t       = FUSEBOX/R.*        # elements of 10T or more: open (CELL/ELEMENT)
 //! short_10t      = OPT/XR1            # ... short (first two nodes are one net)
+//! rail_high      = VBN|VREF.*         # supply nets that are high / low (original
+//! rail_low       = VBBN               #   names), when R2 cannot tell (gate only)
 //! ```
+//!
+//! `rail_high` / `rail_low` give a supply net's level by its original name
+//! (the name where the net is made, as for `supply`). They decide before R2
+//! (bulk / source use); a net matching both is not decided. Meant for bias
+//! and reference rails that only reach MOS gates, which R2 leaves unknown (X).
 //!
 //! An element with a resistance of 10T or more (`R` line, `X .. Rt=` strap,
 //! `X` instance with `R=` / `Rt=` / `res=` / `resistance=`) is not read as open
@@ -73,6 +80,9 @@ pub struct Config {
     /// Elements of 10T or more by `CELL/ELEMENT`: open / short.
     pub open_10t: Vec<Regex>,
     pub short_10t: Vec<Regex>,
+    /// Supply levels given by the user (original net names).
+    pub rail_high: Vec<Regex>,
+    pub rail_low: Vec<Regex>,
 }
 
 /// What a custom cell is (see the module doc).
@@ -97,7 +107,7 @@ fn whole(p: &str) -> Result<Regex, String> {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { supply: vec![whole("[Vv].*").unwrap()], nmos: vec![], pmos: vec![], std_cell: vec![], blackbox: vec![], res: vec![], cap: vec![], open: vec![], cells: vec![], open_10t: vec![], short_10t: vec![] }
+        Config { supply: vec![whole("[Vv].*").unwrap()], nmos: vec![], pmos: vec![], std_cell: vec![], blackbox: vec![], res: vec![], cap: vec![], open: vec![], cells: vec![], open_10t: vec![], short_10t: vec![], rail_high: vec![], rail_low: vec![] }
     }
 }
 
@@ -122,6 +132,8 @@ impl Config {
                 "open" => c.open.push(re),
                 "open_10t" => c.open_10t.push(re),
                 "short_10t" => c.short_10t.push(re),
+                "rail_high" => c.rail_high.push(re),
+                "rail_low" => c.rail_low.push(re),
                 k if k.starts_with("std_cell.") => c.std_cell.push((k["std_cell.".len()..].to_string(), re)),
                 k if ["short", "cut", "switch"].contains(&k.split(':').next().unwrap_or("").trim()) => {
                     let (kind, pins) = k.split_once(':').unwrap_or((k, ""));
@@ -148,6 +160,19 @@ impl Config {
     /// Supply-named net; node `0` (SPICE ground) always is.
     pub fn is_supply(&self, net: &str) -> bool {
         net == "0" || self.supply.iter().any(|r| r.is_match(net))
+    }
+
+    /// [`crate::cdl::Library::rail_masks`] bits for a supply's original name
+    /// from `rail_high` / `rail_low` (0 = no rule).
+    pub fn rail_bits(&self, net: &str) -> u8 {
+        let mut b = 0;
+        if self.rail_high.iter().any(|r| r.is_match(net)) {
+            b |= crate::cdl::RAIL_USER_H;
+        }
+        if self.rail_low.iter().any(|r| r.is_match(net)) {
+            b |= crate::cdl::RAIL_USER_L;
+        }
+        b
     }
 
     /// Some(true) = PMOS, Some(false) = NMOS, None = unknown model.

@@ -27,6 +27,8 @@ switch   = EM.*                    # custom cell: R / Rt / res / resistance >= 1
 switch:1,3 = EMSEL.*               # ... 이 두 pin 사이 (이름 또는 1부터 센 위치)
 open_10t  = FUSEBOX/R.*            # 10T 이상 소자: open (CELL/소자 이름)
 short_10t = OPT/XR1                # ... short (처음 두 node를 한 net으로)
+rail_high = VBN|VREF.*             # supply의 high / low를 직접 지정 (원래 이름). gate에만 쓰인 bias 등
+rail_low  = VBBN                   # R2로 정하지 못하는 supply용. 둘 다 맞으면 값 모름
 ```
 
 Custom cell 규칙(`short` / `cut` / `switch`)은 맞는 master의 모든 instance를 고정된 연결(short strap)로 바꾸거나
@@ -463,9 +465,10 @@ control이 남아 있으면 data로 옮깁니다. pulsefind에서는 MIO에 writ
 이 칩에서 처음 드러난 문제 (모두 합성 예에서 확인, 실제 칩 결과 아님):
 
 1. **CK 입력 수신기에서 clock이 멈춤 → 칩 전체에서 latch 0개.** tail gate가 bias rail(VBN)이면 VBN의 high/low를 정할
-   source / bulk 쓰임이 없어 값 모름이 되고(#71), tail을 enable 신호로 바꿔도 PMOS mirror가 NMOS 입력쌍보다 작은 일반적인
-   크기에서는 출력이 clock 성격으로 판정되지 않습니다(크기 비교). 소자 크기를 모두 같게 하면 통과합니다. `--rx-tail enable`에서
-   DQS 수신기는 같은 cell인데 통과합니다 (차이의 원인은 아직 확인하지 않음).
+   source / bulk 쓰임이 없어 값 모름이 됩니다(R2). 크기 비교는 없앴으므로 tail을 enable 신호로 만든 `--rx-tail enable`은
+   통과합니다. 도구가 값을 추측하지 않고, 경고에 나온 net을 rules 파일의 `rail_high` / `rail_low`로 지정합니다
+   (2026-12-04 사용자 결정). `rail_high = VBN|VZQREF`로 기본형 64 Mb / 512 Mb와 enable형 64 Mb 모두 must-find 놓침 0,
+   must-not 0 (`--hier`).
 2. **tie cell(TIEH / TIEL: gate와 drain을 묶은 MOS)을 발진 loop로 읽음.** 출력이 값 모름이 되어 DLL delay line을 지난
    clock이 멈추고, DLL clock domain의 flop(read 출력, OE / ODT, serializer counter) 51개를 놓칩니다.
 3. **pulse로 clock되는 ripple counter**(refresh counter)는 첫 단만 찾고 나머지 단은 `UnclockedBistable` (고침, 아래 4와 같은 원인).
@@ -473,7 +476,8 @@ control이 남아 있으면 data로 옮깁니다. pulsefind에서는 MIO에 writ
    하나가 되어 그 안의 flop 36개와 SR latch를 놓쳤습니다 (고침, 2026-12-04). 원인: loop를 clock으로 나눌 때 위상을 모르는
    clock(분주기 출력)이면 첫 clock 입력 하나만 고정해 flop의 CKB / CKI 중 하나가 풀려 있었고, loop 안에서 만든 clock은
    아예 고정하지 않았습니다. 이제 위의 core 나누기로 합성 DDR3 64 Mb / 512 Mb의 must-find 놓침이 46개에서 1개가 됩니다.
-   남은 1개는 ZQ 비교기(StrongARM)의 기준 전압 `VZQREF`가 V* 이름이라 supply이고 gate에만 쓰여 값 모름(R2)이기 때문입니다.
+   남은 1개는 ZQ 비교기(StrongARM)의 기준 전압 `VZQREF`가 V* 이름이라 supply이고 gate에만 쓰여 값 모름(R2)이기 때문입니다. `rail_high`에
+   `VZQREF`를 넣으면 찾습니다.
    `--hier` 한계: flop의 storage loop만 따로 cell에 있고 CKB / CKI를 만드는 inverter가 cell 밖에 있으면 두 port의 반전 관계를
    cell 안에서 모르므로 이 flop을 나누지 못합니다 (redteam `clock_path_family_*`의 `loop2` 분할, flat에서는 찾음).
 5. **flat과 `--hier` 결과가 다름** (작은 칩: flat은 pipe latch 128개를 놓치고, `--hier`는 DQ slice의 flop 16개를 더 놓침).

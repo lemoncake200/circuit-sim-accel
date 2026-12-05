@@ -1,0 +1,18 @@
+* Clock receiver whose tail is biased by a supply used only on gates (VB):
+* R2 cannot tell its level, so the tail is unknown and the clock stops there
+* unless a rail_high / rail_low rule names it. Rules use the original name:
+* the cell's port name VBIAS is not looked at.
+.SUBCKT RXA INP INN Y VDD VSS VBIAS
+MP1 m m VDD VDD pch W=2u L=0.1u
+MP2 o m VDD VDD pch W=2u L=0.1u
+MN1 m INP t VSS nch W=2u L=0.1u
+MN2 o INN t VSS nch W=2u L=0.1u
+MNT t VBIAS VSS VSS nch W=2u L=0.2u
+XO o Y VDD VSS INV
+.ENDS
+.SUBCKT TOP CK D Q VB VDD VSS
+XC CK ckb VDD VSS INV
+XR CK ckb ick VDD VSS VB RXA
+XI ick ickb VDD VSS INV
+XL D Q ick ickb VDD VSS TGLAT
+.ENDS
