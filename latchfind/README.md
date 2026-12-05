@@ -405,12 +405,12 @@ DDR3 규격(JESD79-3의 명령, mode register, 기능)과 대조 (2026-12-05, �
 | --- | --- | --- |
 | 명령 ACT / RD / WR / PRE / PREA / REF / MRS / ZQCL / ZQCS / NOP / DES | 있음 | decode + 명령으로 gating한 clock의 pulse |
 | RDA / WRA (A10 auto precharge), MR0 WR | 있음 | bank마다 flag SR latch + ICLK counter → bank precharge pulse. 읽기의 tRTP는 같은 counter로 단순화 |
-| BL8 / BC4 / on-the-fly (MR0 A1:A0, A12) | 있음 | A12 latch, OE 창과 DQ 쓰기 절반 |
-| burst type, 시작 열 (MR0 A3, CA<2:0>) | 단순화 | 시작 열을 serializer clock domain flop으로 받아 순서 선택. 홀수 시작 열은 rise / fall 교환으로 근사 |
-| CL (MR0 A6:A4), CWL (MR2 A5:A3), AL (MR1 A4:A3) | 있음 | ICLK shift register + mux. CL 12 이상(MR0 A2)은 없음 |
+| BL8 / BC4 / on-the-fly (MR0 A1:A0, A12) | 있음 | A12 latch, OE 창과 DQ 쓰기 절반. BC4 쓰기에서 A2로 고르는 nibble은 data 경로만 다르므로 넣지 않음(항상 아래 nibble) |
+| burst type, 시작 열 (MR0 A3, CA<2:0>) | 있음 | 시작 열을 serializer clock domain flop으로 받아 beat마다 읽을 열을 계산(sequential / interleave 표 그대로) |
+| CL (MR0 A6:A4, A2), CWL (MR2 A5:A3), AL (MR1 A4:A3) | 있음 | ICLK shift register + mux(CL은 A2까지 16 tap) |
 | DLL enable / reset (MR1 A0, MR0 A8), DLL-off | 있음 | |
 | power-down, PPD (MR0 A12) | 있음 | CKE flop으로 ICLK gating, PPD=0이면 DLL 정지와 비동기 ODT |
-| self refresh, ASR / SRT (MR2 A6 / A7), PASR (MR2 A2:A0) | 단순화 | 자체 발진기와 분주기, SRT / ASR이면 두 배 빠르게(온도 센서 없음), PASR은 refresh bank mask |
+| self refresh, ASR / SRT (MR2 A6 / A7), PASR (MR2 A2:A0) | 있음 | 자체 발진기와 분주기. 온도 센서(diode와 기준 전압을 self refresh timer edge에 비교, SR latch)가 뜨거우면 ASR에서 두 배 빠르게, SRT면 항상. PASR은 refresh bank mask |
 | ODT 동기 / 비동기, Rtt_Nom (MR1 A2 / A6 / A9), Rtt_WR (MR2 A10:A9) | 있음 | 다리 3개, 쓰기 창(ICLK flop) 동안 Rtt_WR |
 | ODS (MR1 A1 / A5) | 있음 | 가장 큰 출력 다리 끄기 |
 | write leveling (MR1 A7) | 있음 | DQS가 CK를 sampling하는 flop(clock이 data), 결과를 DQ로 |
@@ -419,9 +419,10 @@ DDR3 규격(JESD79-3의 명령, mode register, 기능)과 대조 (2026-12-05, �
 | ZQ calibration | 있음 | 비교기, counter, ZQCL 512 / ZQCS 64 cycle |
 | RESET_N, test mode (MR0 A7) | 있음 | 비동기 reset, 예약 BA로 쓰는 test mode register(제조사 정의 영역) |
 | 8 bank, 8n prefetch, page, 주소 표 | 있음 | 512 Mb 이상은 DDR3 주소 표와 같음 |
-| read preamble / postamble 모양 | 단순화 | DQS 출력은 OE 창 동안 DLL clock |
-| tRCD / tRP 등 timing 값 | 단순화 | 지연 사슬과 counter의 단 수(숫자 timing 없음) |
-| x4 구성, DDR3L 전압, 온도 센서 | 없음 | |
+| read preamble / postamble | 있음 | DQS 출력 enable 창(DLL clock flop): data 한 cycle 앞에서 low(preamble), 끝난 뒤 반 cycle(하강 DLL clock flop) low(postamble), 그 밖에는 꺼짐 |
+| x4 / x8 / x16 | 있음 | x4: DQ 4개, DQS / DM 하나, core는 x8 폭으로 읽고 쓰며 A11 열 주소 latch로 GIO 절반을 고르는 switch(쓰기는 다른 절반 mask) |
+| tRCD / tRP 등 timing 값 | 넣지 않음 | 숫자 timing은 회로 구조가 아님. 회로에는 지연 사슬과 counter의 단 수로만 있음(clock / pulse / latch 구조는 같음) |
+| DDR3L(1.35 V) | 넣지 않음 | 전압 값만 다르고 회로 구조는 같음 |
 
 생성기는 netlist와 함께 **정답 latch 목록**(`PREFIX.truth.json`)을 씁니다. 설계에 넣은 모든 latch마다 종류(tag)를 붙였고,
 `check_truth.py`가 도구와 같은 방법으로 flat 이름(각 net의 가장 위쪽 이름)을 풀어 `--latches` 출력과 맞춥니다.
@@ -489,6 +490,20 @@ gen_ddr3의 IO sense amp latch(512개, `pulse:CK`, 계속 찾음)는 storage가 
 root 없이 나왔음). 규칙: opaque CCC 위의 net(`hint_analog`)인 control 입력 중 clock root나 위상이 정해지지 않은 것은, 다른
 control이 남아 있으면 data로 옮깁니다. pulsefind에서는 MIO에 write driver를 거친 clock이 닿아 `samples_clock` review가
 붙습니다. 작은 칩에서는 sense amp의 pulsefind `out`에 이웃 bit line과 MIO가 나옵니다(64 Mb 이상에서 전에도 그랬음).
+
+남은 항목까지 넣은 뒤 (2026-12-05, CL 12 이상, preamble / postamble, burst 순서, 온도 센서, x4, `--rx-tail enable`,
+4 core, 합성에서만 확인). x8 정답은 clock:CK 646, clock:DQS 147, pulse:CK 1,024, osc 14개입니다.
+
+| netlist | latchfind | pulsefind | 찾아야 할 latch 중 놓침 | 보고하면 안 되는 것 |
+| --- | --- | --- | --- | --- |
+| 64 Mb x4 | 2.3 s, peak 119 MB | 6.1 s, peak 119 MB | 1 (ZQ 비교기, 전과 같음) | 0 |
+| 64 Mb x8 | 2.5 s, peak 118 MB | 5.5 s, peak 119 MB | 1 | 0 |
+| 64 Mb x16 | 3.2 s, peak 159 MB | 7.2 s, peak 160 MB | 1 | 0 |
+| 512 Mb x4 | 6.2 s, peak 255 MB | 17.6 s, peak 320 MB | 1 | 0 |
+| 512 Mb x8 | 4.9 s, peak 224 MB | 12.1 s, peak 259 MB | 1 | 0 |
+| 작은 칩 (1 Mb) | 0.9 s | 3.5 s | 1 | 0 |
+
+새로 넣은 latch(CL shift, postamble flop, 온도 센서 비교기와 SR latch, A11 열 주소 latch)는 모두 찾습니다.
 
 규격 기능을 채운 뒤 (2026-12-05, `--rx-tail enable`, 4 core, 합성에서만 확인). 정답의 clock:CK latch는 316 → 580개,
 clock:DQS 145 → 147개(write leveling flop), pulse:CK 1,014 → 1,024개(A12 / ZQC A10 latch, auto precharge flag)입니다.
