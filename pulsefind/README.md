@@ -33,6 +33,7 @@ cargo test
 5. **review 태그**: 애매한 경우는 따로 보고하지 않고 해당 latch의 `review`에 붙입니다 (비어 있으면 깨끗한 latch).
    - `undecided_loop`: latch loop가 너무 커서 시뮬레이션하지 못함 (R8).
    - `from_data_net`: data net에서 만든 pulse.
+   - `unknown_rail`: storage의 CCC에 X 소자 (latchfind와 같음).
    - `size_limited`: side 입력이 너무 많아 열거하지 못함.
    - `free_oscillator`: TOP clock과 무관한 발진기.
    - `possible_glitch` / `unclassified_odd_loop`: root로 쓰지 않은 애매한 검출 결과가 storage를 거치지 않고 ctrl net에 닿음 (예: gated clock의

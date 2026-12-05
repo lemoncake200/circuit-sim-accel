@@ -53,7 +53,8 @@ supply와 rail 값(R1, R2)은 `--hier`도 cell 밖 연결까지 합친 전체 ne
 
 1. 읽기(R1)와 rail 값(R2).
 2. Channel-connected component(CCC)와 switch-level 평가(R3).
-3. CCC별 진리표(입력 14개까지) → 부호 있는 net 그래프 (pos / neg / binate / opaque).
+3. CCC별 진리표(입력 14개까지) → 부호 있는 net 그래프 (pos / neg / binate / opaque). 출력이 0 / 1 사이로 바뀌면 연결,
+   Z로 바뀌면 약한 연결. X 소자(값 모름 supply가 gate에 닿는 MOS)가 있는 CCC에서는 X와의 사이도 약한 연결(R8).
 4. Loop(R4): SCC와 cycle parity(짝수 = 저장 후보 / 홀수 / 혼합). 저장 후보는 core로 나눕니다: 들어오는 clock(같은 loop 안에서 만든 것 포함,
    예: 스스로 clock을 끄는 counter)을 한 묶음씩 0과 1로 고정하고, 남는 loop를 다시 나눕니다. 위상을 아는 clock은 root 위상대로 함께,
    모르는 clock은 inverter / buffer로만 이어진 것끼리 함께 고정해 불가능한 조합을 피합니다. 더 나뉘지 않는 loop가 core입니다.
@@ -337,8 +338,11 @@ simulation을 loop마다 약 0.1 s 하고 같은 PERI 층을 여는 단계마다
    하나가 되어 그 안의 flop 36개와 SR latch를 놓쳤습니다 (고침, 2026-12-04). 원인: loop를 clock으로 나눌 때 위상을 모르는
    clock(분주기 출력)이면 첫 clock 입력 하나만 고정해 flop의 CKB / CKI 중 하나가 풀려 있었고, loop 안에서 만든 clock은
    아예 고정하지 않았습니다. 이제 위의 core 나누기로 합성 DDR3 64 Mb / 512 Mb의 must-find 놓침이 46개에서 1개가 됩니다.
-   남은 1개는 ZQ 비교기(StrongARM)의 기준 전압 `VZQREF`가 V* 이름이라 supply이고 gate에만 쓰여 값 모름(R2)이기 때문입니다. `rail_high`에
-   `VZQREF`를 넣으면 찾습니다.
+   남은 1개는 ZQ 비교기(StrongARM)의 기준 전압 `VZQREF`가 V* 이름이라 gate에만 쓰여 값 모름(R2)이었기 때문입니다: 그 입력
+   MOS가 X라 1 ↔ X 변화만 남아 loop가 그래프에서 사라졌습니다. 2026-12-05부터 X 소자가 있는 CCC는 그 변화도 연결로 보아
+   (R8) `unknown_rail` 후보로 냅니다. 남은 항목까지 넣은 x4 / x8 / x16, 1 / 64 / 512 Mb 모두 놓침 0, must-not 0, 시간 같음.
+   기본형(`--rx-tail bias`)은 결과가 같지만 멈춘 수신기 뒤 cell까지 분석해 512 Mb latchfind 1.1 s → 17 s(449 MB);
+   `rail_high = VBN|VZQREF`면 5.8 s, 놓침 0.
    `--hier` 한계: flop의 storage loop만 따로 cell에 있고 CKB / CKI를 만드는 inverter가 cell 밖에 있으면 두 port의 반전 관계를
    cell 안에서 모르므로 이 flop을 나누지 못합니다 (redteam `clock_path_family_*`의 `loop2` 분할, flat에서는 찾음).
 5. **flat과 `--hier` 결과가 다름** (작은 칩: flat은 pipe latch 128개를 놓치고, `--hier`는 DQ slice의 flop 16개를 더 놓침).

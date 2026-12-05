@@ -145,7 +145,9 @@ pub fn all() -> Vec<Case> {
             top: "C_CMLDIV",
             clocks: &["WCK"],
             rules: None,
-            status: Known("VBN(V*)는 power인데 gate에만 쓰여 high/low를 정할 수 없음: tail 소자가 값 모름이라 divider를 찾지 못함 (경고에 VBN이 나옴)"),
+            // VBN (gate only) is unknown (R2): the tail is X, yet the X edges keep
+            // the CML ring connected (R8), so WCK reaches CKD with unknown phase
+            status: Pass,
             check: |c| vec![c.clock("CKD", ""), c.latch("XL/N1", None, None)],
         },
         Case {
