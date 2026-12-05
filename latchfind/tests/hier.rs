@@ -378,6 +378,21 @@ fn self_stopping_clock_counter() {
 /// and stops the clock; a `rail_high` rule on its original name gives its
 /// level, the same in flat and `--hier`. The cell's port name is not looked at.
 #[test]
+fn comparator_with_gate_only_reference() {
+    // the reference input device is X (VREF: gate only, R2): the latch is
+    // still found (R8), flagged unknown_rail; a rail rule removes the flag
+    let rec = |rules: &str| {
+        let (full, h) = both("t_vref_cmp", &models_parse(rules).unwrap());
+        assert_eq!(full, h, "{rules}");
+        full.into_iter().find(|l| l.contains("\"storage\":[\"CN\",\"CP\"]")).unwrap_or_default()
+    };
+    let x = rec("");
+    assert!(x.contains("\"root\":\"CK\"") && x.contains("\"unknown_rail\""), "{x}");
+    let r = rec("rail_high = VREF");
+    assert!(r.contains("\"root\":\"CK\"") && !r.contains("unknown_rail"), "{r}");
+}
+
+#[test]
 fn rail_rule_on_gate_only_supply() {
     let latch = |rules: &str| {
         let (full, h) = both("t_rail_rule", &models_parse(rules).unwrap());

@@ -1,0 +1,22 @@
+* Clocked comparator (StrongARM) whose reference input is a supply used only
+* on a gate (VREF from a resistor divider): R2 cannot tell its level, so that
+* input device is X (R8). The cross-coupled pair is still a latch of CK, with
+* review code unknown_rail; a rail_high / rail_low rule on VREF removes the X.
+.SUBCKT SACMP CK INP INN OP ON VDD VSS
+MN0 t CK VSS VSS nch W=2u L=0.1u
+MN1 xa INP t VSS nch W=2u L=0.1u
+MN2 xb INN t VSS nch W=2u L=0.1u
+MN3 ON OP xa VSS nch W=1u L=0.05u
+MN4 OP ON xb VSS nch W=1u L=0.05u
+MP0 ON OP VDD VDD pch W=1u L=0.05u
+MP1 OP ON VDD VDD pch W=1u L=0.05u
+MP2 ON CK VDD VDD pch W=0.5u L=0.05u
+MP3 OP CK VDD VDD pch W=0.5u L=0.05u
+MP4 xa CK VDD VDD pch W=0.5u L=0.05u
+MP5 xb CK VDD VDD pch W=0.5u L=0.05u
+.ENDS
+.SUBCKT TOP CK D CP CN VDD VSS
+R0 VDD VREF 10k
+R1 VREF VSS 10k
+XC CK D VREF CP CN VDD VSS SACMP
+.ENDS

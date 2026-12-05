@@ -50,6 +50,7 @@ cargo test
    해당 latch 레코드의 `review` 목록에 붙입니다 (비어 있으면 깨끗한 latch):
    - `undecided_loop`: latch loop가 너무 커서 시뮬레이션하지 못함 (R8).
    - `from_data_net`: data net에서 만든 pulse.
+   - `unknown_rail`: storage의 CCC에 X 소자(값 모름 supply가 gate에 닿는 MOS)가 있음 (latchfind와 같음).
    - pulse가 특정 side 입력 조건에서만 생기는 것(gated)과 폭(단 수)은 latch 검토 사유가 아니라
      root record의 정보로만 둡니다 (목표는 어느 latch가 clock / pulse로 제어되는가이고, 언제
      뜨는지나 폭의 정상 여부가 아님. ctrl phase를 모르는 것도 같은 이유로 코드를 달지 않고

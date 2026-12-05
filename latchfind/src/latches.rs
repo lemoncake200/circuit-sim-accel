@@ -259,12 +259,12 @@ pub fn latches(ckt: &Circuit, rep: &Report, include_unclocked: bool) -> Vec<Latc
         });
     }
     for r in out.iter_mut() {
-        r.review = review(rep, r);
+        r.review = review(ckt, rep, r);
     }
     out
 }
 
-fn review(rep: &Report, r: &LatchRecord) -> Vec<String> {
+fn review(ckt: &Circuit, rep: &Report, r: &LatchRecord) -> Vec<String> {
     let mut v = vec![];
     if let Some(l) = rep.loops.get(r.loop_id) {
         if l.undecided {
@@ -274,6 +274,11 @@ fn review(rep: &Report, r: &LatchRecord) -> Vec<String> {
         v.push("opaque_ccc");
     } else {
         v.push("dynamic_storage");
+    }
+    // R8: a storage net in a CCC with a MOS read as X (gate on a supply of
+    // unknown level, R2): its loop may exist only through that device
+    if r.storage.iter().any(|&n| ckt.ccc_of[n as usize].is_some_and(|c| ckt.x_ccc[c])) {
+        v.push("unknown_rail");
     }
     if r.samples_clock {
         v.push("samples_clock");

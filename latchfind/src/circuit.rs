@@ -91,6 +91,8 @@ pub struct Circuit {
     pub ccc_of: Vec<Option<usize>>,
     pub tables: Vec<Option<Arc<Table>>>,
     pub can_be_z: Vec<bool>,
+    /// Per CCC: it has a MOS read as X (see [`Circuit::has_x_device`]).
+    pub x_ccc: Vec<bool>,
     pub edges: Vec<Edge>,
     /// Parallel to `edges`: true for black-box hub edges (reachability only,
     /// never loops, never clock propagation).
@@ -568,6 +570,7 @@ impl Circuit {
             out_adj: vec![vec![]; nn],
             in_adj: vec![vec![]; nn],
             self_loops: FxHashSet::default(),
+            x_ccc: vec![],
             static_driver: driver,
             unknown_rail_gates,
             hint_analog: vec![],
@@ -745,6 +748,15 @@ impl Circuit {
         s
     }
 
+    /// CCC `c` has a MOS whose gate is a supply of unknown level (R2: read as X).
+    pub fn has_x_device(&self, c: usize) -> bool {
+        self.cccs[c].devs.iter().any(|&d| {
+            let dv = &self.flat.devices[d];
+            let g = dv.pins[1] as usize;
+            dv.kind == DevKind::Mos && self.flat.is_supply[g] && self.rail[g].is_none()
+        })
+    }
+
     /// Evaluate one CCC shape from scratch (the expensive part the cache saves).
     fn compute_shape(&self, c: usize) -> Shape {
         let cc = &self.cccs[c];
@@ -766,6 +778,11 @@ impl Circuit {
         }
         let z_outs =
             (0..no).filter(|&oi| (0..1usize << k).any(|r| vals[r * no + oi] == Val::Z)).map(|oi| oi as u16).collect();
+        // R8: a MOS whose gate is a supply of unknown level (R2) is X. In a CCC
+        // with one, an input that moves an output between 0 / 1 and X still
+        // influences it (as Z does), so a loop through that device is kept
+        // (and its latch marked for review) instead of disappearing.
+        let x_dev = self.has_x_device(c);
         let mut edges = vec![];
         let mut self_outs = vec![];
         for (ii, &i) in cc.inputs.iter().enumerate() {
@@ -780,6 +797,8 @@ impl Circuit {
                         (Val::One, Val::Zero) => n = true,
                         (Val::One, Val::Z) | (Val::Z, Val::Zero) => wn = true,
                         (Val::Zero, Val::Z) | (Val::Z, Val::One) => wp = true,
+                        (Val::One, Val::X) | (Val::X, Val::Zero) if x_dev => wn = true,
+                        (Val::Zero, Val::X) | (Val::X, Val::One) if x_dev => wp = true,
                         _ => {}
                     }
                 }
@@ -806,6 +825,7 @@ impl Circuit {
         let mut tables = Vec::with_capacity(self.cccs.len());
         let mut edges = vec![];
         let mut hubs: Vec<usize> = vec![];
+        self.x_ccc = (0..self.cccs.len()).map(|c| self.has_x_device(c)).collect();
         for c in 0..self.cccs.len() {
             let sig = self.signature(c);
             let shape = match cache.get(&sig) {
@@ -929,7 +949,9 @@ impl Circuit {
             let r = sub | fv;
             let a = t.vals[r * no + oi];
             let b = t.vals[(r | 1 << ii) * no + oi];
-            if a != b && a != Val::X && b != Val::X {
+            // as the edges (`compute_shape`): a move to / from X counts only
+            // in a CCC with a MOS read as X, and Z <-> X never does
+            if a != b && ((a != Val::X && b != Val::X) || (self.x_ccc[c] && a != Val::Z && b != Val::Z)) {
                 return true;
             }
             if sub == free {

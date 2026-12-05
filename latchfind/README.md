@@ -108,7 +108,9 @@ Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집�
 1. 읽기(R1)와 rail 값(R2): 위.
 2. Channel-connected component(CCC)와 switch-level 평가(R3): 모든 MOS와 10T 미만 저항은 같은 세기의 switch이고,
    서로 다른 값이 싸우면 X입니다. 값은 0 / 1 / X / Z.
-3. CCC별 진리표(입력 14개까지) -> 부호 있는 net 그래프 (pos / neg / binate / opaque).
+3. CCC별 진리표(입력 14개까지) -> 부호 있는 net 그래프 (pos / neg / binate / opaque). 입력이 바뀔 때 출력이 0과 1
+   사이로 바뀌면 연결(출력이 Z로 바뀌는 것도 약한 연결). X 소자(값 모름 supply가 gate에 닿는 MOS)가 있는 CCC에서는 0 / 1과
+   X 사이로 바뀌는 것도 연결로 봅니다(R8): 그렇지 않으면 그 소자를 지나는 loop가 통째로 사라집니다.
 4. Loop(R4): net 그래프의 SCC. cycle parity로 짝수(저장 후보) / 홀수 / 혼합을 표시하고, 저장 후보는 clock 위상별로
    나눈 core로 latch 여부를 봅니다. Core 나누기: loop에 들어오는 clock을 한 묶음씩 0과 1로 고정하고, 어느 쪽에서든 남는
    loop를 같은 방법으로 다시 나눕니다. 이때 들어오는 clock에는 같은 loop의 다른 부분에서 오는 clock도 들어갑니다(스스로
@@ -152,7 +154,8 @@ Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집�
   `review`.
 - `review`: 검토가 필요한 이유 코드 목록 (비어 있으면 확신). `undecided_loop` (R8: 시뮬레이션하지 않은 loop),
   `opaque_ccc` (표 없는 CCC 안의 cross-coupled 쌍, 구조로만 찾음), `dynamic_storage` (feedback 없는 charge 저장),
-  `samples_clock` (data 입력이 다른 root의 clock), `blackbox_clock` (root `BBOX_<net>`: clock 입력이 있는 black box의
+  `samples_clock` (data 입력이 다른 root의 clock), `unknown_rail` (storage의 CCC에 X 소자: 값 모름 supply가 gate에 닿는
+  MOS), `blackbox_clock` (root `BBOX_<net>`: clock 입력이 있는 black box의
   구동원 없는 출력). pulsefind와 같은 코드를 씁니다. 자세한 기준은 저장소 README의 "탐지 규칙과 한계".
 
 ## `--cone`: clock cone만 flatten
@@ -505,6 +508,13 @@ control이 남아 있으면 data로 옮깁니다. pulsefind에서는 MIO에 writ
 
 새로 넣은 latch(CL shift, postamble flop, 온도 센서 비교기와 SR latch, A11 열 주소 latch)는 모두 찾습니다.
 
+X 소자가 있는 CCC의 연결을 고친 뒤 (2026-12-05, 같은 netlist, 합성에서만 확인): 위 6개 모두 찾아야 할 latch 중 놓침 0,
+보고하면 안 되는 것 0. ZQ 비교기는 `undecided_loop`, `unknown_rail` review 코드를 단 latch 후보로 나옵니다. 시간과 메모리는
+위 표와 같은 범위입니다(64 Mb x8 latchfind 2.3 s / pulsefind 5.8 s, 512 Mb x8 4.4 s / 13.2 s). 출력이 바뀐 것은 이 비교기
+latch 하나가 늘고 그 뒤 SR latch의 data에서 `CP`가 빠진 것뿐입니다(gen_chip, gen_stress 출력은 같음). 기본형(`--rx-tail
+bias`, CK 수신기 tail이 VBN)은 결과가 같지만(clock이 수신기에서 멈춤, 위 문제 1) 수신기 뒤의 cell이 clock에 "닿은" 것으로
+분석되어 시간이 늘었습니다: 512 Mb latchfind 1.1 s → 17 s, peak 449 MB. `rail_high = VBN|VZQREF`를 주면 512 Mb latchfind 5.8 s(peak 224 MB), pulsefind 14.4 s, 놓침 0, `unknown_rail` 0개입니다.
+
 규격 기능을 채운 뒤 (2026-12-05, `--rx-tail enable`, 4 core, 합성에서만 확인). 정답의 clock:CK latch는 316 → 580개,
 clock:DQS 145 → 147개(write leveling flop), pulse:CK 1,014 → 1,024개(A12 / ZQC A10 latch, auto precharge flag)입니다.
 
@@ -534,8 +544,10 @@ flag reset이 홀수 loop(net 85개)로 잡혀, pulse 생성기인지 보는 tog
    하나가 되어 그 안의 flop 36개와 SR latch를 놓쳤습니다 (고침, 2026-12-04). 원인: loop를 clock으로 나눌 때 위상을 모르는
    clock(분주기 출력)이면 첫 clock 입력 하나만 고정해 flop의 CKB / CKI 중 하나가 풀려 있었고, loop 안에서 만든 clock은
    아예 고정하지 않았습니다. 이제 위의 core 나누기로 합성 DDR3 64 Mb / 512 Mb의 must-find 놓침이 46개에서 1개가 됩니다.
-   남은 1개는 ZQ 비교기(StrongARM)의 기준 전압 `VZQREF`가 V* 이름이라 supply이고 gate에만 쓰여 값 모름(R2)이기 때문입니다. `rail_high`에
-   `VZQREF`를 넣으면 찾습니다.
+   남은 1개는 ZQ 비교기(StrongARM)의 기준 전압 `VZQREF`가 V* 이름이라 supply이고 gate에만 쓰여 값 모름(R2)이기 때문이었습니다.
+   그 입력 소자가 X라 0 / 1과 X 사이의 변화만 남아 net 그래프에서 loop가 사라졌습니다. 2026-12-05부터 X 소자가 있는 CCC에서는
+   그 변화도 연결로 보아(R8) 비교기를 `unknown_rail` review 코드를 단 latch 후보로 냅니다 (`rail_high`에 `VZQREF`를 넣으면
+   코드 없이 찾음).
    `--hier` 한계: flop의 storage loop만 따로 cell에 있고 CKB / CKI를 만드는 inverter가 cell 밖에 있으면 두 port의 반전 관계를
    cell 안에서 모르므로 이 flop을 나누지 못합니다 (redteam `clock_path_family_*`의 `loop2` 분할, flat에서는 찾음).
 5. **flat과 `--hier` 결과가 다름** (작은 칩: flat은 pipe latch 128개를 놓치고, `--hier`는 DQ slice의 flop 16개를 더 놓침).

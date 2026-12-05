@@ -292,7 +292,7 @@ GitHub에 접근할 수 없는 환경에서도 손으로 옮겨 적을 수 있�
 | R5 clock | `--clock`에서 시작. gate / loop마다 한 root의 clock 입력을 함께 움직이고 나머지 입력은 가능한 모든 값으로 고정했을 때, 출력이 0과 1을 오가면 그 root의 clock. 입력이 그 root의 clock뿐이면(아래 `src`) X(싸움, 발진)도 오가는 것으로 봄. clock은 저장 구조에서도 멈추지 않음. `--clock` net은 다른 clock이 같은 net을 구동해도(양방향 pad) 그 root로 고정 |
 | R6 latch | clock이 들어가는 저장 후보 loop가 latch이고 그 clock이 ctrl. loop는 들어오는 clock(같은 loop의 다른 부분에서 오는 clock 포함)을 0과 1로 고정했을 때 남는 loop로 더 나눔 (위상 모르는 clock은 inverter / buffer로만 이어진 것끼리 함께 고정). 예외: 입력이 한 root의 clock뿐이고 출력이 같은 주기로 따라가면 pass 단(level shifter, SR pulse 생성기)이라 latch가 아니고 clock이 지나감. 출력이 2 / 3 / 4 주기마다 반복하면 분주기: latch이면서 그 loop가 새 root `DIVn`. data = clock 아닌 입력, 없으면 ctrl을 구동하는 gate의 clock 아닌 입력. loop 없는 node가 한 clock 위상에서 떠 있고 다른 위상에서 data를 따르면 동적 latch |
 | R7 pulse (pulsefind) | 극성이 다른 경로가 다시 만나는 곳(reconvergence), 스스로 reset하는 홀수 loop(one-shot). latch를 제어할 때만 보고 |
-| R8 판정 불가 | 입력 14개 초과 CCC(표를 만들지 않음), 고정 입력 12개 초과 또는 net 64개 초과 loop, black box, X 소자: clock은 위상 모름으로 통과시키고 latch에는 review 코드 |
+| R8 판정 불가 | 입력 14개 초과 CCC(표를 만들지 않음), 고정 입력 12개 초과 또는 net 64개 초과 loop, black box, X 소자: clock은 위상 모름으로 통과시키고 latch에는 review 코드. X 소자(값 모름 supply가 gate에 닿는 MOS)가 있는 CCC에서는 입력이 출력을 0 / 1과 X 사이로 바꾸는 것도 연결로 봄: 그 소자를 지나는 loop가 사라지지 않고 latch 후보로 남음 (`unknown_rail`) |
 
 **"한 root의 clock뿐"의 뜻 (`src`)**: clock마다 root에서 오는 길에 다른 입력(enable, data)이 처음 섞인 net을 기억합니다
 (섞인 적이 없으면 root 자신). 입력의 `src`가 모두 같으면 함께 움직여도 잃는 것이 없으므로 "clock뿐"으로 봅니다. 그래서
@@ -311,6 +311,7 @@ mux 출력)도 같은 규칙입니다. `--hier`는 cell 경계에서 `src`를 �
 | `opaque_ccc` | 표가 없는 CCC 안의 cross-coupled 쌍에 clock이 gate에 걸린 소자가 붙음 (구조로만 찾음) | redteam `blsa_8cells`, `lio_shared_4sa` |
 | `dynamic_storage` | 되먹임 loop 없이 charge로 값을 갖는 동적 latch (TG / C2MOS 동적 latch, TSPC 단) | redteam `tspc_divider` |
 | `samples_clock` | data 입력이 다른 root의 clock (clock을 data로 받는 위상 검출기, CDC) | 테스트 `clock_as_latch_data` |
+| `unknown_rail` | storage net의 CCC에 X 소자(값 모름 supply가 gate에 닿는 MOS, R2 / R8)가 있음. loop가 그 소자를 지나서만 닫힐 수 있으므로 저신뢰. 경고에 나온 supply에 `rail_high` / `rail_low`를 주면 X가 아니게 되고 코드도 없어짐 | 테스트 `comparator_with_gate_only_reference` (기준 전압이 V* 이름인 clocked 비교기) |
 | `blackbox_clock` | clock이 들어가는 black box의 구동원 없는 출력(`BBOX_<net>` root)이 ctrl. 진짜 clock이면 그 net을 `--clock`에 주는 것이 정확함 | redteam `blackboxed_pll` |
 
 pulsefind는 여기에 `from_data_net`, `size_limited`, `unclassified_odd_loop`, `free_oscillator`, `possible_glitch`를
@@ -336,7 +337,7 @@ pulsefind는 여기에 `from_data_net`, `size_limited`, `unclassified_odd_loop`,
 | --- | --- | --- |
 | 크기(ratio)로 동작하는 회로: 약한 keeper를 이기는 write, ratioed one-shot(CK NMOS가 keeper / reset PMOS를 이겨야 함), Schmitt trigger | 싸움은 X(R3). latch는 찾지만 위상(`transparent_when`)은 모름. ratio로 pulse를 만드는 one-shot은 pulse가 나오지 않아 그 뒤 latch를 놓치고, 지연 경로의 Schmitt는 극성을 몰라 pulse로 보지 않음(latch는 CK의 latch로 찾음) | redteam `bus_holder`, `gio_bus_keeper`, `oneshot_xor_reset`, `schmitt_delay_chop`, 테스트 `jam_latch_without_sizes` |
 | capacitor 결합 (AC coupling, RC 미분기 pulse) | capacitor는 무시(R3): 결합 node는 저항 pull-up만 남아 pulse를 찾지 못하고 그 latch도 놓침 | redteam `rc_differentiator` |
-| gate에만 쓰인 supply (VBIAS / VREF / VCTRL), 또는 bulk에 없이 PMOS와 NMOS source에 모두 쓰인 supply | R2: 값 모름. 그 supply를 쓰는 MOS는 X라 지나는 clock / pulse가 멈추거나 위상을 모름. 경고 한 줄에 나열 | redteam `diff_receiver`, `cml_divider`, `diff_ring_vco`, `dcc_integrator` |
+| gate에만 쓰인 supply (VBIAS / VREF / VCTRL), 또는 bulk에 없이 PMOS와 NMOS source에 모두 쓰인 supply | R2: 값 모름. 그 supply를 쓰는 MOS는 X라 지나는 clock / pulse가 멈추거나 위상을 모름. 경고 한 줄에 나열. 그 소자를 지나는 loop는 남겨 latch 후보로 냄 (`unknown_rail`, 2026-12-05). tail이 X인 차동 receiver는 출력이 늘 X라 clock이 여전히 멈춤 | redteam `diff_receiver`, `diff_ring_vco`, `dcc_integrator` (`cml_divider`는 2026-12-05부터 통과: 분주기 출력이 위상 모름 clock으로 다음 latch에 닿음) |
 | 원래 이름이 `supply =` 규칙(기본 `V*`)에 맞는 신호 (`VCTRL`, cell 안에서 만든 `vn`) | 예외 없이 supply. 그 net을 지나는 clock / data는 끊김. cell port 이름(`VOUT`)만 맞는 net은 원래 이름(`dq`)을 따르므로 신호 | redteam `lowercase_v_internal`, `port_named_vout`(통과) |
 | 원래 이름이 `supply =`에 맞지 않는 ground / power (TOP의 `GND`가 cell port `VSS`에 연결) | 신호로 읽음 (cell port 이름으로 supply가 되지 않음). bulk에 쓰이면 경고 한 줄에 나오므로 `supply =`에 추가 | redteam `ground_named_gnd` |
 | 입력이 14개를 넘는 CCC (넓은 pass mux, bit line에 cell이 여러 개 붙은 sense amp) | R8: 표가 없어 loop를 시뮬레이션하지 않음. 안의 cross-coupled 쌍은 `opaque_ccc`, loop는 `undecided_loop` 후보. 쌍이 아닌 저장 구조는 놓침 | redteam `mux16_into_latch`, `blsa_8cells` |
