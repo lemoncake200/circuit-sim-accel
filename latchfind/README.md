@@ -373,7 +373,7 @@ INV), enable ring oscillator, TG clock mux, ICG, 여러 clock에 물린 같은 m
 출발해 각 블록이 pin에서 정해지는 일을 하도록 설계한 칩입니다. 실제 제품 netlist가 아니며, 회로는 공개 자료 수준의 일반적인
 구조입니다.
 
-- pin: `CK_T/CK_C`, `CKE`, `CS_N`, `RAS_N`, `CAS_N`, `WE_N`, `ODT`, `RESET_N`, `ZQ`, `A`, `BA<2:0>`, `DQ`, `DQS_T/DQS_C`, `DM`,
+- pin: `CK_T/CK_C`, `CKE`, `CS_N`, `RAS_N`, `CAS_N`, `WE_N`, `ODT`, `RESET_N`, `ZQ`, `A`, `BA<2:0>`, `DQ`, `DQS_T/DQS_C`, `DM`(x8에서 TDQS 겸용), `TDQS_N`(x8),
   `VREFCA`, `VREFDQ`, `VDD/VSS`, `VDDQ/VSSQ` (x16은 `LDQS/UDQS`, `LDM/UDM`). net 이름은 모두 대문자(LVS 출력과 같게).
 - bank 8개, page 1 KB(x8) / 2 KB(x16), 행 / 열 주소 폭은 용량에서 계산(512 Mb 이상은 DDR3 주소 표와 같음, 64 Mb는 같은
   구성을 줄인 것). bank = subarray(512 x 512 mat 16개 + sub-word driver strip) 여러 줄 + open bitline sense amp strip + row
@@ -384,9 +384,13 @@ INV), enable ring oscillator, TG clock mux, ICG, 여러 clock에 물린 같은 m
   포함), phase detector, 1/16 update clock, shift register, rise / fall 분리, MR1로 끄기, MR0로 reset.
 - 명령: 수신기, ICLK flop, ACT / RD / WR / PRE / REF / MRS / ZQC decode, decode 결과로 gating한 clock에서 만든 chop pulse,
   MR0~MR3 latch, test mode latch(`--test-modes`), AL / CL / CWL shift register(ICLK → DLL clock), 출력 / ODT enable, refresh
-  counter, self refresh(CKE low + REF, 자체 ring oscillator와 분주기).
+  counter, self refresh(CKE low + REF, 자체 ring oscillator와 분주기). RD / WR의 A10(auto precharge: bank마다 flag SR latch와
+  MR0 WR만큼 세는 ICLK counter, 끝나면 그 bank의 precharge pulse), A12(BC4), ZQC의 A10(ZQCL / ZQCS) latch, PASR / ASR / SRT,
+  power-down(CKE flop으로 ICLK gating, PPD=0이면 DLL 정지, 그동안 비동기 ODT), Qoff, MPR.
 - DQ: DQS 수신기와 preamble gating latch, DQ마다 1:8 deserializer(DQS 상승 / 하강), write align latch, pipe latch(입력 /
   출력 pointer), DLL clock의 8:1 serializer, VPERI → VDDQ level shifter, ZQ code로 켜는 출력 leg, ODT leg, DM 입력, GIO keeper.
+  write leveling(DQS 상승 edge가 CK를 sampling하는 flop, 결과를 DQ로), 시작 열(CA<2:0>)과 burst type으로 정하는 읽기 순서,
+  BC4 쓰기, Rtt_Nom / Rtt_WR(dynamic ODT) / ODS 다리 선택, x8의 TDQS / TDQS_N.
 - ZQ calibration: VDDQ/2 기준, clocked 비교기 + SR, up/down counter, 완료 pulse로 code 갱신.
 - 전원: bias, bandgap(BJT `Q` 줄), fuse trim 기준 전압, VCORE / VPERI regulator, VBLP / VCP(VCORE/2), VPP / VBB charge pump
   (검출기 + ring oscillator + pump cap), power-on reset, 그 신호로 읽는 fuse latch, ESD와 power clamp.
@@ -394,6 +398,30 @@ INV), enable ring oscillator, TG clock mux, ICG, 여러 clock에 물린 같은 m
 - CDL 문법: `.GLOBAL`(array rail), `*.PININFO`, `$` 주석, `+` 이어 쓰기, parameter cell과 instance parameter, `PARAM:`,
   `M=`, X 줄 MOS / 저항 / 커패시터, `R` / `C` 줄, `Q` / `D` 줄(경고와 함께 읽지 않음), e-fuse와 metal option cell
   (`switch` 규칙, 10T open), bus port, master 앞의 `/`, 소문자 keyword.
+
+DDR3 규격(JESD79-3의 명령, mode register, 기능)과 대조 (2026-12-05, 합성 칩이 무엇을 갖췄는지):
+
+| 항목 | 상태 | 합성 칩의 회로 |
+| --- | --- | --- |
+| 명령 ACT / RD / WR / PRE / PREA / REF / MRS / ZQCL / ZQCS / NOP / DES | 있음 | decode + 명령으로 gating한 clock의 pulse |
+| RDA / WRA (A10 auto precharge), MR0 WR | 있음 | bank마다 flag SR latch + ICLK counter → bank precharge pulse. 읽기의 tRTP는 같은 counter로 단순화 |
+| BL8 / BC4 / on-the-fly (MR0 A1:A0, A12) | 있음 | A12 latch, OE 창과 DQ 쓰기 절반 |
+| burst type, 시작 열 (MR0 A3, CA<2:0>) | 단순화 | 시작 열을 serializer clock domain flop으로 받아 순서 선택. 홀수 시작 열은 rise / fall 교환으로 근사 |
+| CL (MR0 A6:A4), CWL (MR2 A5:A3), AL (MR1 A4:A3) | 있음 | ICLK shift register + mux. CL 12 이상(MR0 A2)은 없음 |
+| DLL enable / reset (MR1 A0, MR0 A8), DLL-off | 있음 | |
+| power-down, PPD (MR0 A12) | 있음 | CKE flop으로 ICLK gating, PPD=0이면 DLL 정지와 비동기 ODT |
+| self refresh, ASR / SRT (MR2 A6 / A7), PASR (MR2 A2:A0) | 단순화 | 자체 발진기와 분주기, SRT / ASR이면 두 배 빠르게(온도 센서 없음), PASR은 refresh bank mask |
+| ODT 동기 / 비동기, Rtt_Nom (MR1 A2 / A6 / A9), Rtt_WR (MR2 A10:A9) | 있음 | 다리 3개, 쓰기 창(ICLK flop) 동안 Rtt_WR |
+| ODS (MR1 A1 / A5) | 있음 | 가장 큰 출력 다리 끄기 |
+| write leveling (MR1 A7) | 있음 | DQS가 CK를 sampling하는 flop(clock이 data), 결과를 DQ로 |
+| TDQS / TDQS_N (MR1 A11, x8), Qoff (MR1 A12) | 있음 | TDQS_N pin과 termination, DM 끔 / 출력 끔 |
+| MPR (MR3) | 있음 | 고정 pattern 0101(규격에 정의된 location 00) |
+| ZQ calibration | 있음 | 비교기, counter, ZQCL 512 / ZQCS 64 cycle |
+| RESET_N, test mode (MR0 A7) | 있음 | 비동기 reset, 예약 BA로 쓰는 test mode register(제조사 정의 영역) |
+| 8 bank, 8n prefetch, page, 주소 표 | 있음 | 512 Mb 이상은 DDR3 주소 표와 같음 |
+| read preamble / postamble 모양 | 단순화 | DQS 출력은 OE 창 동안 DLL clock |
+| tRCD / tRP 등 timing 값 | 단순화 | 지연 사슬과 counter의 단 수(숫자 timing 없음) |
+| x4 구성, DDR3L 전압, 온도 센서 | 없음 | |
 
 생성기는 netlist와 함께 **정답 latch 목록**(`PREFIX.truth.json`)을 씁니다. 설계에 넣은 모든 latch마다 종류(tag)를 붙였고,
 `check_truth.py`가 도구와 같은 방법으로 flat 이름(각 net의 가장 위쪽 이름)을 풀어 `--latches` 출력과 맞춥니다.
@@ -461,6 +489,20 @@ gen_ddr3의 IO sense amp latch(512개, `pulse:CK`, 계속 찾음)는 storage가 
 root 없이 나왔음). 규칙: opaque CCC 위의 net(`hint_analog`)인 control 입력 중 clock root나 위상이 정해지지 않은 것은, 다른
 control이 남아 있으면 data로 옮깁니다. pulsefind에서는 MIO에 write driver를 거친 clock이 닿아 `samples_clock` review가
 붙습니다. 작은 칩에서는 sense amp의 pulsefind `out`에 이웃 bit line과 MIO가 나옵니다(64 Mb 이상에서 전에도 그랬음).
+
+규격 기능을 채운 뒤 (2026-12-05, `--rx-tail enable`, 4 core, 합성에서만 확인). 정답의 clock:CK latch는 316 → 580개,
+clock:DQS 145 → 147개(write leveling flop), pulse:CK 1,014 → 1,024개(A12 / ZQC A10 latch, auto precharge flag)입니다.
+
+| netlist | latchfind | pulsefind | 찾아야 할 latch 중 놓침 | 보고하면 안 되는 것 |
+| --- | --- | --- | --- | --- |
+| 64 Mb x8 | 1.8 s, peak 118 MB | 10.2 s, peak 118 MB (전 3.8 s) | 1 (ZQ 비교기, 전과 같음) | 0 |
+| 64 Mb x16 | 2.8 s, peak 159 MB | 11.6 s, peak 159 MB | 1 | 0 |
+| 512 Mb x8 | 4.0 s, peak 223 MB | 18.1 s, peak 260 MB (전 10.8 s) | 1 | 0 |
+
+새 latch는 모두 찾습니다. pulsefind가 느려진 원인은 auto precharge timer입니다: flag → ICLK flop 12단 → precharge pulse →
+flag reset이 홀수 loop(net 85개)로 잡혀, pulse 생성기인지 보는 toggle simulation을 loop마다 약 0.1 s 하고, 같은 PERI 층을
+여는 단계마다 다시 합니다(bank 8개 × 여러 번). 고칠 대상으로 남겨 둡니다. `--io 16`은 전에는 instance 줄 끝의 `$` 주석이
+줄바꿈 뒤로 넘어가 읽히지 않았습니다(생성기 버그, 고침).
 
 이 칩에서 처음 드러난 문제 (모두 합성 예에서 확인, 실제 칩 결과 아님):
 

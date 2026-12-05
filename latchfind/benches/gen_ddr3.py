@@ -7,7 +7,7 @@ datasheets and the open literature, so that every block has a job that follows
 from the pins:
 
 - pins: CK_T/CK_C, CKE, CS_N, RAS_N, CAS_N, WE_N, ODT, RESET_N, ZQ, A, BA<2:0>,
-  DQ, DQS_T/DQS_C, DM, VREFCA, VREFDQ, VDD/VSS, VDDQ/VSSQ
+  DQ, DQS_T/DQS_C, DM (TDQS), TDQS_N (x8), VREFCA, VREFDQ, VDD/VSS, VDDQ/VSSQ
 - 8 banks, 8n prefetch (BL8), page 1 KB (x8) / 2 KB (x16), row / column address
   widths from the density as in the DDR3 address tables (64 Mb is a scaled-down
   density with the same organization; 512 Mb and up follow the tables)
@@ -17,7 +17,12 @@ from the pins:
 - command: receivers, ICLK flops, decode of ACT/RD/WR/PRE/REF/MRS/ZQC,
   clock-gated chop pulses, MR0-MR3 latches, AL/CL/CWL latency shifters with an
   ICLK -> DLL clock crossing, output / ODT enable, refresh counter, self
-  refresh (CKE low + REF) with its own ring oscillator and divider
+  refresh (CKE low + REF) with its own ring oscillator and divider; RDA / WRA
+  auto precharge (per-bank flag + WR counter), BC4 (MR0 BL, A12), ZQCL / ZQCS,
+  PASR / ASR / SRT, power-down (PPD: DLL frozen, asynchronous ODT), Qoff, MPR
+- DQ extras: write leveling (DQS samples CK, result on DQ), burst order from
+  CA<2:0> and MR0 A3, BC4 writes, Rtt_Nom / Rtt_WR (dynamic ODT) / ODS legs,
+  TDQS / TDQS_N on x8
 - address: flops, bank decode, row address / refresh counter mux, column
   address latch on RD/WR
 - DQ: DQS receiver with preamble gating latch, per DQ 1:8 deserializer (DQS
@@ -120,6 +125,12 @@ WLB = int(math.log2(a.mat_wl))  # RA<WLB-1:0> inside a subarray
 NLANE = IO // 8  # byte lanes (one DQS / DM each)
 LANE = [""] if NLANE == 1 else ["L", "U"]  # x8: DQS_T, DM; x16: LDQS_T / UDQS_T, LDM / UDM
 RXB = "VBN" if a.rx_tail == "bias" else "RXEN"
+
+
+def dqs_pins():
+    """DQS / DM pins of the byte lanes; x8 adds TDQS_N (TDQS shares the DM pin, MR1 A11)."""
+    p = sum(([f"{LANE[l]}DQS_T", f"{LANE[l]}DQS_C", f"{LANE[l]}DM"] for l in range(NLANE)), [])
+    return p + (["TDQS_N"] if IO == 8 else [])
 BRE = re.compile(r"(.+)<(\d+)>")
 
 
@@ -277,6 +288,10 @@ def xnor2(x, y, o=None):
     return g("XNOR2", [x, y], o)
 
 
+def xor2(x, y, o=None):
+    return inv(xnor2(x, y), o)
+
+
 def buf(x, y=None, strong=False):
     return g("BUF", [x], y, {"wp2": "1.6u", "wn2": "0.8u"} if strong else None)
 
@@ -355,6 +370,14 @@ def lsup(x, vl, vh, y=None, gnd="VSS", tag="none"):
     y = y or n_("h")
     X(i_("XLS"), "LSUP", [x, y, vl, vh, gnd], tag=tag)
     return y
+
+
+def mux_tree(xs, sel):
+    """xs[code] with sel LSB first (len(xs) == 2 ** len(sel))."""
+    lvl = list(xs)
+    for b in sel:
+        lvl = [mux2(lvl[2 * i], lvl[2 * i + 1], b) for i in range(len(lvl) // 2)]
+    return lvl[0]
 
 
 def chunks(xs, k):
@@ -706,10 +729,11 @@ def bankctl():
     outs = (bus("PA", 4) + bus("PB", 4) + sum((bus(f"PCS{s}_", NPC) + bus(f"PXS{s}_", 4) for s in range(NSUB)), [])
             + sum(([f"SANEN{r}", f"SAPENB{r}", f"BLEQ{r}", f"IOSW{r}"] for r in range(NSUB + 1)), [])
             + bus("CSL", NCSL) + ["IOSAE", "WDEN", "GIOEN", "GIOENB"])
-    sub("BANKCTL", ["ACTP", "PREP", "PALLP", "RDP", "WRP", "RFP", "BSEL"] + bus("RA", RB) + bus("CA", CB - 3, 3)
+    sub("BANKCTL", ["ACTP", "PREP", "PALLP", "RDP", "WRP", "RFP", "BSEL", "APP"] + bus("RA", RB) + bus("CA", CB - 3, 3)
         + fa + outs + ["VPERI", "VSS"], note="bank control: active latch, row address latch, timing, decode")
     setb = aoi21("ACTP", "BSEL", "RFP", "SETB")
-    rstb = aoi21("PREP", "BSEL", "PALLP", "RSTB")
+    # precharge: PRE to this bank, precharge all, or this bank's auto precharge (RDA / WRA)
+    rstb = aoi21("PREP", "BSEL", or2("PALLP", "APP"), "RSTB")
     bact, _ = srl(setb, rstb, "BACT", "BACTB", tag="pulse:CK")
     actg = inv(setb, "ACTG")
     ral = [lat(f"RA<{i}>", actg, setb, f"RAL<{i}>", tag="pulse:CK") for i in range(RB)]
@@ -791,12 +815,12 @@ BANK_IN = ["ACTP", "PREP", "PALLP", "RDP", "WRP", "RFP"]
 def bank():
     nred = a.red_rows
     fa = sum((bus(f"FA{k}_", RB + 1) for k in range(nred)), [])
-    sub("BANK", BANK_IN + ["BSEL"] + bus("RA", RB) + bus("CA", CB - 3, 3) + fa + bus("GIO", G) + bus("GDM", 8 * NLANE)
+    sub("BANK", BANK_IN + ["BSEL", "APP"] + bus("RA", RB) + bus("CA", CB - 3, 3) + fa + bus("GIO", G) + bus("GDM", 8 * NLANE)
         + ["VPERI", "VCORE", "VPP", "VSS"], note=f"bank: {NSUB} x {NM} mats of {a.mat_wl} x {a.mat_bl}")
     ctl = (bus("PA", 4) + bus("PB", 4) + sum((bus(f"PCS{s}_", NPC) + bus(f"PXS{s}_", 4) for s in range(NSUB)), [])
            + sum(([f"SANEN{r}", f"SAPENB{r}", f"BLEQ{r}", f"IOSW{r}"] for r in range(NSUB + 1)), [])
            + bus("CSL", NCSL) + ["IOSAE", "WDEN", "GIOEN", "GIOENB"])
-    X("XCTL", "BANKCTL", BANK_IN + ["BSEL"] + bus("RA", RB) + bus("CA", CB - 3, 3) + fa + ctl + ["VPERI", "VSS"])
+    X("XCTL", "BANKCTL", BANK_IN + ["BSEL", "APP"] + bus("RA", RB) + bus("CA", CB - 3, 3) + fa + ctl + ["VPERI", "VSS"])
     for s in range(NSUB):
         X(f"XRD{s}", "ROWDEC", bus("PA", 4) + bus("PB", 4) + bus(f"PCS{s}_", NPC) + bus(f"PXS{s}_", 4)
           + bus(f"MWLB{s}_", MWL) + bus(f"PXID{s}_", 4) + bus(f"PXIB{s}_", 4) + ["VPERI", "VPP", "VSS"])
@@ -831,18 +855,19 @@ def core():
     nred = a.red_rows
     fab = lambda b: sum((bus(f"FA{b}_{k}_", RB + 1) for k in range(nred)), [])
     common = BANK_IN + bus("RA", RB) + bus("CA", CB - 3, 3)
-    sub("BANKQ", common + bus("BSEL", 4) + sum((fab(b) for b in range(4)), []) + bus("GIO", G) + bus("GDM", 8 * NLANE)
+    sub("BANKQ", common + bus("BSEL", 4) + bus("APP", 4) + sum((fab(b) for b in range(4)), []) + bus("GIO", G) + bus("GDM", 8 * NLANE)
         + ["VPERI", "VCORE", "VPP", "VSS"], note="four banks with command repeaters")
     rep = {}
     for s in BANK_IN:
         rep[s] = buf(buf(s, strong=True), f"{s}R", strong=True)
     for b in range(4):
-        X(f"XBK{b}", "BANK", [rep[s] for s in BANK_IN] + [f"BSEL<{b}>"] + bus("RA", RB) + bus("CA", CB - 3, 3) + fab(b)
+        X(f"XBK{b}", "BANK", [rep[s] for s in BANK_IN] + [f"BSEL<{b}>", f"APP<{b}>"] + bus("RA", RB) + bus("CA", CB - 3, 3) + fab(b)
           + bus("GIO", G) + bus("GDM", 8 * NLANE) + ["VPERI", "VCORE", "VPP", "VSS"])
-    sub("CORE", common + bus("BSEL", 8) + sum((fab(b) for b in range(8)), []) + bus("GIO", G) + bus("GDM", 8 * NLANE)
+    sub("CORE", common + bus("BSEL", 8) + bus("APP", 8) + sum((fab(b) for b in range(8)), []) + bus("GIO", G) + bus("GDM", 8 * NLANE)
         + ["VPERI", "VCORE", "VPP", "VSS"], note="eight banks")
     for h in range(2):
         X(f"XQ{h}", "BANKQ", common + [f"BSEL<{4 * h + b}>" for b in range(3, -1, -1)]
+          + [f"APP<{4 * h + b}>" for b in range(3, -1, -1)]
           + sum(([x.replace(f"FA{b}_", f"FA{4 * h + b}_") for x in fab(b)] for b in range(4)), [])
           + bus("GIO", G) + bus("GDM", 8 * NLANE) + ["VPERI", "VCORE", "VPP", "VSS"])
 
@@ -913,20 +938,27 @@ def dll():
     dcap(6)
 
 
+CMD_OUT = (["ACTP", "PREP", "PALLP", "RDP", "WRP", "RFP", "REFM", "ZQCP", "ZQL", "PINP", "WALIGN", "DQSEN", "OE",
+            "ODTEN", "DODT", "DLLEN", "DLLRST", "MRSP", "WLVL", "MPREN", "BC4", "RBT", "TDQSEN"]
+           + bus("RTTN", 3) + bus("RTTW", 2) + bus("ODS", 2) + bus("APP", 8) + bus("PASRM", 8))
+
+
 def cmd():
-    sub("CMD", ["CS_N", "RAS_N", "CAS_N", "WE_N", "ODT", "VREFCA", RXB, "ICLK", "CKERX", "RSTB", "DLLCLK_R"]
-        + bus("AQ", NA) + bus("BADEC", 8) + ["OPTX8"]
-        + ["ACTP", "PREP", "PALLP", "RDP", "WRP", "RFP", "REFM", "ZQCP", "PINP", "WALIGN", "DQSEN", "OE",
-           "ODTEN", "DLLEN", "DLLRST", "MRSP"] + bus("RCNT", RB) + ["VDDQ", "VSSQ", "VPERI", "VSS"],
-        note="command decode, mode registers, latency, refresh / self refresh")
+    sub("CMD", ["CS_N", "RAS_N", "CAS_N", "WE_N", "ODT", "VREFCA", RXB, "ICLK", "CKERX", "CKEQ", "RSTB", "DLLCLK_R"]
+        + bus("AQ", NA) + bus("BADEC", 8) + ["OPTX8"] + CMD_OUT + bus("RCNT", RB) + ["VDDQ", "VSSQ", "VPERI", "VSS"],
+        note="command decode, mode registers, latency, auto precharge, refresh / self refresh, power-down")
     q = {}
+    rxs = {}
     for p in ("CS_N", "RAS_N", "CAS_N", "WE_N", "ODT"):
         esd(p)
         rx = n_("rx")
         X(i_("XRX"), "RXAMP", [p, "VREFCA", rx, "VPERI", "VSS", RXB])
+        rxs[p] = rx
         q[p] = dff(rx, "ICLK", p.replace("_N", "") + "Q", "RSTB", tag="clock:CK")
     cs, ras, cas, we = (inv(q[p]) for p in ("CS_N", "RAS_N", "CAS_N", "WE_N"))
     nras, ncas, nwe = q["RAS_N"], q["CAS_N"], q["WE_N"]
+    # NOP / DES decode to nothing; RD / WR carry A10 (auto precharge) and A12 (BC4 on the fly);
+    # PRE carries A10 (all banks); ZQC carries A10 (long / short)
     dec = {
         "ACT": [cs, ras, ncas, nwe], "RD": [cs, nras, cas, nwe], "WR": [cs, nras, cas, we],
         "PRE": [cs, ras, ncas, we], "REF": [cs, ras, cas, nwe], "MRS": [cs, ras, cas, we], "ZQC": [cs, nras, ncas, we],
@@ -937,18 +969,59 @@ def cmd():
         d = and_n(lits)
         gck = and2(d, iclkd, f"{c}G")  # clock gated by the decoded command
         pul[c], _ = pgen(gck, 3, f"{c}P0")
-    for c, o in (("ACT", "ACTP"), ("RD", "RDP"), ("WR", "WRP"), ("ZQC", "ZQCP")):
-        buf(pul[c], o, strong=True)
-    buf(pul["PRE"], "PREP", strong=True)
-    buf(pul["MRS"], "MRSP", strong=True)
     # mode registers MR0..MR3 (written by MRS, selected by BA)
     mr = {}
     for k in range(4):
         gk = and2(pul["MRS"], f"BADEC<{k}>", f"MRSEL{k}")
         gkb = inv(gk)
         mr[k] = [lat(f"AQ<{i}>", gk, gkb, f"MR{k}_{i}", "RSTB", tag="pulse:CK") for i in range(NA)]
-    inv(mr[1][0], "DLLEN")  # MR1 A0 = DLL disable
-    buf(mr[0][8], "DLLRST")  # MR0 A8 = DLL reset
+    # MR0: A1:A0 BL, A3 read burst type, A6:A4 CL, A8 DLL reset, A11:A9 WR (auto precharge), A12 PPD
+    # MR1: A0 DLL disable, A1 / A5 ODS, A2 / A6 / A9 Rtt_Nom, A4:A3 AL, A7 write leveling, A11 TDQS, A12 Qoff
+    # MR2: A2:A0 PASR, A5:A3 CWL, A6 ASR, A7 SRT, A10:A9 Rtt_WR
+    # MR3: A1:A0 MPR location (only 00, the fixed pattern), A2 MPR enable
+    cl = [mr[0][4], mr[0][5], mr[0][6]]
+    al = [mr[1][3], mr[1][4]]
+    mpr = buf(mr[3][2], "MPREN")
+    buf(mr[1][7], "WLVL")
+    buf(mr[0][3], "RBT")
+    buf(mr[1][11] if IO == 8 else g("TIEL", []), "TDQSEN")
+    for i, b in enumerate((mr[1][2], mr[1][6], mr[1][9])):
+        buf(b, f"RTTN<{i}>")
+    for i, b in enumerate((mr[2][9], mr[2][10])):
+        buf(b, f"RTTW<{i}>")
+    for i, b in enumerate((mr[1][1], mr[1][5])):
+        buf(b, f"ODS<{i}>")
+    buf(pul["ACT"], "ACTP", strong=True)
+    buf(and2(pul["RD"], inv(mpr)), "RDP", strong=True)  # MPR read: no array access
+    buf(pul["WR"], "WRP", strong=True)
+    buf(pul["ZQC"], "ZQCP", strong=True)
+    buf(pul["PRE"], "PREP", strong=True)
+    buf(pul["MRS"], "MRSP", strong=True)
+    # A10 / A12 of the command, held until the next one
+    colp = or2(pul["RD"], pul["WR"], "COLP")
+    colpb = inv(colp)
+    a12l = lat("AQ<12>", colp, colpb, "A12L", "RSTB", tag="pulse:CK")
+    zqb = inv(pul["ZQC"])
+    lat("AQ<10>", pul["ZQC"], zqb, "ZQL", "RSTB", tag="pulse:CK")
+    # BL: 00 BL8, 01 BC4 / BL8 by A12 (A12 low = BC4), 10 BC4
+    bl0, bl1 = mr[0][0], mr[0][1]
+    bc4 = or2(and2(bl1, inv(bl0)), and_n([inv(bl1), bl0, inv(a12l)]), "BC4")
+
+    def latency(src, n, sel, taps0, name):
+        """shift src on ICLK n stages; tap taps0 + code(sel)"""
+        s = src
+        t = []
+        for i in range(n):
+            s = dff(s, "ICLK", f"{name}{i}", "RSTB", tag="clock:CK")
+            t.append(s)
+        return t, mux_tree(t[taps0:taps0 + (1 << len(sel))], sel)
+
+    def additive(src, name):
+        """posted CAS: AL = 0, CL - 1 or CL - 2 (MR1 A4:A3; 11 reserved = 0)"""
+        t, clm1 = latency(src, 11, cl, 3, name)
+        clm2 = mux_tree(t[2:10], cl)
+        return mux_tree([src, clm1, clm2, src], al)
+
     # refresh: REF, self refresh (REF while CKE low) with its own oscillator
     ckeb = inv("CKERX")
     srm, _ = srl(nand2(pul["REF"], ckeb), inv("CKERX"), "SRMODE", "SRMODEB", tag="pulse:CK")
@@ -958,9 +1031,12 @@ def cmd():
     for i in range(4):
         prev = inv(prev, r if i == 3 else None, {"l": "0.5u"})
     t = r
+    sr = []
     for i in range(6):
         t = tff(t if i == 0 else inv(t), "RSTB", f"SRD{i}", tag="osc")
-    srp, _ = pgen(t, 5, "SRP")
+        sr.append(t)
+    # SRT (extended temperature) or ASR: refresh twice as often
+    srp, _ = pgen(mux2(sr[5], sr[4], or2(mr[2][6], mr[2][7])), 5, "SRP")
     rfp = or2(pul["REF"], srp, "RFP0")
     buf(rfp, "RFP", strong=True)
     or2(rfp, dly(dly(rfp, 8), 8), "REFM")
@@ -969,49 +1045,59 @@ def cmd():
         c = tff(c if i == 0 else inv(c), "RSTB", f"RCNT<{i}>", tag="pulse:CK")
     rfend, _ = pgen(dly(dly(rfp, 8), 8), 3, "RFENDP")
     or2(and2(pul["PRE"], "AQ<10>"), rfend, "PALLP")
-    # read latency: AL + CL shift on ICLK, crossing to the DLL clock, output enable
-    s = pul["RD"]
-    taps = []
-    for i in range(16):
-        s = dff(s, "ICLK", f"RL{i}", "RSTB", tag="clock:CK")
-        taps.append(s)
-    sel3 = [mr[0][4], mr[0][5], mr[0][6]]
-    lvl = taps[4:12]
-    for b in sel3:
-        lvl = [mux2(lvl[2 * i], lvl[2 * i + 1], b) for i in range(len(lvl) // 2)]
-    rdlat = lvl[0]
+    # PASR (self refresh only): banks left out of the refresh
+    pb = [inv(b) for b in mr[2][0:3]]
+    keep = {0: range(8), 1: range(4), 2: range(2), 3: range(1), 4: range(2, 8), 5: range(4, 8), 6: range(6, 8),
+            7: range(7, 8)}
+    codes = [and_n([mr[2][i] if (c_ >> i) & 1 else pb[i] for i in range(3)]) for c_ in range(8)]
+    for k in range(8):
+        off = [codes[c_] for c_ in range(8) if k not in keep[c_]]
+        and2(srm, or_n(off), f"PASRM<{k}>")
+    # auto precharge per bank: RDA / WRA (A10) sets a flag; after WR (MR0 A11:A9) ICLK cycles the
+    # bank gets its own precharge pulse (read: same counter, tRTP folded into WR)
+    for k in range(8):
+        sb = nand3(colp, "AQ<10>", f"BADEC<{k}>")
+        app = f"APP<{k}>"
+        apf, _ = srl(sb, and2(inv(app), "RSTB"), f"APF{k}", None, tag="pulse:CK")
+        _, tap = latency(apf, 12, [mr[0][9], mr[0][10], mr[0][11]], 4, f"AP{k}_")
+        pgen(and2(tap, iclkd), 3, app)
+    # read latency: RL = AL + CL, shifted on ICLK, crossing to the DLL clock, output enable
+    rd = additive(pul["RD"], "RA")
+    taps, rdlat = latency(rd, 12, cl, 4, "RL")
     o = dff(rdlat, "DLLCLK_R", "RDD", "RSTB", tag="clock:CK")
     oes = [o]
     for i in range(4):
         o = dff(o, "DLLCLK_R", f"OE{i}", "RSTB", tag="clock:CK")
         oes.append(o)
-    buf(or_n(oes), "OE", strong=True)
+    # BC4: half the burst; Qoff (MR1 A12): outputs off
+    oe = or2(or_n(oes[:3]), and2(or2(oes[3], oes[4]), inv(bc4)))
+    buf(and2(oe, inv(mr[1][12])), "OE", strong=True)
     buf(dly(pul["RD"], 4), "PINP", strong=True)
-    # write latency (CWL), DQS preamble window, write align pulse
-    s = pul["WR"]
-    wt = []
-    for i in range(12):
-        s = dff(s, "ICLK", f"WL{i}", "RSTB", tag="clock:CK")
-        wt.append(s)
-    lvl = wt[3:11]
-    for b in (mr[2][3], mr[2][4], mr[2][5]):
-        lvl = [mux2(lvl[2 * i], lvl[2 * i + 1], b) for i in range(len(lvl) // 2)]
-    wlat = lvl[0]
+    # write latency WL = AL + CWL, DQS preamble window, write align pulse, dynamic ODT window
+    wr = additive(pul["WR"], "WA")
+    wt, wlat = latency(wr, 12, [mr[2][3], mr[2][4], mr[2][5]], 3, "WL")
     buf(dff(or2(wlat, wt[2]), "ICLK", None, "RSTB", tag="clock:CK"), "DQSEN")
+    dff(or_n([wlat, wt[2], dly(wlat, 4)]), "ICLK", "DODT", "RSTB", tag="clock:CK")
     wag = and2(dly(wlat, 2), iclkd, "WAG")
     pgen(wag, 5, "WALIGN")
-    # ODT: flop on ICLK, latency, DLL clock domain
-    o = dff(q["ODT"], "ICLK", "ODT1", "RSTB", tag="clock:CK")
+    # ODT: synchronous (ODTLon = CWL + AL - 2) on ICLK / DLL clock; asynchronous while in power-down
+    # with the DLL off (precharge power-down, PPD = 0) and in DLL-off mode
+    o = additive(q["ODT"], "OA")
+    o = dff(o, "ICLK", "ODT1", "RSTB", tag="clock:CK")
     o = dff(o, "ICLK", "ODT2", "RSTB", tag="clock:CK")
     o = dff(o, "DLLCLK_R", "ODT3", "RSTB", tag="clock:CK")
-    buf(o, "ODTEN")
+    dlloff = or2(mr[1][0], and2(inv("CKEQ"), inv(mr[0][12])), "DLLOFF")
+    buf(mux2(o, rxs["ODT"], dlloff), "ODTEN")
+    # DLL: MR1 A0 off; frozen in power-down unless PPD (fast exit) keeps it running
+    inv(dlloff, "DLLEN")
+    buf(mr[0][8], "DLLRST")  # MR0 A8 = DLL reset
     nand2(pul["MRS"], "OPTX8", "MRSOPT")  # bonding option used by the mode logic
     dcap(12)
 
 
 def addr():
     sub("ADDR", bus("A", NA) + bus("BA", 3) + ["VREFCA", RXB, "ICLK", "RSTB", "RDP", "WRP", "REFM"] + bus("RCNT", RB)
-        + bus("AQ", NA) + bus("BADEC", 8) + bus("BSEL", 8) + bus("RA", RB) + bus("CA", CB - 3, 3) + bus("CAB", 3)
+        + bus("PASRM", 8) + bus("AQ", NA) + bus("BADEC", 8) + bus("BSEL", 8) + bus("RA", RB) + bus("CA", CB - 3, 3) + bus("CAB", 3)
         + ["VDDQ", "VSSQ", "VPERI", "VSS"], note="address input, bank decode, row / column address")
     pins = [(f"A<{i}>", f"AQ<{i}>") for i in range(NA)] + [(f"BA<{i}>", f"BAQ{i}") for i in range(3)]
     for p, o in pins:
@@ -1021,7 +1107,7 @@ def addr():
         dff(rx, "ICLK", o, "RSTB", tag="clock:CK")
     bd = decode(["BAQ0", "BAQ1", "BAQ2"], [f"BADEC<{k}>" for k in range(8)])
     for k in range(8):
-        or2(bd[k], "REFM", f"BSEL<{k}>")
+        or2(bd[k], and2("REFM", inv(f"PASRM<{k}>")), f"BSEL<{k}>")
     for i in range(RB):
         buf(mux2(f"AQ<{i}>", f"RCNT<{i}>", "REFM"), f"RA<{i}>", strong=True)
     casg = or2("RDP", "WRP", "CASG")
@@ -1033,7 +1119,7 @@ def addr():
 
 
 def zqcal():
-    sub("ZQCAL", ["ZQ", "ICLK", "ZQCP", "RSTB"] + bus("PCODE", 5) + bus("NCODE", 5) + ["VDDQ", "VSSQ", "VPERI", "VSS"],
+    sub("ZQCAL", ["ZQ", "ICLK", "ZQCP", "ZQL", "RSTB"] + bus("PCODE", 5) + bus("NCODE", 5) + ["VDDQ", "VSSQ", "VPERI", "VSS"],
         note="ZQ calibration")
     esd("ZQ")
     xres("XR0", "VDDQ", "VZQREF", "1u", "40u")
@@ -1050,9 +1136,11 @@ def zqcal():
             dff(xnor2(qn, carry), zck2, qn, "RSTB", tag="clock:CK")
             carry = and2(carry, qn)
     t = zck2
-    for i in range(6):
+    zc = []
+    for i in range(9):
         t = tff(t if i == 0 else inv(t), "RSTB", f"ZC{i}", tag="clock:CK")
-    done = buf(t, "DONE")
+        zc.append(t)
+    done = buf(mux2(zc[5], zc[8], "ZQL"), "DONE")  # ZQCS 64 / ZQCL 512 cycles
     inv(done, "DONEB")
     upd, updb = pgen(done, 5, "ZUPD", "ZUPDB")
     for i in range(5):
@@ -1101,7 +1189,8 @@ def fusebox():
 
 def dqslice():
     ports = (["DQ", "VREFDQ", RXB, "DQSI", "DQSIB", "WALIGN", "WALIGNB", "PIN0", "PIN0B", "PIN1", "PIN1B", "POUT",
-              "BS0", "BS1", "DLLCLK_R", "DLLCLK_F", "OE", "OEB", "ODTEN", "GIOWEN", "GIOWENB", "RSTB"]
+              "BS0", "BS1", "SWP", "DLLCLK_R", "DLLCLK_F", "OE", "OEB", "ODTEN", "DODT", "GIOWEN", "GIOWENB", "GIOWENH",
+              "GIOWENHB", "WLVL", "WLQ", "MPREN", "ODS0"] + bus("RTTN", 3) + bus("RTTW", 2) + ["RSTB"]
              + bus("PCODE", 5) + bus("NCODE", 5) + bus("GIO", 8) + ["VDDQ", "VSSQ", "VPERI", "VSS"])
     sub("DQSLICE", ports, note="one DQ: receiver, 1:8 deserializer, pipe, 8:1 serializer, output / ODT legs")
     esd("DQ")
@@ -1114,34 +1203,51 @@ def dqslice():
     burst = [rs[4], fs[4], rs[3], fs[3], rs[2], fs[2], rs[1], fs[1]]
     for j in range(8):
         w = lat(burst[j], "WALIGN", "WALIGNB", f"W{j}", "RSTB", tag="pulse:CK")
-        tinv(w, f"GIO<{j}>", "GIOWEN", "GIOWENB")
+        # BC4 writes only the first four beats
+        tinv(w, f"GIO<{j}>", *(("GIOWEN", "GIOWENB") if j < 4 else ("GIOWENH", "GIOWENHB")))
     rdq = []
     for j in range(8):
         p0 = lat(f"GIO<{j}>", "PIN0", "PIN0B", f"P0_{j}", "RSTB", tag="pulse:CK")
         p1 = lat(f"GIO<{j}>", "PIN1", "PIN1B", f"P1_{j}", "RSTB", tag="pulse:CK")
-        rdq.append(mux2(p0, p1, "POUT"))
+        m = mux2(p0, p1, "POUT")
+        # MPR (MR3 A2): the predefined pattern 0101... instead of the array data
+        rdq.append(or2(m, "MPREN") if j % 2 else and2(m, inv("MPREN")))
     rise = mux2(mux2(rdq[0], rdq[2], "BS0"), mux2(rdq[4], rdq[6], "BS0"), "BS1")
     fall = mux2(mux2(rdq[1], rdq[3], "BS0"), mux2(rdq[5], rdq[7], "BS0"), "BS1")
+    # burst start on an odd column (CA0): fall data first
+    rise, fall = mux2(rise, fall, "SWP"), mux2(fall, rise, "SWP")
     dr = dff(rise, "DLLCLK_R", "DR", "RSTB", tag="clock:CK")
     df = dff(fall, "DLLCLK_F", "DF", "RSTB", tag="clock:CK")
     ser = mux2(df, dr, "DLLCLK_R", "DSER")
-    puh = lsup(nand2(ser, "OE"), "VPERI", "VDDQ", "PUH", tag="ls:clock")
-    pdh = lsup(nor2(ser, "OEB"), "VPERI", "VDDQ", "PDH", tag="ls:clock")
+    # write leveling (MR1 A7): DQ drives the CK level DQS sampled, outputs on
+    ser = mux2(ser, "WLQ", "WLVL")
+    oe = or2("OE", "WLVL")
+    puh = lsup(nand2(ser, oe), "VPERI", "VDDQ", "PUH", tag="ls:clock")
+    pdh = lsup(nor2(ser, inv(oe)), "VPERI", "VDDQ", "PDH", tag="ls:clock")
     hq = ["VDDQ", "VSSQ"]
     for k in range(5):
-        pc = lsup(f"PCODE<{k}>", "VPERI", "VDDQ")
-        nc = lsup(f"NCODE<{k}>", "VPERI", "VDDQ")
+        # MR1 ODS: RZQ/7 drops the largest leg
+        pk, nk = (f"PCODE<{k}>", f"NCODE<{k}>") if k < 4 else (and2("PCODE<4>", inv("ODS0")), and2("NCODE<4>", inv("ODS0")))
+        pc = lsup(pk, "VPERI", "VDDQ")
+        nc = lsup(nk, "VPERI", "VDDQ")
         gp = nand2(inv(puh, sup=hq), pc, sup=hq)
         gn = nor2(pdh, inv(nc, sup=hq), sup=hq)
         mos(f"MOP{k}", "DQ", gp, "VDDQ", "VDDQ", "pch_svt", "4u", "0.05u", 1 << k)
         mos(f"MON{k}", "DQ", gn, "VSSQ", "VSSQ", "nch_svt", "2u", "0.05u", 1 << k)
-    oh = lsup("ODTEN", "VPERI", "VDDQ", "ODTH")
-    mos("MTP", "DQ", inv(oh, sup=hq), "VDDQ", "VDDQ", "pch_svt", "8u", "0.05u", 4)
-    mos("MTN", "DQ", oh, "VSSQ", "VSSQ", "nch_svt", "4u", "0.05u", 4)
+    # ODT legs: Rtt_Nom (MR1), during a write window Rtt_WR (MR2, dynamic ODT) when it is set
+    rttw_on = or2("RTTW<0>", "RTTW<1>")
+    dyn = and2("DODT", rttw_on)
+    for i in range(3):
+        nom = f"RTTN<{i}>"
+        wrb = f"RTTW<{i}>" if i < 2 else g("TIEL", [])
+        oh = lsup(and2("ODTEN", mux2(nom, wrb, dyn)), "VPERI", "VDDQ", f"ODTH{i}")
+        mos(f"MTP{i}", "DQ", inv(oh, sup=hq), "VDDQ", "VDDQ", "pch_svt", "8u", "0.05u", 1 << i)
+        mos(f"MTN{i}", "DQ", oh, "VSSQ", "VSSQ", "nch_svt", "4u", "0.05u", 1 << i)
     dcap(2, ["VDDQ", "VSSQ"])
     dcap(2)
 
-    sub("DMSLICE", ["DM", "VREFDQ", RXB, "DQSI", "DQSIB", "WALIGN", "WALIGNB", "GIOWEN", "GIOWENB", "RSTB"]
+    sub("DMSLICE", ["DM", "VREFDQ", RXB, "DQSI", "DQSIB", "WALIGN", "WALIGNB", "GIOWEN", "GIOWENB", "TDQSEN", "ODTEN",
+                    "RSTB"]
         + bus("GDM", 8) + ["VDDQ", "VSSQ", "VPERI", "VSS"], note="data mask input")
     esd("DM")
     X("XRX", "RXAMP", ["DM", "VREFDQ", "DIN", "VPERI", "VSS", RXB])
@@ -1153,14 +1259,18 @@ def dqslice():
     burst = [rs[4], fs[4], rs[3], fs[3], rs[2], fs[2], rs[1], fs[1]]
     for j in range(8):
         w = lat(burst[j], "WALIGN", "WALIGNB", f"W{j}", "RSTB", tag="pulse:CK")
-        tinv(w, f"GDM<{j}>", "GIOWEN", "GIOWENB")
+        tinv(and2(w, inv("TDQSEN")), f"GDM<{j}>", "GIOWEN", "GIOWENB")
+    th = lsup(and2("ODTEN", "TDQSEN"), "VPERI", "VDDQ", "TDQSH")
+    mos("MTP", "DM", inv(th, sup=["VDDQ", "VSSQ"]), "VDDQ", "VDDQ", "pch_svt", "8u", "0.05u", 4)
+    mos("MTN", "DM", th, "VSSQ", "VSSQ", "nch_svt", "4u", "0.05u", 4)
 
 
 def dqblk():
     lanes = list(range(NLANE))
-    dqs = sum(([f"{LANE[l]}DQS_T", f"{LANE[l]}DQS_C", f"{LANE[l]}DM"] for l in lanes), [])
-    sub("DQBLK", bus("DQ", IO) + dqs + ["VREFDQ", RXB, "ICLK", "DLLCLK_R", "DLLCLK_F", "OE", "ODTEN", "WALIGN",
-                                         "DQSEN", "PINP", "RSTB"] + bus("PCODE", 5) + bus("NCODE", 5)
+    dqs = dqs_pins()
+    sub("DQBLK", bus("DQ", IO) + dqs + ["VREFDQ", RXB, "ICLK", "DLLCLK_R", "DLLCLK_F", "OE", "ODTEN", "DODT", "WALIGN",
+                                         "DQSEN", "PINP", "WLVL", "MPREN", "BC4", "RBT", "TDQSEN"] + bus("RTTN", 3)
+        + bus("RTTW", 2) + bus("ODS", 2) + bus("CAB", 3) + ["RSTB"] + bus("PCODE", 5) + bus("NCODE", 5)
         + bus("GIO", G) + bus("GDM", 8 * NLANE) + ["VDDQ", "VSSQ", "VPERI", "VSS"], note="DQ / DQS / DM data path")
     hq = ["VDDQ", "VSSQ"]
     oeb = inv("OE", "OEB")
@@ -1168,6 +1278,8 @@ def dqblk():
     walb = inv(wal, "WALB")
     gw = buf(dly(wal, 4), "GIOWEN", strong=True)
     gwb = inv(gw, "GIOWENB")
+    gwh = and2(gw, inv("BC4"), "GIOWENH")
+    gwhb = inv(gwh, "GIOWENHB")
     # read pipe pointers (pulse domain) and serializer counter (DLL clock domain)
     ptr = tff("PINP", "RSTB", "PTR", tag="pulse:CK")
     pin0 = and2("PINP", inv(ptr), "PIN0")
@@ -1177,6 +1289,13 @@ def dqblk():
     bs0 = tff(sck, "OE", "BS0", tag="clock:CK")
     bs1 = tff(inv(bs0), "OE", "BS1", tag="clock:CK")
     pout = tff(inv(bs1), "RSTB", "POUT", tag="clock:CK")
+    # burst order from the start column CA<2:0> (MR0 A3: 0 sequential, 1 interleave), taken into the
+    # serializer clock domain
+    cq = [dff(f"CAB<{i}>", sck, f"CABQ{i}", "RSTB", tag="clock:CK") for i in range(3)]
+    s0 = xor2(bs0, cq[1], "BSX0")
+    s1i = xor2(bs1, cq[2])
+    s1 = mux2(xor2(s1i, and2(bs0, cq[1])), s1i, "RBT", "BSX1")
+    swp = buf(cq[0], "SWP")
     for l in lanes:
         t, c, dm = f"{LANE[l]}DQS_T", f"{LANE[l]}DQS_C", f"{LANE[l]}DM"
         esd(t)
@@ -1185,7 +1304,9 @@ def dqblk():
         X(i_("XRX"), "RXAMP", [t, c, rx, "VPERI", "VSS", RXB])
         rxb = inv(rx)
         en = lat("DQSEN", rxb, rx, f"DQSENL{l}", "RSTB", tag="clock:DQS")  # preamble gating, open while DQS low
-        dg = and2(rx, en)
+        # write leveling: DQS rising edge samples CK; the result goes out on this lane's DQ
+        wlq = dff("ICLK", rx, f"WLQ{l}", "RSTB", tag="clock:DQS")
+        dg = and2(rx, or2(en, "WLVL"))
         dqsi = buf(buf(dg, strong=True), f"DQSI{l}", strong=True)
         dqsib = buf(inv(dg), f"DQSIB{l}", strong=True)
         o = lsup(nand2("DLLCLK_R", "OE"), "VPERI", "VDDQ", tag="ls:clock")
@@ -1194,11 +1315,17 @@ def dqblk():
         for b in range(8):
             k = 8 * l + b
             X(f"XDQ{k}", "DQSLICE", [f"DQ<{k}>", "VREFDQ", RXB, dqsi, dqsib, wal, walb, pin0, pin0b, pin1, pin1b, pout,
-                                     bs0, bs1, "DLLCLK_R", "DLLCLK_F", "OE", oeb, "ODTEN", gw, gwb, "RSTB"]
+                                     s0, s1, swp, "DLLCLK_R", "DLLCLK_F", "OE", oeb, "ODTEN", "DODT", gw, gwb, gwh, gwhb,
+                                     "WLVL", wlq, "MPREN", "ODS<0>"] + bus("RTTN", 3) + bus("RTTW", 2) + ["RSTB"]
               + bus("PCODE", 5) + bus("NCODE", 5) + [f"GIO<{8 * k + j}>" for j in range(7, -1, -1)]
               + ["VDDQ", "VSSQ", "VPERI", "VSS"])
-        X(f"XDM{l}", "DMSLICE", [dm, "VREFDQ", RXB, dqsi, dqsib, wal, walb, gw, gwb, "RSTB"]
+        X(f"XDM{l}", "DMSLICE", [dm, "VREFDQ", RXB, dqsi, dqsib, wal, walb, gw, gwb, "TDQSEN", "ODTEN", "RSTB"]
           + [f"GDM<{8 * l + j}>" for j in range(7, -1, -1)] + ["VDDQ", "VSSQ", "VPERI", "VSS"])
+    if IO == 8:  # TDQS_N: termination only (MR1 A11)
+        esd("TDQS_N")
+        th = lsup(and2("ODTEN", "TDQSEN"), "VPERI", "VDDQ", "TDQSNH")
+        mos("MTDP", "TDQS_N", inv(th, sup=hq), "VDDQ", "VDDQ", "pch_svt", "8u", "0.05u", 4)
+        mos("MTDN", "TDQS_N", th, "VSSQ", "VSSQ", "nch_svt", "4u", "0.05u", 4)
     for i in range(G):  # GIO bus keepers
         k = inv(f"GIO<{i}>", f"K{i}")
         inv(k, f"GIO<{i}>", {"wp": "0.1u", "wn": "0.1u", "l": "0.4u"})
@@ -1210,10 +1337,10 @@ def peri():
     nred = a.red_rows
     fa = sum((bus(f"FA{b}_{k}_", RB + 1) for b in range(8) for k in range(nred)), [])
     lanes = list(range(NLANE))
-    dqs = sum(([f"{LANE[l]}DQS_T", f"{LANE[l]}DQS_C", f"{LANE[l]}DM"] for l in lanes), [])
+    dqs = dqs_pins()
     pins = (["CK_T", "CK_C", "CKE", "CS_N", "RAS_N", "CAS_N", "WE_N", "ODT", "RESET_N", "ZQ"] + bus("A", NA) + bus("BA", 3)
             + bus("DQ", IO) + dqs)
-    sub("PERI", pins + ["VREFCA", "VREFDQ", "PWRUP"] + BANK_IN + bus("BSEL", 8) + bus("RA", RB) + bus("CA", CB - 3, 3)
+    sub("PERI", pins + ["VREFCA", "VREFDQ", "PWRUP"] + BANK_IN + bus("BSEL", 8) + bus("APP", 8) + bus("RA", RB) + bus("CA", CB - 3, 3)
         + fa + bus("TRIM", 3) + bus("GIO", G) + bus("GDM", 8 * NLANE) + (["VBN"] if RXB == "VBN" else [])
         + ["VDD", "VDDQ", "VSSQ", "VPERI", "VSS"], note="peripheral circuits")
     if RXB == "RXEN":
@@ -1229,18 +1356,18 @@ def peri():
     switch("XMO0", "OPTX8", "VPERI", "MOPT", "0.01" if IO == 8 else "10T")
     switch("XMO1", "OPTX8", "VSS", "MOPT", "10T" if IO == 8 else "0.01")
     X("XDLL", "DLL", ["CLKIN", "DLLEN", "DLLRST", "RSTB", "DLLCLK_R", "DLLCLK_F", "LOCK", "VPERI", "VDDQ", "VSS"])
-    X("XCMD", "CMD", ["CS_N", "RAS_N", "CAS_N", "WE_N", "ODT", "VREFCA", RXB, br["C"], "CKERX", "RSTB", "DLLCLK_R"]
-      + bus("AQ", NA) + bus("BADEC", 8) + ["OPTX8"]
-      + ["ACTP", "PREP", "PALLP", "RDP", "WRP", "RFP", "REFM", "ZQCP", "PINP", "WALIGN", "DQSEN", "OE", "ODTEN",
-         "DLLEN", "DLLRST", "MRSP"] + bus("RCNT", RB) + ["VDDQ", "VSSQ", "VPERI", "VSS"])
+    X("XCMD", "CMD", ["CS_N", "RAS_N", "CAS_N", "WE_N", "ODT", "VREFCA", RXB, br["C"], "CKERX", "CKEQ", "RSTB",
+                       "DLLCLK_R"] + bus("AQ", NA) + bus("BADEC", 8) + ["OPTX8"] + CMD_OUT + bus("RCNT", RB)
+      + ["VDDQ", "VSSQ", "VPERI", "VSS"])
     X("XTM", "TMRS", ["MRSP", "BADEC<4>", "RSTB"] + bus("AQ", NA) + bus("TM", NTM) + ["VPERI", "VSS"])
     X("XADR", "ADDR", bus("A", NA) + bus("BA", 3) + ["VREFCA", RXB, br["A"], "RSTB", "RDP", "WRP", "REFM"] + bus("RCNT", RB)
-      + bus("AQ", NA) + bus("BADEC", 8) + bus("BSEL", 8) + bus("RA", RB) + bus("CA", CB - 3, 3) + bus("CAB", 3)
+      + bus("PASRM", 8) + bus("AQ", NA) + bus("BADEC", 8) + bus("BSEL", 8) + bus("RA", RB) + bus("CA", CB - 3, 3) + bus("CAB", 3)
       + ["VDDQ", "VSSQ", "VPERI", "VSS"])
-    X("XZQ", "ZQCAL", ["ZQ", br["Z"], "ZQCP", "RSTB"] + bus("PCODE", 5) + bus("NCODE", 5) + ["VDDQ", "VSSQ", "VPERI", "VSS"])
+    X("XZQ", "ZQCAL", ["ZQ", br["Z"], "ZQCP", "ZQL", "RSTB"] + bus("PCODE", 5) + bus("NCODE", 5) + ["VDDQ", "VSSQ", "VPERI", "VSS"])
     X("XFUS", "FUSEBOX", ["PWRUP"] + fa + bus("TRIM", 3) + ["VPERI", "VSS"])
-    X("XDQ", "DQBLK", bus("DQ", IO) + dqs + ["VREFDQ", RXB, br["D"], "DLLCLK_R", "DLLCLK_F", "OE", "ODTEN", "WALIGN",
-                                              "DQSEN", "PINP", "RSTB"] + bus("PCODE", 5) + bus("NCODE", 5)
+    X("XDQ", "DQBLK", bus("DQ", IO) + dqs + ["VREFDQ", RXB, br["D"], "DLLCLK_R", "DLLCLK_F", "OE", "ODTEN", "DODT",
+                                              "WALIGN", "DQSEN", "PINP", "WLVL", "MPREN", "BC4", "RBT", "TDQSEN"]
+      + bus("RTTN", 3) + bus("RTTW", 2) + bus("ODS", 2) + bus("CAB", 3) + ["RSTB"] + bus("PCODE", 5) + bus("NCODE", 5)
       + bus("GIO", G) + bus("GDM", 8 * NLANE) + ["VDDQ", "VSSQ", "VPERI", "VSS"])
     for p in ("VREFCA", "VREFDQ"):
         esd(p)
@@ -1343,16 +1470,16 @@ def chip():
     nred = a.red_rows
     fa = sum((bus(f"FA{b}_{k}_", RB + 1) for b in range(8) for k in range(nred)), [])
     lanes = list(range(NLANE))
-    dqs = sum(([f"{LANE[l]}DQS_T", f"{LANE[l]}DQS_C", f"{LANE[l]}DM"] for l in lanes), [])
+    dqs = dqs_pins()
     pins = (["CK_T", "CK_C", "CKE", "CS_N", "RAS_N", "CAS_N", "WE_N", "ODT", "RESET_N", "ZQ"] + bus("A", NA) + bus("BA", 3)
             + bus("DQ", IO) + dqs)
     sub("CHIP", pins + ["VREFCA", "VREFDQ", "VDD", "VSS", "VDDQ", "VSSQ"], note=f"DDR3-like {a.density:g} Mb x{IO}")
     X("XPWR", "PWRGEN", ["VDD", "VSS", "VDDQ", "VSSQ"] + bus("TRIM", 3)
       + ["VPERI", "VCORE", "VPP", "VBB", "VBLP", "VCP", "VREFI", "VBGR", "VBN", "VBP", "PWRUP"])
-    X("XPERI", "PERI", pins + ["VREFCA", "VREFDQ", "PWRUP"] + BANK_IN + bus("BSEL", 8) + bus("RA", RB) + bus("CA", CB - 3, 3)
+    X("XPERI", "PERI", pins + ["VREFCA", "VREFDQ", "PWRUP"] + BANK_IN + bus("BSEL", 8) + bus("APP", 8) + bus("RA", RB) + bus("CA", CB - 3, 3)
       + fa + bus("TRIM", 3) + bus("GIO", G) + bus("GDM", 8 * NLANE) + (["VBN"] if RXB == "VBN" else [])
       + ["VDD", "VDDQ", "VSSQ", "VPERI", "VSS"])
-    X("XCORE", "CORE", BANK_IN + bus("RA", RB) + bus("CA", CB - 3, 3) + bus("BSEL", 8) + fa + bus("GIO", G)
+    X("XCORE", "CORE", BANK_IN + bus("RA", RB) + bus("CA", CB - 3, 3) + bus("BSEL", 8) + bus("APP", 8) + fa + bus("GIO", G)
       + bus("GDM", 8 * NLANE) + ["VPERI", "VCORE", "VPP", "VSS"])
 
 
@@ -1425,6 +1552,11 @@ stat = {"lines": 0, "x": 0, "m": 0}
 
 
 def emit(f, toks, cont_at=100):
+    # a `$` comment runs to the end of its physical line: keep it with its text
+    toks = list(toks)
+    if "$" in toks:
+        i = toks.index("$")
+        toks[i:] = [" ".join(toks[i:])]
     line = ""
     first = True
     for t in toks:
