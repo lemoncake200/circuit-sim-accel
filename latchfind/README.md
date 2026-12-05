@@ -1,8 +1,9 @@
-# latchfind (가능성 검증 프로토타입)
+# latchfind
 
-트랜지스터 레벨 CDL netlist에서 토폴로지만으로 latch와 clock tree를 인식합니다.
-시뮬레이션도 이름 *휴리스틱*도 쓰지 않습니다: 이름은 설정 파일(`src/config.rs`)에 사용자가
-준 regex 규칙으로만 해석하고, TOP clock net은 `--clock`으로 넘깁니다.
+트랜지스터 레벨 CDL에서 토폴로지만으로 clock tree와 latch를 찾습니다. 시뮬레이션도 이름 휴리스틱도 쓰지 않습니다.
+이름은 rules 파일(`src/config.rs`)의 regex로만 해석하고, TOP clock net은 `--clock`으로 받습니다.
+옵션과 rules 파일 키는 [저장소 README](../README.md#사용법), 판정 규칙 R1~R8과 한계는
+[탐지 규칙과 한계](../README.md#탐지-규칙과-한계)에 있습니다. 이 문서는 내부 동작과 측정을 다룹니다.
 
 ```
 cargo run -- tests/netlists/cells.cdl tests/netlists/t_pll_fb.cdl --top TOP --clock CK
@@ -10,300 +11,128 @@ cargo run -- tests/netlists/t_models.cdl --top TOP --config tests/netlists/rules
 cargo test
 ```
 
-Rules 파일 (전체 일치 regex, 같은 키를 반복하면 누적; glob `SG_INV*`는 `SG_INV.*`로 씀):
+코드 위치: `cell` 규칙(boolean 식 / open / short)은 `cdl::Library::apply_cells`, 식을 complementary CMOS subckt
+(`MASTER%cell`, supply `.GLOBAL %VDD/%VSS`)로 만드는 것은 `cellexpr::build`, 정의 없는 cell 목록은
+`cdl::Library::undefined_masters`와 `cdl::undefined_report`입니다. black box instance는 flatten하지 않고 port를 influence-only
+간선으로 hub에 묶습니다 (PLL 도달성은 통과하고, loop를 만들지 않으며, clock을 전파하지 않음).
+supply와 rail 값(R1, R2)은 `--hier`도 cell 밖 연결까지 합친 전체 netlist 기준으로 정합니다 (테스트 `rails_from_sources_without_bulk`).
+값 모름 supply 경고는 `--hier`에서 `[hier] warning:`과 `master/net`으로 나옵니다.
 
-```
-supply = V.*                       # 생략하면 기본값
-nmos   = nch_.*                    # MOS model 이름
-pmos   = pch_.*
-res    = rppoly.*|rm.*             # X 줄 저항 (정의 안 된 master)
-cap    = cmim.*|cfmom.*            # X 줄 커패시터
-std_cell.INV   = SG_INV.*|C_INV.*  # 종류별 standard gate (subckt 이름)
-std_cell.NAND2 = SG_ND2.*
-blackbox = ARRAY_.*|ANA_.*         # flatten하지 않음: cell array, analog macro
-cell NAND2X = (A B Y VDD VSS) Y = !(A & B)   # 정의 없는 cell: pin(줄 순서) 다음 출력 = boolean 식
-cell EFUSE  = short                # 모든 pin을 한 net으로
-cell RSW    = (T1 T2 T3) short T1 T3   # 이 pin들만 한 net으로
-cell DUMMY_.* = open               # 연결 없음
-open_10t  = FUSEBOX/R.*            # 10T 이상 소자: open (CELL/소자 이름)
-short_10t = OPT/XR1                # ... short (처음 두 node를 한 net으로)
-rail_high = VBN|VREF.*             # supply의 high / low를 직접 지정 (원래 이름). gate에만 쓰인 bias 등
-rail_low  = VBBN                   # R2로 정하지 못하는 supply용. 둘 다 맞으면 값 모름
-```
+## Netlist 문법
 
-`cell` 규칙은 사용자가 쓴 boolean 식 / `open` / `short`로 맞는 master의 모든 instance를 바꿉니다. 식은 같은 세기의
-complementary CMOS로 만든 subckt(`MASTER%cell`, supply는 `.GLOBAL` `%VDD` / `%VSS`)가 되고(`cellexpr::build`),
-`short`는 고정 연결(strap), `open`은 instance를 버립니다. 정의가 있어도 내용은 쓰지 않습니다 (`cdl::Library::apply_cells`).
-10T 이상 저항 parameter를 가진 instance는 `open_10t` / `short_10t`로만 정합니다. 자세한 뜻은 루트 README.
+`src/cdl.rs`. 이전 circuit-kb 프로젝트의 SPICE 부분집합을 따릅니다. 문법별 결과와 테스트는 저장소 README의 "CDL 읽기" 표에 있습니다.
 
-정의도 규칙도 없는 master가 top 아래에 남으면 실행은 분석 전에 멈추고(종료 코드 3) 목록과 규칙 파일 초안을
-출력합니다 (`cdl::Library::undefined_masters`, `cdl::undefined_report`). `--check`는 그 목록만 출력하고,
-`--allow-undefined`는 남은 것을 black box로 읽고 계속합니다.
+- 주석: `*`는 줄 전체. `$`는 줄 처음이나 공백(또는 `,`) 뒤, 따옴표 밖일 때만 줄 끝까지 (`net$1`의 `$`는 이름).
+- `+`는 앞 줄에 이어지는 줄 (사이의 주석 / 빈 줄 무시). 파일 첫 줄의 `+`는 버리고 경고.
+- 지시어와 소자 문자는 대소문자 무관. subckt 이름은 구분하되, 정의 안 된 master가 다른 대소문자로 하나만 정의돼 있으면 그것을 쓰고 경고. net 이름은 구분.
+- `X` 줄의 master: `/` 뒤(`/ INV`, `/INV`) 또는 마지막 토큰. `$PINS pin=net ...`이 있으면 pin 이름으로 연결 (빠진 port는 열린 net, 없는 pin 이름은 경고).
+- 크기: `M` 줄의 `W`, `L`, `M`(병렬 개수), `X` 줄의 `M=`을 기록하지만 판정에는 쓰지 않습니다. 값은 접미사 있는 숫자(`1u`, `2MEG`, `1e-6`)나
+  식(`'2*wp'`, `{k*wn}`, `max(..)`)이고 `.PARAM`과 subckt parameter 기본값(`.SUBCKT INV a y wp=1u`, `PARAM: wp=1u`)으로 계산합니다.
+  instance 줄의 크기 parameter로 변형을 만들지 않습니다.
+- 노드 `0`은 모든 층에서 같은 ground net (supply). supply 이름이 아닌 `.GLOBAL` net을 subckt 안에서 port 없이 쓰면 그 subckt와 위의
+  모든 subckt에 port로 덧붙여 넘깁니다 (경고).
+- `.INCLUDE` / `.INC`: 포함한 파일 기준 상대 경로, 한 번씩, 따옴표 허용, `$VAR` / `${VAR}` / `~` 펼침. UTF-8 BOM, CRLF, UTF-8이 아닌 바이트 처리.
+- bus port `A<3:0>`는 `A<3> .. A<0>`로 펼칩니다 (instance 노드 목록에서도).
+- 멈추지 않고 경고만 하는 것: port 수가 다른 instance(black box, pin은 위치 순), 같은 이름 subckt 중복(뒤의 정의), 자기 자신을 포함하는
+  재귀 instance(제거), `.ENDS` 누락, 안이 빈 subckt의 instance, 읽지 않는 소자와 지시어, 형식이 틀린 줄(건너뜀).
+- `Rt=`가 있는 `X` 줄은 metal strap / EM 저항: 10T 미만이면 short(두 net이 합쳐지고 두 이름 모두로 찾을 수 있음). `Rt` strap만으로 된
+  subckt에서 port 3개 이상을 한 net으로 묶게 되는 strap은 `Rt`가 작은 것부터 이어 가며 정합니다 (`I1-O Rt=0.1`, `I2-O Rt=1k`이면 `I1-O`만 short).
+- 10T 이상 저항(`R` 줄 값, 저항 parameter `R` / `Rt` / `res` / `resistance`(대소문자 무관)가 붙은 `X` 줄)은 pin 수와 cell 이름을 보지 않고
+  `open_10t` / `short_10t = CELL/소자` 규칙으로만 정합니다 (CELL은 그 줄의 subckt, 밖이면 `(top)`; master의 `cell` 규칙은 쓰지 않음).
+  그 밖의 `R` 소자는 유한 저항.
+- drain == source인 MOS는 MOS 커패시터 (gate-drain cap으로 기록). 커패시터는 기록만 하고 판정에 쓰지 않습니다.
+- MOS bulk인데 `supply =`에 맞지 않는 net은 bulk 단자를 port를 따라 올라가 찾고 경고합니다.
+- nettran 형식 `XM1 d g s b pmos_model l=..`: 노드가 정확히 4개, master가 정의된 subckt가 아니고(대소문자 무관) `nmos` / `pmos` 중 하나에만
+  맞으면 MOS (`XM` 같은 접두는 보지 않음). 규칙에 맞는데 노드 수가 4가 아니면 경고하고 instance로 둡니다.
+- `res` / `cap`에 맞는 `X` 줄(노드 2개, 또는 3번째가 substrate인 3개)은 앞 두 노드 사이 저항 / 커패시터. 한 master가 여러 규칙에 맞으면 경고하고 instance.
+- 몇 줄을 MOS / 저항 / 커패시터로 읽었는지 경고 한 줄로 알립니다.
 
-Black box로 지정한 instance는 flatten하지 않습니다. 그 포트들은 influence-only 간선으로
-hub에 묶입니다 (PLL 도달성은 통과하고, loop를 만들지 않으며, clock을 전파하지 않음).
+## 처리 단계
 
-P / N은 model 규칙(`nmos` / `pmos`)으로만 정합니다. 어느 규칙에도 맞지 않는 MOS model이 있으면 정의 없는 cell과
-같이 분석 전에 멈추고 `# nmos = ..` / `# pmos = ..` 초안을 보여 줍니다 (`--allow-undefined`면 그 MOS는 on / off를 모르는
-X 소자). 원래 이름(net을 만든 곳의 이름: TOP의 port와 net, cell 안에서 만든 net, `.GLOBAL`)이 `supply =` 규칙(기본 `V*`)에 맞는
-net은 예외 없이 supply입니다 (구조를 보고 신호로 바꾸지 않음). cell port 이름은 따지지 않습니다: 부모의 `dq`가 cell port
-`VOUT`에 연결되면 신호입니다 (`--hier`는 모든 instance에서 supply에 연결된 port만 supply로 봄). supply의
-rail 값은 bulk로 정합니다: PMOS bulk에만 쓰이면 high, NMOS bulk에만 쓰이면 low, 둘 다이면 값 모름. 어느 bulk에도
-쓰이지 않으면 source / drain으로 정합니다: PMOS에만 쓰이면 high, NMOS에만 쓰이면 low, 둘 다이거나 gate에만 쓰이면
-값 모름 (channel 양 끝이 모두 supply인 clamp / power switch MOS는 세지 않음). `--hier`도 cell 밖 연결까지 합친 전체
-netlist 기준으로 같은 값을 씁니다 (테스트 `rails_from_sources_without_bulk`). 값 모르는 supply가 gate / source / drain에 닿는 MOS는 X로 읽고, 그런 net은 실행 시작에 경고 한 줄로 나열합니다
-(`[netlist] warning: N supply net(s) are used by MOS, but neither their MOS bulks nor their MOS sources say ...`, `--hier`는 `[hier] warning:`과
-`master/net`). Standard cell instance는 종류와 함께 기록합니다.
+규칙 번호는 저장소 README의 R1~R8입니다 (`src/circuit.rs`, `src/analysis.rs` 모듈 문서).
 
-Netlist 문법 (`src/cdl.rs`; 이전 circuit-kb 프로젝트의 SPICE 부분집합을 따름):
-
-- `*`는 줄 전체 주석. `$`는 줄 처음이나 공백(또는 `,`) 뒤, 따옴표 밖에 있을 때만 줄 끝까지 주석입니다
-  (`$[pch]`, `$X=..`, `$ 설명` 모두 주석). 이름 가운데의 `$`(`net$1`)는 이름의 일부입니다.
-- `+`는 앞 줄에 이어지는 줄입니다. 사이에 주석 줄이나 빈 줄이 있어도 됩니다. 파일 첫 줄의 `+`는 버리고 경고합니다.
-- `.SUBCKT` / `.ENDS` / `.GLOBAL` / `.PARAM`, 지시어와 소자 문자는 대소문자 무관. subckt 이름은 대소문자를 구분하되,
-  정의되지 않은 master가 다른 대소문자로 하나만 정의돼 있으면 그것을 쓰고 경고합니다. net 이름은 대소문자를 구분합니다.
-- `X` 줄의 master: `/` 뒤(`/ INV`, `/INV`) 또는 마지막 토큰. `$PINS pin=net ...`이 있으면 pin 이름으로 연결합니다
-  (빠진 port는 열린 net, 없는 pin 이름은 경고).
-- 크기: `M` 줄의 `W`, `L`, `M`(병렬 개수), `X` 줄의 `M=`을 읽어 기록하지만 **판정에는 쓰지 않습니다** (모든 MOS는 같은
-  세기). 값은 접미사 있는 숫자(`1u`, `0.5um`, `2MEG`, `1e-6`)나 식(`W='2*wp'`, `W={k*wn}`, `max(..)`)이고, `.PARAM` 값과
-  subckt parameter 기본값(`.SUBCKT INV a y wp=1u`, `PARAM: wp=1u`)으로 계산합니다. 계산한 값을 쓰는 곳은 저항값(10T 판정)과 amsplan 출력입니다. instance 줄의 크기 parameter로 변형을 만들지 않습니다 (master 하나로 분석).
-  계산할 수 없는 값은 경고하고, 저항값이면 short로 읽습니다. `=` 앞뒤의 공백(`W = 1u`)도 됩니다.
-- 노드 `0`은 SPICE ground입니다: 모든 층에서 같은 net이고 supply로 봅니다.
-- `.GLOBAL` net 중 supply 이름이 아닌 것(global clock 등)을 subckt 안에서 port 없이 쓰면, 그 net을 그 subckt와
-  위의 모든 subckt에 port로 덧붙여 계층을 따라 넘깁니다 (연결은 같음; `--hier`도 연결이 끊기지 않음; 경고로 알림).
-- `.INCLUDE` / `.INC`: 포함한 파일 기준 상대 경로, 따옴표 있어도 됨, `$VAR` / `${VAR}` / `~` 펼침. UTF-8 BOM, CRLF 줄 끝 처리.
-- 읽지 않는 것은 종류별로 한 줄씩 경고합니다(조용히 버리지 않음): `D`, `Q`, `L`, `V`, `I`, `E`~`H` 같은 다른 소자,
-  `.MODEL` / `.OPTION` / `.TEMP` / `.END` 외의 지시어(`.LIB`, `.CONNECT` 등), 형식이 틀린 줄(건너뜀),
-  열린 subckt 없이 나온 `.ENDS`(중첩 `.SUBCKT` 정의는 지원하지 않음), 안이 빈 subckt의 instance.
-- Bus 포트 `A<3:0>`는 순서대로 비트 `A<3> .. A<0>`로 펼칩니다 (instance 노드 목록에서도).
-- `Rt=`가 있는 `X` 줄은 instance가 아니라 metal strap / EM 저항입니다: `Rt >= 10T`이면 open,
-  그보다 작으면 short이고 두 net이 합쳐집니다 (다른 이름 표기도 이름으로 계속 찾을 수 있음).
-  `Rt` strap만으로 된 subckt(EM / metal option cell)는 닫힌 strap을 모두 short로 둡니다. 예외는 selector뿐입니다:
-  `Rt`가 작은 strap부터 이어 가다가 cell의 port 3개 이상을 한 net으로 묶게 되는 strap은 선택되지 않은 입력으로 보고
-  open으로 둡니다 (`I1-O Rt=0.1`, `I2-O Rt=1k`이면 `I1-O`만). 이미 묶인 strap과 `Rt`가 같아 순서를 정할 수 없으면
-  닫힌 채로 두고 경고합니다. **이전에는** cell마다 가장 작은 strap 하나만 남겨, 내부 node를 지나는 strap 사슬
-  (`A-M`, `M-B`)이나 한 cell 안의 독립 strap 두 개(`A-B`, `C-D`)가 끊겼습니다 (그 길의 clock과 latch를 놓침).
-  일반 `R` 소자는 유한 저항으로 남습니다. 단 저항값이 10T 이상인 소자는 open인지 short인지 도구가 정하지 않습니다:
-  `R` 줄의 값(`R1 a b 10T`, `R=1e13`, 모델 이름 뒤의 값, 식 `'2*rbig'`)과, 저항 같은 parameter
-  (`R`, `Rt`, `res`, `resistance`, 대소문자 무관)가 붙은 `X` 줄입니다. `X` 줄은 pin 수와 cell 이름을 보지 않습니다
-  (metal option cell `XEM a b EMSW R=10T`, pin 3개 selector `XEM a b c EMSEL Rt=20T`). 10T 미만이면 그 `X` 줄은
-  보통 instance입니다 (pin 2~3개의 `Rt=` 줄은 위의 strap). 10T 이상인 `X` instance는 master의 cell 규칙이
-  정하고, 그 밖의 소자(`Rt` strap 포함)는 `open_10t` / `short_10t = CELL/소자` 규칙(CELL은 그 줄이 있는 subckt,
-  밖이면 `(top)`)이 정합니다. 규칙 없는 소자가 남으면 정의 없는 cell처럼 분석 전에 멈추고 목록과 초안을 보여 줍니다
-  (`--allow-undefined`면 open으로 읽고 경고).
-- drain == source인 MOS는 MOS 커패시터입니다 (gate-drain 사이 cap으로 기록).
-- MOS bulk로 쓰였는데 `supply =` 규칙에 맞지 않는 net은 경고 한 줄로 알립니다 (개수가 많은 것부터 5개). 그런 net은
-  신호로 읽히므로, 규칙 밖 이름의 supply(`GND`, shield / dummy supply 등)가 있으면 그 위의 gate가 rail을 잃고 clock이
-  조용히 멈춥니다. 경고에 나온 이름이 supply이면 `supply =`에 추가하십시오. 구조만 봅니다(bulk 단자를 port를 따라 올라감).
-- `X` 줄이라도 노드가 정확히 4개이고 master가 정의된 subckt가 아니면서 `nmos` / `pmos` 규칙 중 하나에만
-  맞으면 MOS로 읽습니다 (`XM1 d g s b pmos_model l=.. nfin=..`, nettran 형식; `M` 줄과 같이 W / L / `M=` 처리,
-  d == s면 MOS 커패시터). 이름 규칙만으로 정하며 `XM` 같은 접두는 보지 않습니다. 같은 이름의 subckt가
-  있으면(대소문자 무관) 그 subckt를 펼칩니다. 규칙에 맞는데 노드 수가 4가 아니면 경고를 남기고 instance로 둡니다.
-- 같은 방식으로 `res` / `cap` 규칙에 맞는 `X` 줄(노드 2개, 또는 3번째가 substrate인 3개, 위치로 연결)은 앞의 두
-  노드 사이 저항 / 커패시터입니다 (`XR1 a b rppoly l=..`). 규칙이 없으면 정의 없는 master로 목록에 올라 실행이
-  멈춥니다 (위). 한 master가 여러 규칙에 맞으면 경고하고 instance로 둡니다.
-- 커패시터는 읽어서 기록하지만 판정에는 쓰지 않습니다 (AC 결합 pulse는 찾지 않음).
-
-처리 단계 (규칙 R1~R8은 저장소 README "탐지 규칙과 한계"; `src/circuit.rs`, `src/analysis.rs`의 모듈 문서):
-
-1. 읽기(R1)와 rail 값(R2): 위.
-2. Channel-connected component(CCC)와 switch-level 평가(R3): 모든 MOS와 10T 미만 저항은 같은 세기의 switch이고,
-   서로 다른 값이 싸우면 X입니다. 값은 0 / 1 / X / Z.
-3. CCC별 진리표(입력 14개까지) -> 부호 있는 net 그래프 (pos / neg / binate / opaque).
-4. Loop(R4): net 그래프의 SCC. cycle parity로 짝수(저장 후보) / 홀수 / 혼합을 표시하고, 저장 후보는 clock 위상별로
-   나눈 core로 latch 여부를 봅니다. Core 나누기: loop에 들어오는 clock을 한 묶음씩 0과 1로 고정하고, 어느 쪽에서든 남는
-   loop를 같은 방법으로 다시 나눕니다. 이때 들어오는 clock에는 같은 loop의 다른 부분에서 오는 clock도 들어갑니다(스스로
-   clock을 끄는 counter처럼 clock이 loop 안에서 만들어지는 경우). 위상을 아는 clock은 root 위상대로 함께, 위상을 모르는
-   clock은 inverter / buffer로만 이어진 같은 net에서 온 것끼리(CK와 flop 안에서 만든 반전) 함께 고정하므로 불가능한 값
-   조합은 쓰지 않습니다. 어떤 clock으로도 더 나뉘지 않는 loop가 core입니다.
-5. Clock 전파(R5): TOP clock에서 root + phase와 함께 (TOP clock net 자체는 출력 driver 등 다른 clock이 구동해도 그 root로 고정). 각 CCC에서 같은 root의 phase를 아는 clock은 모두 함께 바뀌고
-   (CK와 CKB), 다른 입력은 모든 값을 가집니다 (inverter로 만든 EN/ENB 쌍은 상보 관계 유지). 어떤 입력 값에서 root 0과
-   1일 때 다른 값으로 구동되는 출력은 clock입니다. 입력이 모두 한 `src`의 clock이면 X도 오가는 것으로 봅니다.
-   clock마다 `src`(root에서 오는 길에 다른 입력이 처음 섞인 net)를 함께 넘깁니다. Precharge / domino 노드처럼 떠
-   있을 수 있는 clock net은 `dynamic`으로 표시합니다.
-6. Loop 시뮬레이션(R5 / R6): clock이 들어가는 loop마다 root별로 그 clock 입력을 함께 12주기 움직이고, 나머지 입력은
-   모든 값(12개까지), 초기값은 모두 0과 모두 1에서 돌립니다. 마지막 8주기에서 loop net이 반주기마다 바뀌면 clock을
-   따라감, 2 / 3 / 4 주기마다 반복하면 분주기(`DIVn` root), X나 불규칙 / 안정되지 않음은 입력이 clock뿐일 때만 따라감
-   (위상 모름)입니다. 입력이 clock뿐이고 따라가면 pass 단(LS)이라 저장이 아니며 clock이 지나갑니다. 안정되지 않는 loop는
-   발진기로 경고합니다(R4, root로 쓰지 않음). 시뮬레이션하지 못하는 loop(R8)는 들어오는 root를 위상 모름으로 넘기고
-   `undecided_loop`입니다.
-7. Latch 분류(R6): 저장 core에 clock이 들어가면 latch. data가 한 위상에서 저장 net을 정하고 다른 위상에서 loop가
-   닫히면 `TransparentLatch`(transparent 위상 포함), 그 밖은 `ClockedOther`, clock이 없으면 `UnclockedBistable`.
-8. 동적 latch (`Report::dyn_latches`): loop가 없는 CCC 출력 중, 한 clock phase에서는 모든
-   data 값에 대해 떠 있고(hold) 다른 phase에서는 data를 따라가는 net입니다 (동적 TG / C2MOS
-   latch, TSPC). Precharge된 입력은 clock만으로 상수가 되면 phase마다 대입합니다. latch 목록에
-   `class: "DynamicLatch"`로 나옵니다.
+1. 읽기(R1)와 rail 값(R2).
+2. Channel-connected component(CCC)와 switch-level 평가(R3).
+3. CCC별 진리표(입력 14개까지) → 부호 있는 net 그래프 (pos / neg / binate / opaque).
+4. Loop(R4): SCC와 cycle parity(짝수 = 저장 후보 / 홀수 / 혼합). 저장 후보는 core로 나눕니다: 들어오는 clock(같은 loop 안에서 만든 것 포함,
+   예: 스스로 clock을 끄는 counter)을 한 묶음씩 0과 1로 고정하고, 남는 loop를 다시 나눕니다. 위상을 아는 clock은 root 위상대로 함께,
+   모르는 clock은 inverter / buffer로만 이어진 것끼리 함께 고정해 불가능한 조합을 피합니다. 더 나뉘지 않는 loop가 core입니다.
+5. Clock 전파(R5): TOP clock에서 root + phase와 함께. CCC마다 같은 root의 phase를 아는 clock은 함께 바뀌고(CK와 CKB) 다른 입력은 모든 값
+   (inverter로 만든 EN / ENB는 상보 유지). root 0과 1에서 다른 값이 되는 출력이 clock입니다. clock마다 `src`를 함께 넘깁니다.
+   떠 있을 수 있는 clock net(precharge / domino)은 `dynamic`으로 표시합니다.
+6. Loop 시뮬레이션(R5, R6): clock이 들어가는 loop마다 root별로 clock 입력을 함께 12주기 움직이고 나머지 입력은 모든 값(12개까지),
+   초기값은 모두 0과 모두 1. 마지막 8주기에서 반주기마다 바뀌면 따라감, 2 / 3 / 4 주기 반복이면 분주기(`DIVn`), X나 불규칙은 입력이
+   clock뿐일 때만 따라감(위상 모름). 입력이 clock뿐이고 따라가면 pass 단, 안정되지 않으면 발진기 경고, 시뮬레이션하지 못하면(R8)
+   root를 위상 모름으로 넘기고 `undecided_loop`.
+7. Latch 분류(R6): 저장 core에 clock이 들어가면 latch. data가 한 위상에서 저장 net을 정하고 다른 위상에서 loop가 닫히면
+   `TransparentLatch`(transparent 위상 포함), 그 밖은 `ClockedOther`, clock이 없으면 `UnclockedBistable`.
+8. 동적 latch(`Report::dyn_latches`, class `DynamicLatch`): loop 없는 CCC 출력 중 한 phase에서는 모든 data 값에 떠 있고 다른 phase에서는
+   data를 따르는 net (동적 TG / C2MOS, TSPC). precharge된 입력은 clock만으로 상수가 되면 phase마다 대입합니다.
 
 엔진 메모:
 
-- Static driver 절단: 완전한 static gate(INV, NAND, AOI, ...)의 출력에서 나가는 pass 소자는
-  CCC를 합치지 않습니다; driver가 먼 쪽 CCC의 source 역할을 합니다 (단방향 가정). 이것이 없으면
-  여러 TG latch를 구동하는 driver 하나가 그 latch들을 한 CCC로 합쳐 버렸습니다.
-- CCC 모양 cache: 진리표는 고유한 CCC 모양마다 한 번만 계산합니다; `--cache FILE`로 실행 간에
-  보관합니다. `--cone`이면 `FILE.cone`에 cell별 loop 요약도 subtree 내용 hash를 키로 보관해서,
-  바뀐 cell과 그 상위 cell만 다시 요약합니다. parse/flatten/build/analyze는 매번 다시 돕니다:
-  clock 전파는 cell 경계를 넘으므로 cell 하나만 바뀌어도 그 아래쪽 clock이 어디서든 바뀔 수
-  있습니다 (이전 cone에서 시작하는 방식도 시험했지만, 처음 몇 라운드는 작아서 아낀 것이 없고
-  instance가 하나 더 열리는 수정에서는 큰 라운드가 한 번 더 돌아 오히려 느렸습니다).
-- Parse는 netlist를 약 1 MB 단위로 나눠 모든 core에서 token화하고 순서대로 합칩니다 (결과는
-  순차 parse와 같음, `cdl::tests`).
-- Loop 시뮬레이션은 loop마다 window clock 입력 값으로 memo합니다 (clock이 바뀐 loop만 다시 돌림).
-- 출력: `--latches out.jsonl`은 clock되는 latch마다 레코드 하나를 줍니다: `ctrl` (net, root,
-  inverted), `data`, `storage`, `out`, `class`, `transparent_when`, `samples_clock`, `divider`,
-  `review`.
-- `review`: 검토가 필요한 이유 코드 목록 (비어 있으면 확신). `undecided_loop` (R8: 시뮬레이션하지 않은 loop),
-  `opaque_ccc` (표 없는 CCC 안의 cross-coupled 쌍, 구조로만 찾음), `dynamic_storage` (feedback 없는 charge 저장),
-  `samples_clock` (data 입력이 다른 root의 clock), `blackbox_clock` (root `BBOX_<net>`: clock 입력이 있는 black box의
-  구동원 없는 출력). pulsefind와 같은 코드를 씁니다. 자세한 기준은 저장소 README의 "탐지 규칙과 한계".
-
-## `--cone`: clock cone만 flatten
-
-clock tree와 거기 연결된 latch만 필요하므로, `--cone`은 clock이 닿는 instance만 펼칩니다
-(`src/cone.rs`). 처음엔 TOP만 펼치고 모든 instance를 닫아 둔 채(port만 연결) build + analyze를
-반복하면서, 닫힌 instance 중 다음에 해당하는 것을 엽니다.
-
-- port가 clock-like net 또는 clock되는 latch의 storage net에 연결됨
-- port가 clock 입력이 있는 CCC의 net이고, instance 안에서 그 port가 소자 channel에 닿음
-  (CCC가 경계를 넘어 이어짐), 또는 그 net을 읽고 clock CCC의 입력을 구동함 (경계를 넘는 loop)
-- TOP clock이 닿는(닫힌 cell은 요약으로 통과) 홀수 loop: 안에 홀수 loop(ring oscillator,
-  self-reset one-shot)가 있는 cell, 그리고 보이는 회로의 홀수 loop 위에 있는 소자 256개 이하의
-  작은 cell (여러 cell에 걸친 ring). loop 전체가 펼쳐져야 oscillator / one-shot root로 잡힙니다.
-
-cell별 요약(`src/summary.rs`)은 master마다 한 번 만듭니다: 작은 cell은 통째로, 큰 cell은 자기
-층만 펼치고 자식은 요약으로 대신합니다. 요약은 홀수 loop 여부, 작은 cell의 port 간 경로와 그
-극성(반전 / 비반전), 그리고 port 간 도달 관계입니다. 짝수 loop(SR latch, level shifter)는 clock을
-만들지 않으므로 열지 않습니다. 극성이 다른 입력에 따라 바뀌는 경로(XOR, sense amp의
-equalizer)와 opaque CCC는 극성을 모르므로 loop 판정에서 뺍니다; 그렇지 않으면 sense amp마다
-"홀수"로 보여 전부 열립니다. 그 대가로 XOR이나 opaque CCC로만 닫히는 ring은 보지 못합니다.
-clock이 닿지 않는 oscillator(enable이 pin에서 오는 timer)는 열지 않습니다: latchfind는 TOP
-clock에서 출발해 clock tree를 찾으므로 full flatten에서도 그런 ring은 root가 되지 않습니다
-(pulsefind의 FREEOSC는 full flatten 결과에서 봐야 합니다).
-
-pad의 직렬 저항 뒤가 바로 닫힌 cell이어도, 닫힌 instance의 port를 "읽는 쪽"으로 보아 TOP
-clock이 저항 너머로 이어집니다.
-
-이미 알려진 clock / storage net 이름에 붙은 하위 instance는 flatten 중에 바로 열고, 소자 256개
-이하의 작은 subtree는 통째로 엽니다. 설정의 `open = REGEX`에 맞는 subckt는 항상 전부 펼칩니다
-(PLL/DLL처럼 storage 뒤에서 clock을 만드는 블록). clock이 닿지 않는 logic은 parse만 하고 펼치지
-않습니다. 시험 netlist 전부에서 full flatten과 같은 latch 목록이 나옵니다 (`tests/cone.rs`).
-
-예: REG16 2,000개(DFF 32k) + clock과 무관한 NAND 200만 개 (약 880만 MOS)에서 full flatten
-37.9 s, `--cone` 3.3 s (4회 반복, latch 64,000개, 결과 동일; 2026-11-30 측정, 4 core).
-
-red-team 70개 사례 전부에서 `--cone`이 full flatten과 같은 latch를 찾습니다
-(`redteam/tests/redteam.rs`의 `cone_matches_full`).
-
-한계: 분석 자체는 incremental이 아님 (위 cache 항목), 큰 cell(소자 256개 초과)을 지나는 loop의
-극성은 따라가지 않음 (`open =` 규칙 사용), CCC 진리표는 전수 계산 (입력 <= 14개),
-loop 시뮬레이션은 고정 입력 <= 12개 / loop net <= 64개 (R8). MSRV 1.88; 의존성 하나 (`regex`, MSRV 1.65).
+- static driver 절단: 완전한 static gate 출력에서 나가는 pass 소자는 CCC를 합치지 않고 driver가 먼 쪽 CCC의 source가 됩니다 (단방향 가정).
+  없으면 driver 하나가 구동하는 TG latch 여러 개가 한 CCC로 합쳐집니다.
+- 진리표는 고유한 CCC 모양마다 한 번 계산하고 `--cache FILE`로 실행 간에 보관합니다. `--cone` / `--hier`는 `FILE.cone`에 cell 요약을
+  subtree 내용 hash로 보관해 바뀐 cell과 그 상위만 다시 요약합니다. parse / flatten / build / analyze는 매번 다시 합니다 (clock 전파는
+  cell 경계를 넘으므로 cell 하나만 바뀌어도 아래쪽 clock이 바뀔 수 있음).
+- parse는 약 1 MB 단위로 나눠 모든 core에서 token화하고 순서대로 합칩니다 (순차 parse와 같은 결과, `cdl::tests`).
+- loop 시뮬레이션은 loop마다 window clock 입력 값으로 memo합니다.
+- `review` 코드는 저장소 README의 [review 코드](../README.md#review-코드-저신뢰-후보)입니다 (pulsefind와 같은 코드).
 
 ## `--hier`: subckt별 분석, instance마다 재사용 (full chip 권장)
 
-`--cone`은 clock이 닿는 instance를 결국 펼칩니다. DRAM full chip은 같은 블록(mat, sense amp 열,
-decoder)이 수없이 반복되고 clock(SAE 등)이 그 안까지 들어가므로, cone이 거의 전부를 펼쳐
-flatten 크기만큼 메모리를 씁니다 (MOS 수억 개 규모에서 수십~100 GB 이상). `--hier`(`src/hier.rs`)는
-펼치지 않습니다.
+DRAM full chip은 같은 블록(mat, sense amp 열, decoder)이 수없이 반복되고 clock(SAE 등)이 그 안까지 들어가므로, clock cone만 펼쳐도
+거의 전부를 펼치게 됩니다. `--hier`(`src/hier.rs`)는 펼치지 않습니다. 메모리는 펼친 크기가 아니라 가장 큰 한 층 + master별 결과에 비례합니다.
 
-- 각 master를 **자기 층만** 만들고(자식은 닫힌 상자), 부모가 그 port에서 보는 clock(root, 위상,
-  floating 여부)을 seed로 줍니다. 이 port별 clock 값이 "문맥"이고, (master, 문맥)마다 한 번만
-  분석해 모든 instance가 결과를 같이 씁니다. 같은 root의 CK / CKB는 문맥 안에서 상관관계가
-  유지됩니다.
-- **graph는 port에서 끊기지 않습니다.** 아래로: 부모의 clock이 자식 port의 seed. 위로: 자식이
-  port로 내보내는 clock(자식 안에서 만든 OSC / DIV root 포함)을 부모에 다시 seed하고, 바뀌는 것이
-  없을 때까지 부모를 다시 분석합니다 (clock이 자식에서 나와 부모 logic을 지나 다른 자식으로
-  들어가는 경우). 자기 출력이 되돌아온 값은 그 자식의 문맥에 넣지 않습니다.
-  한 라운드 안에서 자식의 출력은 worklist로 바로 다음 자식에 전해집니다 (buffer cell 40단처럼 닫힌
-  자식이 길게 이어진 clock 경로도 라운드 한 번에 끝까지 감; 전에는 라운드당 한 단, 16 라운드에서
-  멈춰 그 뒤 latch를 놓쳤음). 라운드 한도는 64이고, 넘은 층은 `--timing` 없이도 이름과 함께 경고합니다.
-- 경계를 넘는 구조는 작은 자식(소자 256개 이하)을 부모 층에 펼쳐서 봅니다: clock이 걸린
-  pass-through cell(TG, pass gate), 경계에서 갈라진 CCC에 clock이 있음, clock이 닿는 loop가 자식을
-  지남(요약의 port 간 도달 관계로 판단; clock이 구동하는 loop면 소자 65,536개까지), clock이 닿는
-  loop의 window 입력 중 서로 상관될 수 있는 것(같은 net이나 같은 닫힌 cell에서 나옴: level shifter
-  앞의 CK / CKB 인버터)을 구동하는 cell, port 두 개가 한 net에 묶인 cell (D=QB인 TSPC divider).
-- 펼치지 않는 경계: net에 완전한 static gate 출력이 정확히 하나 있고(자식 요약의 `static_out`) 그 net의
-  다른 channel 연결이 자식의 pass 입력(`pass_in`, TG 입력)뿐이며 이 층의 소자가 없으면, flat에서도
-  그 pass 소자는 거기서 잘리므로 CCC가 갈라진 것으로 보지 않습니다 (gate cell → flop cell의 D).
-  wide한 logic 층에서 수만 개를 펼치던 원인이었습니다.
-- 펼쳐도 표를 만들 수 없는 CCC: 자식 요약에 channel group(자식 안의 net으로만 이어진 소자 묶음, 그 묶음이
-  닿는 port, gate 입력 수)을 둡니다. 부모 층은 이 group들을 port net으로 이어 보고(전원과 완전한 static
-  gate 출력에서는 잇지 않음, flat에서 거기서 잘릴 수 있으므로), 어느 부모에서도 합쳐질 수 없는 gate
-  입력만 세어 14개를 넘으면 그 net은 flat에서도 opaque CCC 안에 있다고 봅니다 (bit line의 cell 512개,
-  공통 SAP / SAN에 묶인 sense amp 열). 그런 net에서는 loop 구조를 끊고(flat에서 opaque CCC의 analog net과
-  같게), 그 net을 지나는 loop 때문에 자식을 펼치지 않으며, 자식 문맥에도 그 port를 알려 줍니다 (TG 입력
-  port는 제외: flop의 D가 그런 net이어도 flop은 그 net이 구동하는 것으로 분석). 같은 port 묶음을 가진
-  group은 하나로 합쳐 요약이 커지지 않습니다.
-- 펼친 뒤 다시 만든 층에서, 닫힌 채 남은 자식이 지난 패스에 준 clock은 이름으로 이어받고(첫
-  라운드부터 다시 전파하지 않음), 같은 master의 다음 문맥은 앞 문맥에서 펼친 자식을 처음부터 펼칩니다.
-- 자식 요약의 port 간 도달 관계는 극성을 정하지 못한 cell(모델 이름이 규칙에 안 맞고 혼자서는
-  rail을 모르는 NAND2 등)에서 비어 있었습니다; 이제 그런 CCC는 모든 입력 → 모든 출력으로 봅니다
-  (도달 관계는 극성과 무관). 이 때문에 그런 cell로 만든 SR loop / one-shot을 지나는 loop를 놓쳤습니다.
-- 그보다 큰 자식이 그런 위치에 있으면 상자로 두고 stderr에 `boundary_ccc` / `boundary_loop`
-  메모로 알립니다 (검토 대상).
-- clock이 닿지 않는 자식(cell array, data path)은 아예 만들지 않습니다. 안에 홀수 loop가 있는
-  자식은 clock이 logic을 거쳐 닿기만 해도 분석합니다 (enable이 clock에서 오는 timer).
-- 따로 만든 층에서도 맞게 보도록 자식 요약에서 정보를 가져옵니다: port의 rail 값(극성 추론),
-  자식 channel port가 구동하는 net(부모 pass 소자의 source).
-- `--latches` 출력은 instance 트리를 따라가며 flat 이름으로 씁니다 (latch가 없는 subtree는 건너뜀).
-  storage net이 port면 부모 쪽 reader의 출력도 `out`에 넣습니다.
+- 각 master를 자기 층만 만들고(자식은 닫힌 상자) 부모가 port에서 보는 clock(root, 위상, floating 여부)을 seed로 줍니다. 이 port별 값이
+  "문맥"이고, (master, 문맥)마다 한 번 분석해 모든 instance가 결과를 같이 씁니다. 같은 root의 CK / CKB 상관관계는 문맥 안에서 유지됩니다.
+- graph는 port에서 끊기지 않습니다. 아래로는 부모 clock이 자식 seed, 위로는 자식이 port로 내보내는 clock(자식 안의 OSC / DIV root 포함)을
+  부모에 seed하고 바뀌지 않을 때까지 부모를 다시 분석합니다. 자기 출력이 되돌아온 값은 그 자식 문맥에 넣지 않습니다. 한 라운드 안에서
+  자식 출력은 worklist로 바로 다음 자식에 전해집니다 (buffer cell 40단도 한 라운드). 라운드 한도는 64이고, 넘은 층은 `--timing` 없이도 이름과 함께 경고합니다.
+- 경계를 넘는 구조는 작은 자식(소자 256개 이하)을 부모 층에 펼쳐서 봅니다: clock이 걸린 pass-through cell(TG), 경계에서 갈라진 CCC에
+  clock이 있음, clock이 닿는 loop가 자식을 지남(요약의 port 간 도달 관계; clock이 구동하는 loop면 소자 65,536개까지), 상관될 수 있는
+  window 입력(같은 net이나 같은 닫힌 cell에서 나온 LS 앞 CK / CKB 인버터)을 구동하는 cell, port 두 개가 한 net에 묶인 cell (D=QB인 TSPC divider).
+- 펼치지 않는 경계: net에 완전한 static gate 출력이 하나(`static_out`)이고 다른 channel 연결이 자식의 pass 입력(`pass_in`)뿐이며 이 층의
+  소자가 없으면, flat에서도 거기서 잘리므로 CCC가 갈라진 것으로 보지 않습니다 (gate cell → flop cell의 D).
+- 펼쳐도 표를 만들 수 없는 CCC: 자식 요약의 channel group(자식 안 net으로만 이어진 소자 묶음, 닿는 port, gate 입력 수)을 부모 층에서 port net으로
+  이어 보고(전원과 static gate 출력에서는 잇지 않음), 합쳐질 수 없는 gate 입력이 14개를 넘으면 그 net은 flat에서도 opaque CCC 안에 있다고 봅니다
+  (`hint_analog`; bit line의 cell 512개, 공통 SAP / SAN의 sense amp 열). 그 net에서는 loop를 끊고, 그 net을 지나는 loop 때문에 자식을 펼치지 않고,
+  자식 문맥에 그 port를 알립니다 (TG 입력 port 제외). 같은 port 묶음의 group은 하나로 합칩니다.
+- 극성을 정하지 못한 CCC(모델 규칙에 안 맞고 혼자서는 rail을 모르는 NAND2 등)는 요약에서 모든 입력 → 모든 출력으로 봅니다 (도달 관계는 극성과 무관).
+- 펼친 뒤 다시 만든 층에서 닫힌 채 남은 자식의 clock은 이름으로 이어받고, 같은 master의 다음 문맥은 앞 문맥에서 펼친 자식을 처음부터 펼칩니다.
+- 그보다 큰 자식이 그런 위치에 있으면 상자로 두고 stderr에 `boundary_ccc` / `boundary_loop` 메모를 냅니다.
+- clock이 닿지 않는 자식(cell array, data path)은 만들지 않습니다. 홀수 loop가 있는 자식은 clock이 logic을 거쳐 닿기만 해도 분석합니다 (enable이 clock에서 오는 timer).
+- 자식 요약에서 port의 rail 값(극성 추론)과 자식 channel port가 구동하는 net(부모 pass 소자의 source)을 가져옵니다.
+- 요약의 `reach` / `comb_reach`는 (입력 port 집합, 출력 port 집합) 묶음(`summary::PortRel`)이라 모든 입력이 모든 출력에 닿는 블록도 묶음 하나입니다
+  (64 port씩 비트 병렬 계산).
+- loop를 펼칠지 볼 때 clock 도달을 닫힌 자식의 저장소 너머로도 따라가 (flat이 flop 소자를 통해 따라가는 것과 같음) 층에 직접 쓴 카운터의 DFF 자식들을 한 번에 펼칩니다.
+- `--latches`는 instance 트리를 따라 flat 이름으로 씁니다 (latch 없는 subtree는 건너뜀). storage net이 port면 부모 쪽 reader의 출력도 `out`에 넣습니다.
 
-flat과 다른 점: 자식 안에서 만든 root 이름에 instance 경로가 붙습니다 (`XA/XB/OSC3`; 번호는
-층마다 매김). 아무것도 구동하지 않는 떠 있는 net이 TG로 들어가는 경우, flat은 그 net을 CCC에
-넣지만 `--hier`는 자식 port를 외부 입력으로 봅니다.
+flat과 다른 점: 자식 안에서 만든 root 이름에 instance 경로가 붙습니다 (`XA/XB/OSC3`, 번호는 층마다). 아무것도 구동하지 않는 떠 있는 net이
+TG로 들어가면 flat은 그 net을 CCC에 넣지만 `--hier`는 자식 port를 외부 입력으로 봅니다.
 
-검증 (2026-12-02): latchfind 시험 netlist 18개, red-team 68개 사례 전부에서 full flatten과 같은
-latch 목록 (`tests/hier.rs`, `redteam/tests/redteam.rs`의 `hier_matches_full`), 그리고 full chip
-모양 생성기의 작은 칩(`tests/netlists/t_chip_small.cdl`, latch 1,188개)에서 같은 목록
-(`hier_matches_full_flatten_on_chip_shape`). 실제 칩 netlist로는 아직 돌려보지 않았습니다.
+검증: 시험 netlist와 red-team 사례 전부, full chip 모양의 작은 칩(`tests/netlists/t_chip_small.cdl`, latch 1,188개)에서 full flatten과 같은
+latch 목록 (`tests/hier.rs`, `redteam/tests/redteam.rs`의 `hier_matches_full`, `hier_matches_full_flatten_on_chip_shape`). 실제 칩 netlist로는 돌려 보지 않았습니다.
 
-full chip 모양 생성기 `benches/gen_chip.py` (std cell, ICG, MUX, DIV2, pulse 생성기, ring osc, VREF
-차동 수신기, 1T1C 배열 / sense amp / X decoder를 가진 mat, 변형 master, buffer cell 사슬, 소문자
-`inv`와 `m=` 섞인 큰 flat logic 층; `--help`로 크기 조절):
+다른 분석을 얹는 hook (`hier::LevelHook`, `Hier::run_hooked`, pulsefind `--hier`가 사용): 층마다 파생 root(pulse 출력 등)를 받아 seed하고
+다시 분석합니다. hook은 파생 root를 뺀 분석 `search`, 넣은 분석 `rep`, data에서 만든 root 표시 `from_data`, `ctrl_only()`면 latch 제어 입력으로
+이어지는 net 표시 `ctrl`(`summary::ctrl_reach`, 자식에는 부모 쪽에서 제어 입력에 닿는 port를 문맥으로 넘김)을 받습니다. `OpenSmall`로 작은
+자식을 더 펼칠 수 있습니다 (`Reconvergent`: clock이 갈라졌다 다시 만나는 경로 위의 자식, `All`: 모든 작은 자식). root 이름은 라운드 사이에
+이름으로 맞춥니다 (`analysis::root_index`).
 
-```
-python3 benches/gen_chip.py > chip.cdl                       # 기본: subckt 6,036, X 줄 10만 7천, flatten MOS 2억 2천만
-python3 benches/gen_chip.py --flat-cells 8000 --variants 400 > chip2.cdl   # X 줄 90만, MOS 2억 3천만
-latchfind chip.cdl --config chip.rules --clock CK --clock WCK --hier --latches out.jsonl --timing
-```
-
-| netlist | 이 변경 전 | 이 변경 후 |
-| --- | --- | --- |
-| `chip.cdl` (기본) | 26.3 s, peak 97 MB, latch 137,308 (수렴 실패 8층, latch 누락) | 3.8 s, peak 84 MB, latch 168,872 |
-| `chip2.cdl` (X 줄 90만) | 281 s, peak 885 MB | 71 s, peak 436 MB, latch 562,680 |
-| `--flat-cells 400000 --peri 20000 --variants 400` (logic 한 층 셀 5만, flop 2만 한 층) | (재지 않음) | 25 s, peak 223 MB, latch 288,548 |
-
-`chip2.cdl`의 남은 시간은 닫힌 자식 10만 개짜리 logic 층들(층마다 3~4번 다시 펼침)입니다:
-flatten 16.5 s, build 3.8 s, analyze 9.6 s, opens 16.1 s, children 12.0 s, finish 3.8 s.
-
-측정 (반복이 많은 합성 DRAM형 계층 `TOP > A > B > C > D > SUB > MAT`, 4 core):
-
-| flatten 크기 | `--cone` | `--hier` |
-| --- | --- | --- |
-| MOS 1,240만 | 110.5 s, peak RSS 10,989 MB | 0.3 s, peak RSS 14 MB (latch 목록 동일) |
-| MOS 1억 7,200만 | (돌리지 않음) | 3.0 s, peak RSS 67 MB |
-| 무작위 master 6,800개, MOS 210만 (반복 적음) | 20.0 s, 1,571 MB | 8.4 s, 428 MB |
-
-다른 분석을 얹는 hook (`hier::LevelHook`, `Hier::run_hooked`; pulsefind `--hier`가 사용):
-분석하는 층마다 파생 root(pulse 출력 등)를 받아 seed하고 다시 분석하며 (hook은 그 층의 파생 root를
-뺀 분석 `search`와 넣은 분석 `rep`, data에서 만든 root 표시 `from_data`, 그리고 `ctrl_only()`면 latch
-제어 입력으로 이어지는 net 표시 `ctrl`(`summary::ctrl_reach`; 자식에는 부모 쪽에서 제어 입력에 닿는 port를
-문맥으로 넘김)을 받음), `OpenSmall`로 작은 자식을
-더 펼칠 수 있습니다 (`Reconvergent`: clock이 두 갈래로 나뉘었다 다시 만나는 경로 위의 자식, `All`:
-모든 작은 자식). root 이름은 라운드 사이에 이름으로 맞춥니다 (`analysis::root_index`).
-
-메모리는 펼친 크기가 아니라 가장 큰 한 층 + master별 결과에 비례합니다. `--timing`은
-`[hier]` 줄(분석한 (master, 문맥) 수, 가장 큰 층의 소자 / net 수, 펼친 작은 자식 수)을 출력합니다.
-`--cache FILE`을 주면 cell 요약을 `FILE.cone`에 저장해 다음 실행에 재사용합니다.
+`--timing`은 단계별 시간, RSS(현재 / peak, MB), `[hier]` 진행 줄(10초마다 현재 cell, 2초 넘는 cell 요약과 5초 넘는 cell 분석은 따로 한 줄,
+소자 20만 개 이상이거나 닫힌 child 2만 개 이상인 층은 분석 시작 전에 이름과 크기)을 출력하고, 끝에 `[hier] steps:`(flatten / build / analyze /
+opens / children / finish 합계)와 자기 시간이 가장 긴 층 12개(소자, net, 닫힌 child, flatten 횟수, 라운드)를 출력합니다.
 
 ### `--profile FILE`: 실제 netlist 모양을 숫자로 받아오기
 
-`--hier`와 함께 쓰면 cell별 크기와 비용을 JSON 줄로 씁니다 (pulsefind `--hier`에도 같은 옵션).
-**이름은 없습니다**: master는 정의 순서의 번호로만 나옵니다.
+`--hier`와 함께 cell별 크기와 비용을 JSON 줄로 씁니다 (pulsefind `--hier`도 같음). 이름은 없고 master는 정의 순서 번호입니다.
 
-- `master` 줄 (subckt마다): port 수, 직접 소자 수, 자식 master 번호와 instance 수, subtree 소자 수,
-  요약 크기(`reach` / `comb_reach` port 쌍 수, `paths`, `ctrl_in`, `osc`), 분석한 문맥 수와 그 시간
-- `level` 줄 (분석한 (master, 문맥)마다): 깊이, 문맥(clock이 들어온 port 수, reach만 된 port 수),
-  flatten 횟수, round 수, 수렴 여부, 마지막 build의 소자 / net / 닫힌 자식 / 펼친 자식 수, 자식 edge 수,
-  latch 수, 단계별 자기 시간, 끝났을 때 RSS와 peak
+- `master` 줄: port 수, 직접 소자 수, 자식 master 번호와 instance 수, subtree 소자 수, 요약 크기(`reach` / `comb_reach` port 쌍 수, `paths`,
+  `ctrl_in`, `osc`), 분석한 문맥 수와 시간
+- `level` 줄 ((master, 문맥)마다): 깊이, 문맥(clock port 수, reach만 된 port 수), flatten 횟수, round 수, 수렴 여부, 마지막 build의 소자 / net /
+  닫힌 자식 / 펼친 자식 수, 자식 edge 수, latch 수, 단계별 자기 시간, RSS와 peak
 - `run` 줄: 전체 합계
 
 ```
@@ -311,20 +140,54 @@ latchfind chip.cdl --config chip.rules --clock CK --hier --latches out.jsonl --t
 python3 benches/profile_report.py chip.profile        # 시간 / RSS가 몰린 층, 문맥이 많은 master, 크기 분포
 ```
 
-실제 netlist 결과를 그대로 받을 수 없으므로, 이 파일(또는 `profile_report.py` 출력)을 받으면 같은 분포의
-합성 netlist를 만들어 재현합니다. 계층 모양(자식 수, port 수)은 이름 없이도 드러나므로 공개해도 되는지
-먼저 확인해 주십시오.
+이 파일(또는 `profile_report.py` 출력)을 받으면 같은 분포의 합성 netlist로 재현합니다. 계층 모양(자식 수, port 수)은 이름 없이도 드러나므로
+공개해도 되는지 먼저 확인하세요.
+
+## `--cone`: clock cone만 flatten (full chip에는 `--hier`)
+
+`src/cone.rs`. TOP만 펼치고 모든 instance를 닫아 둔 채 build + analyze를 반복하면서, port가 clock-like net이나 clock되는 latch의 storage에 연결된
+instance, clock 입력이 있는 CCC나 loop가 경계를 넘는 instance, TOP clock이 닿는 홀수 loop가 있는 cell(또는 홀수 loop 위의 소자 256개 이하 cell)을
+엽니다. 알려진 clock / storage net에 붙은 하위 instance와 소자 256개 이하 subtree는 flatten 중에 바로 열고, `open =` subckt는 항상 펼칩니다.
+
+cell 요약(`src/summary.rs`)은 master마다 한 번 만듭니다 (작은 cell은 통째로, 큰 cell은 자기 층 + 자식 요약). 홀수 loop 여부, 작은 cell의 port 간
+경로와 극성, port 간 도달 관계를 담습니다. 짝수 loop는 clock을 만들지 않아 열지 않고, 극성이 입력에 따라 바뀌는 경로(XOR, sense amp equalizer)와
+opaque CCC는 loop 판정에서 빼므로 그것으로만 닫히는 ring은 보지 못합니다. clock이 닿지 않는 oscillator는 열지 않습니다 (full flatten에서도 root가
+아님). pad 직렬 저항 뒤가 닫힌 cell이어도 port를 읽는 쪽으로 보아 clock이 이어집니다.
+
+시험 netlist와 red-team 사례 전부에서 full flatten과 같은 latch 목록입니다 (`tests/cone.rs`, `cone_matches_full`). 한계: 반복 블록 안까지 clock이
+들어가면 거의 전부 펼침, 소자 256개 초과 cell을 지나는 loop의 극성은 따라가지 않음(`open =` 사용).
+
+## 합성 netlist 측정
+
+모두 이 저장소의 합성 netlist이고 4 core, release입니다. 실제 칩의 시간 / RSS는 여기서 추정한 것입니다.
+
+### full chip 모양 (`benches/gen_chip.py`)
+
+std cell, ICG, MUX, DIV2, pulse 생성기, ring osc, VREF 차동 수신기, 1T1C 배열 / sense amp / X decoder를 가진 mat, 변형 master, buffer cell 사슬,
+소문자 `inv`와 `m=`이 섞인 큰 flat logic 층을 만듭니다 (`--help`로 크기 조절).
+
+```
+python3 benches/gen_chip.py > chip.cdl                       # subckt 6,036, X 줄 10만 7천, flatten MOS 2억 2천만
+python3 benches/gen_chip.py --flat-cells 8000 --variants 400 > chip2.cdl   # X 줄 90만, MOS 2억 3천만
+latchfind chip.cdl --config chip.rules --clock CK --clock WCK --hier --latches out.jsonl --timing
+```
+
+| netlist | latchfind `--hier` |
+| --- | --- |
+| `chip.cdl` (기본) | 3.8 s, peak 84 MB, latch 168,872 |
+| `chip2.cdl` | 71 s, peak 436 MB, latch 562,680 (닫힌 자식 10만 개짜리 logic 층을 층마다 3~4번 다시 펼침) |
+| `--flat-cells 400000 --peri 20000 --variants 400` (logic 셀 5만 한 층, flop 2만 한 층) | 25 s, peak 223 MB, latch 288,548 |
+| 반복 많은 DRAM형 계층 `TOP > A > B > C > D > SUB > MAT`, MOS 1,240만 | 0.3 s, 14 MB (`--cone` 110.5 s, 10,989 MB, latch 같음) |
+| 같은 계층, MOS 1억 7,200만 | 3.0 s, 67 MB |
+| 무작위 master 6,800개, MOS 210만 | 8.4 s, 428 MB (`--cone` 20.0 s, 1,571 MB) |
 
 ### 대형 peri 모양 stress (`benches/gen_stress.py`)
 
-DRAM peri에서 흔한 구조를 한 층에 모은 생성기입니다: 직접 소자 2만 5천, 닫힌 자식 5,800개, 모든
-입력이 모든 출력에 닿는 decoder 자식, 넓은 bus repeater, 분주 카운터(자식 cell 안 / 층에 직접 쓴 DFF +
-INV), enable ring oscillator, TG clock mux, ICG, 여러 clock에 물린 같은 master(문맥 다수), 자기 자식을
-가진 sub-block(8bit bus 40개 = 320 bit가 지나가는 DQ 블록 모양, `--mesh`면 parity tree로 모든 bit가
-모든 bit에 닿음), 닫힌 채 남는 큰 블록. 각 크기는 옵션으로 바꿉니다 (`--help`).
+DRAM peri에서 흔한 구조를 한 층에 모읍니다: 직접 소자 2만 5천, 닫힌 자식 5,800개, 모든 입력이 모든 출력에 닿는 decoder 자식, 넓은 bus repeater,
+분주 카운터(자식 cell 안 / 층에 직접 쓴 DFF + INV), enable ring oscillator, TG clock mux, ICG, 여러 clock에 물린 같은 master, 자기 자식을 가진
+sub-block(8bit bus 40개가 지나가는 DQ 블록 모양, `--mesh`면 parity tree로 모든 bit가 모든 bit에 닿음), 닫힌 채 남는 큰 블록 (`--help`).
 
-크기를 하나씩 키운 측정 (2026-12-03, 이 컨테이너 4 core, release, latchfind `--hier`, #51 기준).
-모두 크기에 거의 선형이었습니다:
+크기를 하나씩 키우면 거의 선형입니다 (2026-12-03):
 
 | 바꾼 크기 | 시간, peak RSS |
 | --- | --- |
@@ -333,38 +196,11 @@ INV), enable ring oscillator, TG clock mux, ICG, 여러 clock에 물린 같은 m
 | 직접 소자 2.5만 → 20만 | 9.2 → 16.7 s, 355 → 482 MB |
 | decoder 32x512 → 64x2048 (200개) | 9.2 → 38.7 s, 355 → 953 MB (출력 net 수에 비례) |
 | bus 1,024 → 4,096 bit | 9.2 → 23.8 s, 355 → 516 MB |
+| `--mesh --sub-ports 8192 --sub 4` (port 1만 6천 개가 서로 모두 닿는 블록 4개) | 17.6~19.6 s, 434~461 MB (pulsefind `--hier` 81 s, 461 MB) |
+| `--inline-cnt 8` (층에 직접 쓴 12단 카운터 8개) | 13.7 s |
 
-초선형이었던 두 경우와 이 변경 후 (latch 결과는 main과 byte 단위로 같음; 여러 실행을 동시에 돌려 시간은
-위 표보다 깁니다):
-
-| netlist | main (#51) | 이 변경 후 |
-| --- | --- | --- |
-| `--mesh --sub-ports 8192 --sub 4` (port 1만 6천 개가 서로 모두 닿는 블록 4개) | 69~116 s, 3,474 MB | 17.6~19.6 s, 434~461 MB |
-| 같은 netlist, pulsefind `--hier` | 280 s, 3,469 MB | 81 s, 461 MB |
-| `--inline-cnt 8` (층에 직접 쓴 12단 카운터 8개) | 22.8 s | 13.7 s |
-| 기본 | 13.4 s, 394 MB | 11.4 s, 397 MB |
-| decoder 32x1024 | 24.1 s, 624 MB | 21.8 s, 637 MB |
-
-고친 두 가지:
-
-- **요약 port 쌍**: cell 요약의 `reach` / `comb_reach`를 (입력 port 집합, 출력 port 집합) 묶음으로
-  저장합니다 (`summary::PortRel`). 모든 입력이 모든 출력에 닿는 블록이 port² 개 쌍이 아니라 묶음 하나가
-  됩니다. 계산도 64개 port를 한 번에 따라가는 비트 병렬 방식입니다. 요약을 쓰는 곳(자식 edge, 열 loop
-  판정, 제어 입력, latch `out`)은 묶음을 그대로 씁니다. `--cache`의 `.cone` 파일 형식이 바뀌어 처음
-  한 번은 요약을 다시 만듭니다.
-- **층 안 카운터**: 어느 loop를 펼칠지 볼 때 clock에서의 도달을 닫힌 자식의 저장소 너머로도 따라갑니다
-  (flat이 flop 소자를 통해 따라가는 것과 같음). 앞 단 출력이 다음 단 clock인 카운터의 DFF 자식들을
-  한 번에 펼칩니다 (전에는 단마다 층 전체를 다시 flatten).
-
-남은 비선형 / 알려진 한계 (합성에서 확인했거나 코드로 추정):
-
-- 분주 cell(`DIV2`처럼 loop가 cell 안에 있음)이 이어진 카운터는 단마다 round 한 번입니다 (round마다
-  층 전체 분석). 앞 단의 출력 root는 그 cell을 분석해야 생기고, 다음 단 clock은 층의 inverter를
-  거쳐야 하기 때문입니다 (확인: 12단에서 11 round).
-- 같은 master가 instance마다 다른 문맥을 받으면 문맥 수만큼 분석합니다. 기본 stress에서 decoder
-  master 하나가 200 instance에 432 문맥(round 사이의 중간 문맥 포함)입니다. 작은 cell이면 문제가
-  안 되지만 큰 cell이면 문맥 수 x 크기입니다. `--profile`의 master별 `contexts`로 실제 netlist에서 확인합니다.
-- 층 하나는 펼칠 자식이 생길 때마다 통째로 다시 flatten / build합니다 (펼침 단계 수 x 층 크기).
+남은 비선형 (저장소 README "성능 관련"과 같음): 분주 cell로 이어진 카운터는 단마다 round 한 번(앞 단 root는 그 cell을 분석해야 생기고 다음 단
+clock은 층의 inverter를 거침), 같은 master의 문맥 수만큼 분석(`--profile`의 `contexts`로 확인), 펼칠 자식이 생길 때마다 층 전체를 다시 flatten / build.
 
 ### 실제 DRAM처럼 설계한 합성 칩 (`benches/gen_ddr3.py`, 정답 비교 `benches/check_truth.py`)
 
@@ -406,12 +242,12 @@ DDR3 규격(JESD79-3의 명령, mode register, 기능)과 대조 (2026-12-05, �
 | --- | --- | --- |
 | 명령 ACT / RD / WR / PRE / PREA / REF / MRS / ZQCL / ZQCS / NOP / DES | 있음 | decode + 명령으로 gating한 clock의 pulse |
 | RDA / WRA (A10 auto precharge), MR0 WR | 있음 | bank마다 flag SR latch + ICLK counter → bank precharge pulse. 읽기의 tRTP는 같은 counter로 단순화 |
-| BL8 / BC4 / on-the-fly (MR0 A1:A0, A12) | 있음 | A12 latch, OE 창과 DQ 쓰기 절반 |
-| burst type, 시작 열 (MR0 A3, CA<2:0>) | 단순화 | 시작 열을 serializer clock domain flop으로 받아 순서 선택. 홀수 시작 열은 rise / fall 교환으로 근사 |
-| CL (MR0 A6:A4), CWL (MR2 A5:A3), AL (MR1 A4:A3) | 있음 | ICLK shift register + mux. CL 12 이상(MR0 A2)은 없음 |
+| BL8 / BC4 / on-the-fly (MR0 A1:A0, A12) | 있음 | A12 latch, OE 창과 DQ 쓰기 절반. BC4 쓰기에서 A2로 고르는 nibble은 data 경로만 다르므로 넣지 않음(항상 아래 nibble) |
+| burst type, 시작 열 (MR0 A3, CA<2:0>) | 있음 | 시작 열을 serializer clock domain flop으로 받아 beat마다 읽을 열을 계산(sequential / interleave 표 그대로) |
+| CL (MR0 A6:A4, A2), CWL (MR2 A5:A3), AL (MR1 A4:A3) | 있음 | ICLK shift register + mux(CL은 A2까지 16 tap) |
 | DLL enable / reset (MR1 A0, MR0 A8), DLL-off | 있음 | |
 | power-down, PPD (MR0 A12) | 있음 | CKE flop으로 ICLK gating, PPD=0이면 DLL 정지와 비동기 ODT |
-| self refresh, ASR / SRT (MR2 A6 / A7), PASR (MR2 A2:A0) | 단순화 | 자체 발진기와 분주기, SRT / ASR이면 두 배 빠르게(온도 센서 없음), PASR은 refresh bank mask |
+| self refresh, ASR / SRT (MR2 A6 / A7), PASR (MR2 A2:A0) | 있음 | 자체 발진기와 분주기. 온도 센서(diode와 기준 전압을 self refresh timer edge에 비교, SR latch)가 뜨거우면 ASR에서 두 배 빠르게, SRT면 항상. PASR은 refresh bank mask |
 | ODT 동기 / 비동기, Rtt_Nom (MR1 A2 / A6 / A9), Rtt_WR (MR2 A10:A9) | 있음 | 다리 3개, 쓰기 창(ICLK flop) 동안 Rtt_WR |
 | ODS (MR1 A1 / A5) | 있음 | 가장 큰 출력 다리 끄기 |
 | write leveling (MR1 A7) | 있음 | DQS가 CK를 sampling하는 flop(clock이 data), 결과를 DQ로 |
@@ -420,9 +256,10 @@ DDR3 규격(JESD79-3의 명령, mode register, 기능)과 대조 (2026-12-05, �
 | ZQ calibration | 있음 | 비교기, counter, ZQCL 512 / ZQCS 64 cycle |
 | RESET_N, test mode (MR0 A7) | 있음 | 비동기 reset, 예약 BA로 쓰는 test mode register(제조사 정의 영역) |
 | 8 bank, 8n prefetch, page, 주소 표 | 있음 | 512 Mb 이상은 DDR3 주소 표와 같음 |
-| read preamble / postamble 모양 | 단순화 | DQS 출력은 OE 창 동안 DLL clock |
-| tRCD / tRP 등 timing 값 | 단순화 | 지연 사슬과 counter의 단 수(숫자 timing 없음) |
-| x4 구성, DDR3L 전압, 온도 센서 | 없음 | |
+| read preamble / postamble | 있음 | DQS 출력 enable 창(DLL clock flop): data 한 cycle 앞에서 low(preamble), 끝난 뒤 반 cycle(하강 DLL clock flop) low(postamble), 그 밖에는 꺼짐 |
+| x4 / x8 / x16 | 있음 | x4: DQ 4개, DQS / DM 하나, core는 x8 폭으로 읽고 쓰며 A11 열 주소 latch로 GIO 절반을 고르는 switch(쓰기는 다른 절반 mask) |
+| tRCD / tRP 등 timing 값 | 넣지 않음 | 숫자 timing은 회로 구조가 아님. 회로에는 지연 사슬과 counter의 단 수로만 있음(clock / pulse / latch 구조는 같음) |
+| DDR3L(1.35 V) | 넣지 않음 | 전압 값만 다르고 회로 구조는 같음 |
 
 생성기는 netlist와 함께 **정답 latch 목록**(`PREFIX.truth.json`)을 씁니다. 설계에 넣은 모든 latch마다 종류(tag)를 붙였고,
 `check_truth.py`가 도구와 같은 방법으로 flat 이름(각 net의 가장 위쪽 이름)을 풀어 `--latches` 출력과 맞춥니다.
@@ -444,67 +281,47 @@ python3 benches/check_truth.py chip.truth.json --latches chip.latches.jsonl --pu
 
 `--rx-tail enable`은 입력 수신기 tail을 bias rail(VBN) 대신 enable 신호로 만듭니다(둘 다 실제로 쓰는 구조).
 
-첫 측정 (2026-12-04, main #71 기준, 합성에서만 확인, 4 core, `--hier`):
+측정 기록 (`--hier`, `--rx-tail enable`, 합성에서만 확인):
 
-| netlist | latchfind | 찾아야 할 latch 1,475개 중 놓침 |
+- main #71에서는 64 Mb 기본형이 latch 0개(CK 수신기에서 clock이 멈춤, 아래 1)였고 512 Mb는 BANK 층에서 메모리 6 GB를 넘었습니다.
+- opaque CCC hub(#73, 아래 7)와 펼쳐도 opaque로 남는 자식을 펼치지 않는 수정(#74) 뒤 512 Mb는 latchfind 6.9 s / 226 MB,
+  pulsefind 21 s / 250 MB가 되었고 정답 비교 결과는 같았습니다.
+- 용량별 (#78: 큰 BANK 층에서 자식 context를 만들고 결과를 쓸 때의 선형 탐색을 hash / 이진 탐색으로 바꾼 뒤, 출력은 byte 단위로 같음).
+  당시 놓침은 모든 용량에서 46개였고 지금은 1개입니다 (아래 4).
+
+| 용량 | latchfind | pulsefind |
 | --- | --- | --- |
-| 64 Mb 기본 | 0.3 s, peak 34 MB, latch 0 | 1,475 (전부) |
-| 64 Mb `--rx-tail enable` | 3.2 s, peak 364 MB | 675 |
-| 위 + 수신기 소자 크기를 모두 같게 (실험용으로 netlist를 고침) | 3.6 s, peak 392 MB | 106 |
-| 위 + tie cell을 supply 직결로 (실험용) | 3.8 s, peak 386 MB | 55 |
-| 512 Mb `--rx-tail enable` + 수신기 크기 같게 | BANK 층에서 메모리 6 GB 넘음 (중단) | - |
+| 64 Mb | 1.8 s, peak 116 MB | 4.8 s, peak 117 MB |
+| 512 Mb | 5.0 s, peak 224 MB | 13 s, peak 258 MB |
+| 1 Gb | 8.1 s, peak 391 MB | 23 s, peak 459 MB |
+| 2 Gb | 16 s, peak 700 MB | 48 s, peak 843 MB |
+| 4 Gb | 38 s, peak 1,311 MB | 108 s, peak 1,550 MB |
+| 8 Gb | 81 s, peak 2,462 MB | 214 s, peak 2,988 MB |
 
-opaque CCC hub 수정 뒤, 그리고 펼쳐도 opaque로 남는 자식을 펼치지 않게 한 뒤 (`--rx-tail enable` + 수신기 크기 같게, 4 core):
+남은 시간: latchfind 8 Gb는 BANK 층(net 214만, 자식 779개) context 2개(각 약 29 s, net 수에 비례)와 BANK summary 13 s.
+pulsefind는 sense amp latch 수백만 줄(4 Gb에서 1.8 GB)을 쓰는 데 약 40%를 씁니다.
 
-| netlist (flatten 소자) | main #71 | hub 수정 (#73) | 안 펼침 | 찾아야 할 latch 중 놓침 (셋 다 같음) |
-| --- | --- | --- | --- | --- |
-| 64 Mb (1억 3,500만) | 3.6 s, peak 392 MB | 2.4 s, peak 140 MB | 2.0 s, peak 120 MB | 106 / 1,475 |
-| 128 Mb | 9.9 s, peak 1,391 MB | 4.1 s, peak 311 MB | 2.5 s, peak 136 MB | 108 |
-| 256 Mb | 37 s, peak 5,516 MB | 10.1 s, peak 819 MB | 3.4 s, peak 161 MB | 110 |
-| 512 Mb (10억 8,000만) | 6 GB 넘음 (중단) | 30 s, peak 2,607 MB | 6.9 s, peak 226 MB | 112 |
+IO sense amp latch(512개, `pulse:CK`)의 storage는 모든 용량에서 sense amp 안의 두 node, data는 MIO / MIOB와 tail node입니다. 규칙: opaque CCC 위의
+net(`hint_analog`)인 control 입력 중 clock root나 위상이 정해지지 않은 것은 다른 control이 남아 있으면 data로 옮깁니다. pulsefind에서는 MIO에 write
+driver를 거친 clock이 닿아 `samples_clock`이 붙고, 작은 칩에서는 sense amp의 `out`에 이웃 bit line과 MIO가 나옵니다.
 
-pulsefind `--hier` 512 Mb: 55 s, peak 2,701 MB → 21 s, peak 250 MB. 정답 비교 표(태그별 보고 수, pulse root 수)는
-수정 전과 같습니다. `pulse:CK` 1,044개 중 1,043개를 latch로 내고 그중 pulse root가 붙은 것은 895개입니다.
-
-규칙 단순화(#76) 뒤 더 큰 용량 (`--rx-tail enable`, 4 core, 합성에서만 확인). 큰 용량에서 시간 대부분은 BANK 층(8 Gb에서
-net 214만 개, 자식 779개)이었고, 그 안에서 자식 context를 만들 때 포트 수에 비례하는 선형 탐색(context 포트, gate된 src class,
-root 이름)과 결과를 쓸 때 box 포트마다 하던 선형 탐색이 컸습니다. hash / 이진 탐색으로 바꾼 뒤 (출력은 byte 단위로 같음):
-
-| 용량 | latchfind 전 → 후 | pulsefind 전 → 후 | 찾아야 할 latch 중 놓침 |
-| --- | --- | --- | --- |
-| 64 Mb | 2.5 s → 1.8 s, peak 116 MB | 5.7 s → 4.8 s, peak 117 MB | 46 |
-| 512 Mb | 7.6 s → 5.0 s, peak 224 MB | 20 s → 13 s, peak 258 MB | 46 |
-| 1 Gb | 13.5 s → 8.1 s, peak 391 MB | 39 s → 23 s, peak 459 MB | 46 |
-| 2 Gb | 38 s → 16 s, peak 700 MB | 73 s → 48 s, peak 843 MB | 46 |
-| 4 Gb | 66 s → 38 s, peak 1,311 MB | 167 s → 108 s, peak 1,550 MB | 46 |
-| 8 Gb | 123 s → 81 s, peak 2,462 MB | 346 s → 214 s, peak 2,988 MB | 46 |
-
-남은 시간: latchfind 8 Gb에서 BANK 층 한 context가 약 29 s(flatten 4.5 s, 자식 8.6 s, 마무리 8.9 s 등 net 수에 비례)이고
-context가 2개, BANK summary가 13 s입니다. pulsefind는 sense amp latch 수백만 줄(4 Gb에서 1.8 GB)을 쓰는 데 남은 시간의
-약 40%를 씁니다.
-
-안 펼침 수정에서 바뀐 출력 (합성에서만 확인): gen_chip 기본 / gen_stress 기본의 latch 출력은 수정 전과 같습니다.
-gen_ddr3의 IO sense amp latch(512개, `pulse:CK`, 계속 찾음)는 storage가 모든 용량에서 sense amp 안의 두 node로
-같아졌습니다(전에는 64 Mb에서 MIO / GIO까지 묶인 loop였고 512 Mb에서는 두 node). data는 이제 MIO / MIOB와 tail node입니다
-(전에는 용량에 따라 tail node, 또는 opaque CCC의 입력인 array 제어 신호 BLEQ / IOSW / SANEN 등이었고 MIO / MIOB는 ctrl에
-root 없이 나왔음). 규칙: opaque CCC 위의 net(`hint_analog`)인 control 입력 중 clock root나 위상이 정해지지 않은 것은, 다른
-control이 남아 있으면 data로 옮깁니다. pulsefind에서는 MIO에 write driver를 거친 clock이 닿아 `samples_clock` review가
-붙습니다. 작은 칩에서는 sense amp의 pulsefind `out`에 이웃 bit line과 MIO가 나옵니다(64 Mb 이상에서 전에도 그랬음).
-
-규격 기능을 채운 뒤 (2026-12-05, `--rx-tail enable`, 4 core, 합성에서만 확인). 정답의 clock:CK latch는 316 → 580개,
-clock:DQS 145 → 147개(write leveling flop), pulse:CK 1,014 → 1,024개(A12 / ZQC A10 latch, auto precharge flag)입니다.
+남은 항목까지 넣은 뒤 (2026-12-05, CL 12 이상, preamble / postamble, burst 순서, 온도 센서, x4, `--rx-tail enable`,
+4 core, 합성에서만 확인). x8 정답은 clock:CK 646, clock:DQS 147, pulse:CK 1,024, osc 14개입니다.
 
 | netlist | latchfind | pulsefind | 찾아야 할 latch 중 놓침 | 보고하면 안 되는 것 |
 | --- | --- | --- | --- | --- |
-| 64 Mb x8 | 1.8 s, peak 118 MB | 10.2 s, peak 118 MB (전 3.8 s) | 1 (ZQ 비교기, 전과 같음) | 0 |
-| 64 Mb x16 | 2.8 s, peak 159 MB | 11.6 s, peak 159 MB | 1 | 0 |
-| 512 Mb x8 | 4.0 s, peak 223 MB | 18.1 s, peak 260 MB (전 10.8 s) | 1 | 0 |
+| 64 Mb x4 | 2.3 s, peak 119 MB | 6.1 s, peak 119 MB | 1 (ZQ 비교기, 전과 같음) | 0 |
+| 64 Mb x8 | 2.5 s, peak 118 MB | 5.5 s, peak 119 MB | 1 | 0 |
+| 64 Mb x16 | 3.2 s, peak 159 MB | 7.2 s, peak 160 MB | 1 | 0 |
+| 512 Mb x4 | 6.2 s, peak 255 MB | 17.6 s, peak 320 MB | 1 | 0 |
+| 512 Mb x8 | 4.9 s, peak 224 MB | 12.1 s, peak 259 MB | 1 | 0 |
+| 작은 칩 (1 Mb) | 0.9 s | 3.5 s | 1 | 0 |
 
-새 latch는 모두 찾습니다. pulsefind가 느려진 원인은 auto precharge timer입니다: flag → ICLK flop 12단 → precharge pulse →
-flag reset이 홀수 loop(net 85개)로 잡혀, pulse 생성기인지 보는 toggle simulation을 loop마다 약 0.1 s 하고, 같은 PERI 층을
-여는 단계마다 다시 했습니다(bank 8개 × 여러 번). #86에서 같은 loop의 toggle 결과를 다른 context / 단계에서 재사용해
-64 Mb x8 10.2 s → 5.2 s, x16 11.6 s → 7.0 s, 512 Mb 18.1 s → 13.2 s가 되었습니다(출력 같음). `--io 16`은 전에는 instance 줄 끝의 `$` 주석이
-줄바꿈 뒤로 넘어가 읽히지 않았습니다(생성기 버그, 고침).
+새로 넣은 latch(CL shift, postamble flop, 온도 센서 비교기와 SR latch, A11 열 주소 latch)는 모두 찾습니다.
+
+auto precharge timer(flag → ICLK flop 12단 → precharge pulse → flag reset)는 net 85개의 홀수 loop로 잡혀, pulse 생성기인지 보는 toggle
+simulation을 loop마다 약 0.1 s 하고 같은 PERI 층을 여는 단계마다 다시 했습니다. #86에서 같은 loop의 결과를 다른 context / 단계에서 재사용해
+64 Mb x8 pulsefind가 10.2 s에서 5.2 s가 되었습니다 (출력 같음).
 
 이 칩에서 처음 드러난 문제 (모두 합성 예에서 확인, 실제 칩 결과 아님):
 
@@ -533,9 +350,9 @@ flag reset이 홀수 loop(net 85개)로 잡혀, pulse 생성기인지 보는 tog
    보려고 sense amp 자식 6만 개를 펼치던 것(층 하나에 소자 55만)은, 펼쳐도 CCC가 opaque로 남는 경우라 이제 펼치지 않습니다
    (위 "펼쳐도 표를 만들 수 없는 CCC").
 
-## 성능 (flat, release 빌드, 이 컨테이너)
+### flat (`benches/gen_shiftreg.py`)
 
-생성한 shift register (`benches/gen_shiftreg.py N`: N x (DFF + INV + NAND2), 블록당 30 MOS):
+`gen_shiftreg.py N`: N x (DFF + INV + NAND2), 블록당 30 MOS. 거의 선형입니다 (2026-11-30).
 
 | 블록 N | MOS | 시간 | 찾은 latch |
 | --- | --- | --- | --- |
@@ -543,7 +360,5 @@ flag reset이 홀수 loop(net 85개)로 잡혀, pulse 생성기인지 보는 tog
 | 10,000 | 300k | 0.97 s | 20,000 |
 | 50,000 | 1.5M | 6.1 s | 100,000 |
 
-거의 선형입니다 (2026-11-30, 4 core). 약 450만 MOS flat netlist는 24.5 s에서 20.7 s로 줄었습니다
-(parse 병렬화, flatten의 net 이름 처리, FxHash, 종료 시 메모리 해제 생략).
-Full chip은 flat으로 돌리지 않고 `--hier`로 돌립니다: 비용은 *고유한* (master, clock 문맥) 수와
-가장 큰 한 층의 크기에 비례합니다.
+약 450만 MOS flat netlist는 20.7 s입니다. full chip은 flat이 아니라 `--hier`로 돌립니다: 비용은 고유한 (master, clock 문맥) 수와 가장 큰 한 층의 크기에 비례합니다.
+`--cone` 예: REG16 2,000개(DFF 32k) + clock과 무관한 NAND 200만 개(약 880만 MOS)에서 full flatten 37.9 s, `--cone` 3.3 s.

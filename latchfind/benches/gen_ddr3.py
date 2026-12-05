@@ -22,7 +22,9 @@ from the pins:
   PASR / ASR / SRT, power-down (PPD: DLL frozen, asynchronous ODT), Qoff, MPR
 - DQ extras: write leveling (DQS samples CK, result on DQ), burst order from
   CA<2:0> and MR0 A3, BC4 writes, Rtt_Nom / Rtt_WR (dynamic ODT) / ODS legs,
-  TDQS / TDQS_N on x8
+  TDQS / TDQS_N on x8; read DQS preamble / postamble window; CL up to
+  16 taps (MR0 A2); ASR temperature sensor (comparator sampled on a self
+  refresh timer edge); x4 (A11 column bit selects half of the x8-wide core)
 - address: flops, bank decode, row address / refresh counter mux, column
   address latch on RD/WR
 - DQ: DQS receiver with preamble gating latch, per DQ 1:8 deserializer (DQS
@@ -93,7 +95,8 @@ MUST_NOT = {"none", "por"}
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument("--out", required=True, help="output prefix")
 ap.add_argument("--density", type=float, default=64, help="Mbit (64 = default; 512..4096 follow the DDR3 tables)")
-ap.add_argument("--io", type=int, default=8, choices=[8, 16], help="x8 or x16 (x16: 2 KB page, two byte lanes)")
+ap.add_argument("--io", type=int, default=8, choices=[4, 8, 16],
+                help="x4, x8 or x16 (x4: 1 KB page, A11 column bit; x16: 2 KB page, two byte lanes)")
 ap.add_argument("--rows", type=int, default=0, help="rows per bank (default: from density)")
 ap.add_argument("--mat-bl", type=int, default=512, help="bit lines per mat")
 ap.add_argument("--mat-wl", type=int, default=512, help="word lines per mat (multiple of 64)")
@@ -108,8 +111,10 @@ rnd = random.Random(a.seed)
 fmt_rnd = random.Random(a.seed * 7 + 3)
 
 IO = a.io
-NM = 2 * IO  # mats along a word line (4 GIO bits per mat column per CSL)
-G = 8 * IO  # GIO width = prefetch 8 x IO
+IOC = max(IO, 8)  # core organization: x4 reads / writes x8 wide, A11 picks the half
+NM = 2 * IOC  # mats along a word line (4 GIO bits per mat column per CSL)
+G = 8 * IO  # DQ-side GIO width = prefetch 8 x IO
+GC = 8 * IOC  # core GIO width
 PAGE = NM * a.mat_bl
 ROWS = a.rows or int(a.density * (1 << 20) / 8 / PAGE)
 assert a.mat_wl % 64 == 0 and a.mat_bl % 4 == 0, "mat sizes"
@@ -123,7 +128,10 @@ NA = max(RB, CB + 3, 13)  # address pins (A10 = auto precharge, A12 = BC4)
 MWL = a.mat_wl // 4
 NPC = a.mat_wl // 64
 WLB = int(math.log2(a.mat_wl))  # RA<WLB-1:0> inside a subarray
-NLANE = IO // 8  # byte lanes (one DQS / DM each)
+NLANE = max(1, IO // 8)  # byte lanes (one DQS / DM each)
+LW = min(IO, 8)  # DQ per lane
+DMG = 2 if IO == 4 else NLANE  # core write-mask groups (x4: one per half)
+GDMC = 8 * DMG
 LANE = [""] if NLANE == 1 else ["L", "U"]  # x8: DQS_T, DM; x16: LDQS_T / UDQS_T, LDM / UDM
 RXB = "VBN" if a.rx_tail == "bias" else "RXEN"
 
@@ -790,14 +798,13 @@ def bankctl():
 
 
 def ioblk():
-    sub("IOBLK", bus("MIO", G) + bus("MIOB", G) + bus("GIO", G) + bus("GDM", 8 * NLANE)
+    sub("IOBLK", bus("MIO", GC) + bus("MIOB", GC) + bus("GIO", GC) + bus("GDM", GDMC)
         + ["IOSAE", "WDEN", "GIOEN", "GIOENB", "VPERI", "VSS"], note="IO sense amps, write drivers, GIO drivers")
     pcb = or2("IOSAE", "WDEN", "PCB")
-    wem = [and2("WDEN", inv(f"GDM<{d}>")) for d in range(8 * NLANE)]
+    wem = [and2("WDEN", inv(f"GDM<{d}>")) for d in range(GDMC)]
     wemb = [inv(w) for w in wem]
-    for q in range(G):
-        d = q % 8 + 8 * (q // (8 * 8) if NLANE > 1 else 0)
-        d = min(d, 8 * NLANE - 1)
+    for q in range(GC):
+        d = q % 8 + 8 * (q // (GC // DMG))
         rd = n_("rd")
         X(f"XSA{q}", "IOSA", [f"MIO<{q}>", f"MIOB<{q}>", "IOSAE", rd] + SUP, tag="pulse:CK")
         tinv(rd, f"GIO<{q}>", "GIOEN", "GIOENB")
@@ -816,7 +823,7 @@ BANK_IN = ["ACTP", "PREP", "PALLP", "RDP", "WRP", "RFP"]
 def bank():
     nred = a.red_rows
     fa = sum((bus(f"FA{k}_", RB + 1) for k in range(nred)), [])
-    sub("BANK", BANK_IN + ["BSEL", "APP"] + bus("RA", RB) + bus("CA", CB - 3, 3) + fa + bus("GIO", G) + bus("GDM", 8 * NLANE)
+    sub("BANK", BANK_IN + ["BSEL", "APP"] + bus("RA", RB) + bus("CA", CB - 3, 3) + fa + bus("GIO", GC) + bus("GDM", GDMC)
         + ["VPERI", "VCORE", "VPP", "VSS"], note=f"bank: {NSUB} x {NM} mats of {a.mat_wl} x {a.mat_bl}")
     ctl = (bus("PA", 4) + bus("PB", 4) + sum((bus(f"PCS{s}_", NPC) + bus(f"PXS{s}_", 4) for s in range(NSUB)), [])
            + sum(([f"SANEN{r}", f"SAPENB{r}", f"BLEQ{r}", f"IOSW{r}"] for r in range(NSUB + 1)), [])
@@ -845,7 +852,7 @@ def bank():
             miob.append(f"MIOB<{4 * j + (r % 2) * 2 + k}>")
         X(f"XSS{r}", f"SASROW{kind}", nets + bus("CSL", NCSL) + mio + miob
           + [f"SANEN{r}", f"SAPENB{r}", f"BLEQ{r}", f"IOSW{r}", "VCORE", "VPERI", "VSS"])
-    X("XIO", "IOBLK", bus("MIO", G) + bus("MIOB", G) + bus("GIO", G) + bus("GDM", 8 * NLANE)
+    X("XIO", "IOBLK", bus("MIO", GC) + bus("MIOB", GC) + bus("GIO", GC) + bus("GDM", GDMC)
       + ["IOSAE", "WDEN", "GIOEN", "GIOENB", "VPERI", "VSS"])
     for i in range(4):
         X(f"XDCP{i}", "DCAP", ["VPP", "VSS"])
@@ -856,21 +863,21 @@ def core():
     nred = a.red_rows
     fab = lambda b: sum((bus(f"FA{b}_{k}_", RB + 1) for k in range(nred)), [])
     common = BANK_IN + bus("RA", RB) + bus("CA", CB - 3, 3)
-    sub("BANKQ", common + bus("BSEL", 4) + bus("APP", 4) + sum((fab(b) for b in range(4)), []) + bus("GIO", G) + bus("GDM", 8 * NLANE)
+    sub("BANKQ", common + bus("BSEL", 4) + bus("APP", 4) + sum((fab(b) for b in range(4)), []) + bus("GIO", GC) + bus("GDM", GDMC)
         + ["VPERI", "VCORE", "VPP", "VSS"], note="four banks with command repeaters")
     rep = {}
     for s in BANK_IN:
         rep[s] = buf(buf(s, strong=True), f"{s}R", strong=True)
     for b in range(4):
         X(f"XBK{b}", "BANK", [rep[s] for s in BANK_IN] + [f"BSEL<{b}>", f"APP<{b}>"] + bus("RA", RB) + bus("CA", CB - 3, 3) + fab(b)
-          + bus("GIO", G) + bus("GDM", 8 * NLANE) + ["VPERI", "VCORE", "VPP", "VSS"])
-    sub("CORE", common + bus("BSEL", 8) + bus("APP", 8) + sum((fab(b) for b in range(8)), []) + bus("GIO", G) + bus("GDM", 8 * NLANE)
+          + bus("GIO", GC) + bus("GDM", GDMC) + ["VPERI", "VCORE", "VPP", "VSS"])
+    sub("CORE", common + bus("BSEL", 8) + bus("APP", 8) + sum((fab(b) for b in range(8)), []) + bus("GIO", GC) + bus("GDM", GDMC)
         + ["VPERI", "VCORE", "VPP", "VSS"], note="eight banks")
     for h in range(2):
         X(f"XQ{h}", "BANKQ", common + [f"BSEL<{4 * h + b}>" for b in range(3, -1, -1)]
           + [f"APP<{4 * h + b}>" for b in range(3, -1, -1)]
           + sum(([x.replace(f"FA{b}_", f"FA{4 * h + b}_") for x in fab(b)] for b in range(4)), [])
-          + bus("GIO", G) + bus("GDM", 8 * NLANE) + ["VPERI", "VCORE", "VPP", "VSS"])
+          + bus("GIO", GC) + bus("GDM", GDMC) + ["VPERI", "VCORE", "VPP", "VSS"])
 
 
 # ------------------------------------------------------------------ peri
@@ -939,7 +946,7 @@ def dll():
     dcap(6)
 
 
-CMD_OUT = (["ACTP", "PREP", "PALLP", "RDP", "WRP", "RFP", "REFM", "ZQCP", "ZQL", "PINP", "WALIGN", "DQSEN", "OE",
+CMD_OUT = (["ACTP", "PREP", "PALLP", "RDP", "WRP", "RFP", "REFM", "ZQCP", "ZQL", "PINP", "WALIGN", "DQSEN", "OE", "DQSOE",
             "ODTEN", "DODT", "DLLEN", "DLLRST", "MRSP", "WLVL", "MPREN", "BC4", "RBT", "TDQSEN"]
            + bus("RTTN", 3) + bus("RTTW", 2) + bus("ODS", 2) + bus("APP", 8) + bus("PASRM", 8))
 
@@ -976,11 +983,11 @@ def cmd():
         gk = and2(pul["MRS"], f"BADEC<{k}>", f"MRSEL{k}")
         gkb = inv(gk)
         mr[k] = [lat(f"AQ<{i}>", gk, gkb, f"MR{k}_{i}", "RSTB", tag="pulse:CK") for i in range(NA)]
-    # MR0: A1:A0 BL, A3 read burst type, A6:A4 CL, A8 DLL reset, A11:A9 WR (auto precharge), A12 PPD
+    # MR0: A1:A0 BL, A3 read burst type, A6:A4 + A2 CL, A8 DLL reset, A11:A9 WR (auto precharge), A12 PPD
     # MR1: A0 DLL disable, A1 / A5 ODS, A2 / A6 / A9 Rtt_Nom, A4:A3 AL, A7 write leveling, A11 TDQS, A12 Qoff
     # MR2: A2:A0 PASR, A5:A3 CWL, A6 ASR, A7 SRT, A10:A9 Rtt_WR
     # MR3: A1:A0 MPR location (only 00, the fixed pattern), A2 MPR enable
-    cl = [mr[0][4], mr[0][5], mr[0][6]]
+    cl = [mr[0][4], mr[0][5], mr[0][6], mr[0][2]]  # A2: CL 12 and up
     al = [mr[1][3], mr[1][4]]
     mpr = buf(mr[3][2], "MPREN")
     buf(mr[1][7], "WLVL")
@@ -1019,8 +1026,8 @@ def cmd():
 
     def additive(src, name):
         """posted CAS: AL = 0, CL - 1 or CL - 2 (MR1 A4:A3; 11 reserved = 0)"""
-        t, clm1 = latency(src, 11, cl, 3, name)
-        clm2 = mux_tree(t[2:10], cl)
+        t, clm1 = latency(src, 19, cl, 3, name)
+        clm2 = mux_tree(t[2:18], cl)
         return mux_tree([src, clm1, clm2, src], al)
 
     # refresh: REF, self refresh (REF while CKE low) with its own oscillator
@@ -1036,8 +1043,16 @@ def cmd():
     for i in range(6):
         t = tff(t if i == 0 else inv(t), "RSTB", f"SRD{i}", tag="osc")
         sr.append(t)
-    # SRT (extended temperature) or ASR: refresh twice as often
-    srp, _ = pgen(mux2(sr[5], sr[4], or2(mr[2][6], mr[2][7])), 5, "SRP")
+    # on-die temperature sensor for ASR: diode-connected device against a divider, compared on a
+    # self refresh timer edge, held in an SR latch
+    xres("XTS0", "VPERI", "TSN", "1u", "60u")
+    mos("MTS0", "TSN", "TSN", "VSS", "VSS", "nch_svt", "2u", "1u")
+    xres("XTR0", "VPERI", "TREF", "1u", "40u")
+    xres("XTR1", "TREF", "VSS", "1u", "20u")
+    X(i_("XTCMP"), "SACMP", [sr[2], "TSN", "TREF", "TCP", "TCN", "VPERI", "VSS"], tag="osc")
+    hot, _ = srl("TCP", "TCN", "TEMPHI", "TEMPLO", tag="osc")
+    # SRT (extended temperature range), or ASR when the sensor reads hot: refresh twice as often
+    srp, _ = pgen(mux2(sr[5], sr[4], or2(mr[2][7], and2(mr[2][6], hot))), 5, "SRP")
     rfp = or2(pul["REF"], srp, "RFP0")
     buf(rfp, "RFP", strong=True)
     or2(rfp, dly(dly(rfp, 8), 8), "REFM")
@@ -1064,15 +1079,19 @@ def cmd():
         pgen(and2(tap, iclkd), 3, app)
     # read latency: RL = AL + CL, shifted on ICLK, crossing to the DLL clock, output enable
     rd = additive(pul["RD"], "RA")
-    taps, rdlat = latency(rd, 12, cl, 4, "RL")
+    taps, rdlat = latency(rd, 20, cl, 4, "RL")
     o = dff(rdlat, "DLLCLK_R", "RDD", "RSTB", tag="clock:CK")
     oes = [o]
     for i in range(4):
         o = dff(o, "DLLCLK_R", f"OE{i}", "RSTB", tag="clock:CK")
         oes.append(o)
-    # BC4: half the burst; Qoff (MR1 A12): outputs off
-    oe = or2(or_n(oes[:3]), and2(or2(oes[3], oes[4]), inv(bc4)))
-    buf(and2(oe, inv(mr[1][12])), "OE", strong=True)
+    # data window OE0..OE3 (BC4: half the burst); DQS drives low one cycle before it (preamble, RDD) and
+    # half a cycle after it (postamble, falling DLL clock); Qoff (MR1 A12): outputs off
+    pst = dff(o, "DLLCLK_F", "PST", "RSTB", tag="clock:CK")
+    oe = or2(or2(oes[1], oes[2]), and2(or2(oes[3], oes[4]), inv(bc4)))
+    qon = inv(mr[1][12])
+    buf(and2(oe, qon), "OE", strong=True)
+    buf(and2(or_n([oe, oes[0], pst]), qon), "DQSOE", strong=True)
     buf(dly(pul["RD"], 4), "PINP", strong=True)
     # write latency WL = AL + CWL, DQS preamble window, write align pulse, dynamic ODT window
     wr = additive(pul["WR"], "WA")
@@ -1099,7 +1118,8 @@ def cmd():
 def addr():
     sub("ADDR", bus("A", NA) + bus("BA", 3) + ["VREFCA", RXB, "ICLK", "RSTB", "RDP", "WRP", "REFM"] + bus("RCNT", RB)
         + bus("PASRM", 8) + bus("AQ", NA) + bus("BADEC", 8) + bus("BSEL", 8) + bus("RA", RB) + bus("CA", CB - 3, 3) + bus("CAB", 3)
-        + ["VDDQ", "VSSQ", "VPERI", "VSS"], note="address input, bank decode, row / column address")
+        + (["CA11L"] if IO == 4 else []) + ["VDDQ", "VSSQ", "VPERI", "VSS"],
+        note="address input, bank decode, row / column address")
     pins = [(f"A<{i}>", f"AQ<{i}>") for i in range(NA)] + [(f"BA<{i}>", f"BAQ{i}") for i in range(3)]
     for p, o in pins:
         esd(p)
@@ -1116,6 +1136,8 @@ def addr():
     for i in range(CB):
         o = f"CA<{i}>" if i >= 3 else f"CAB<{i}>"
         lat(f"AQ<{i}>", casg, casgb, o, "RSTB", tag="pulse:CK")
+    if IO == 4:  # x4: A11 is a column address bit (which half of the x8-wide core access)
+        lat("AQ<11>", casg, casgb, "CA11L", "RSTB", tag="pulse:CK")
     dcap(8)
 
 
@@ -1190,7 +1212,7 @@ def fusebox():
 
 def dqslice():
     ports = (["DQ", "VREFDQ", RXB, "DQSI", "DQSIB", "WALIGN", "WALIGNB", "PIN0", "PIN0B", "PIN1", "PIN1B", "POUT",
-              "BS0", "BS1", "SWP", "DLLCLK_R", "DLLCLK_F", "OE", "OEB", "ODTEN", "DODT", "GIOWEN", "GIOWENB", "GIOWENH",
+              "RSEL0", "RSEL1", "RSEL2", "FSEL0", "FSEL1", "FSEL2", "DLLCLK_R", "DLLCLK_F", "OE", "OEB", "ODTEN", "DODT", "GIOWEN", "GIOWENB", "GIOWENH",
               "GIOWENHB", "WLVL", "WLQ", "MPREN", "ODS0"] + bus("RTTN", 3) + bus("RTTW", 2) + ["RSTB"]
              + bus("PCODE", 5) + bus("NCODE", 5) + bus("GIO", 8) + ["VDDQ", "VSSQ", "VPERI", "VSS"])
     sub("DQSLICE", ports, note="one DQ: receiver, 1:8 deserializer, pipe, 8:1 serializer, output / ODT legs")
@@ -1213,10 +1235,9 @@ def dqslice():
         m = mux2(p0, p1, "POUT")
         # MPR (MR3 A2): the predefined pattern 0101... instead of the array data
         rdq.append(or2(m, "MPREN") if j % 2 else and2(m, inv("MPREN")))
-    rise = mux2(mux2(rdq[0], rdq[2], "BS0"), mux2(rdq[4], rdq[6], "BS0"), "BS1")
-    fall = mux2(mux2(rdq[1], rdq[3], "BS0"), mux2(rdq[5], rdq[7], "BS0"), "BS1")
-    # burst start on an odd column (CA0): fall data first
-    rise, fall = mux2(rise, fall, "SWP"), mux2(fall, rise, "SWP")
+    # column of the rising / falling beat (burst order, see DQBLK)
+    rise = mux_tree(rdq, ["RSEL0", "RSEL1", "RSEL2"])
+    fall = mux_tree(rdq, ["FSEL0", "FSEL1", "FSEL2"])
     dr = dff(rise, "DLLCLK_R", "DR", "RSTB", tag="clock:CK")
     df = dff(fall, "DLLCLK_F", "DF", "RSTB", tag="clock:CK")
     ser = mux2(df, dr, "DLLCLK_R", "DSER")
@@ -1269,7 +1290,7 @@ def dqslice():
 def dqblk():
     lanes = list(range(NLANE))
     dqs = dqs_pins()
-    sub("DQBLK", bus("DQ", IO) + dqs + ["VREFDQ", RXB, "ICLK", "DLLCLK_R", "DLLCLK_F", "OE", "ODTEN", "DODT", "WALIGN",
+    sub("DQBLK", bus("DQ", IO) + dqs + ["VREFDQ", RXB, "ICLK", "DLLCLK_R", "DLLCLK_F", "OE", "DQSOE", "ODTEN", "DODT", "WALIGN",
                                          "DQSEN", "PINP", "WLVL", "MPREN", "BC4", "RBT", "TDQSEN"] + bus("RTTN", 3)
         + bus("RTTW", 2) + bus("ODS", 2) + bus("CAB", 3) + ["RSTB"] + bus("PCODE", 5) + bus("NCODE", 5)
         + bus("GIO", G) + bus("GDM", 8 * NLANE) + ["VDDQ", "VSSQ", "VPERI", "VSS"], note="DQ / DQS / DM data path")
@@ -1291,12 +1312,13 @@ def dqblk():
     bs1 = tff(inv(bs0), "OE", "BS1", tag="clock:CK")
     pout = tff(inv(bs1), "RSTB", "POUT", tag="clock:CK")
     # burst order from the start column CA<2:0> (MR0 A3: 0 sequential, 1 interleave), taken into the
-    # serializer clock domain
+    # serializer clock domain. Beat i = 2 * (2 * BS1 + BS0) + (0 rise / 1 fall) reads column
+    # 4 * (C2 ^ BS1) + low, low = C1C0 + (i mod 4) (sequential) or C1C0 ^ (i mod 4) (interleave)
     cq = [dff(f"CAB<{i}>", sck, f"CABQ{i}", "RSTB", tag="clock:CK") for i in range(3)]
-    s0 = xor2(bs0, cq[1], "BSX0")
-    s1i = xor2(bs1, cq[2])
-    s1 = mux2(xor2(s1i, and2(bs0, cq[1])), s1i, "RBT", "BSX1")
-    swp = buf(cq[0], "SWP")
+    hi = xor2(cq[2], bs1, "BSN")
+    l1 = xor2(cq[1], bs0)
+    rsel = [buf(cq[0], "RSEL0"), buf(l1, "RSEL1"), buf(hi, "RSEL2")]
+    fsel = [inv(cq[0], "FSEL0"), mux2(xor2(l1, cq[0]), l1, "RBT", "FSEL1"), buf(hi, "FSEL2")]
     for l in lanes:
         t, c, dm = f"{LANE[l]}DQS_T", f"{LANE[l]}DQS_C", f"{LANE[l]}DM"
         esd(t)
@@ -1310,13 +1332,18 @@ def dqblk():
         dg = and2(rx, or2(en, "WLVL"))
         dqsi = buf(buf(dg, strong=True), f"DQSI{l}", strong=True)
         dqsib = buf(inv(dg), f"DQSIB{l}", strong=True)
-        o = lsup(nand2("DLLCLK_R", "OE"), "VPERI", "VDDQ", tag="ls:clock")
-        g("INVH", [o], t, {"wp": "40u", "wn": "20u"}, sup=hq)
-        g("INVH", [g("INVH", [o], None, sup=hq)], c, {"wp": "40u", "wn": "20u"}, sup=hq)
-        for b in range(8):
+        # DQS output: toggles with the DLL clock in the data window, driven low (DQS_C high) in the
+        # preamble / postamble, off otherwise
+        dqsoeb = inv("DQSOE")
+        for pin, dv in ((t, and2("DLLCLK_R", "OE")), (c, nand2("DLLCLK_R", "OE"))):
+            puh = lsup(nand2(dv, "DQSOE"), "VPERI", "VDDQ", tag="ls:clock")
+            pdh = lsup(nor2(dv, dqsoeb), "VPERI", "VDDQ", tag="ls:clock")
+            mos(i_("MQP"), pin, puh, "VDDQ", "VDDQ", "pch_svt", "40u", "0.05u")
+            mos(i_("MQN"), pin, pdh, "VSSQ", "VSSQ", "nch_svt", "20u", "0.05u")
+        for b in range(LW):
             k = 8 * l + b
             X(f"XDQ{k}", "DQSLICE", [f"DQ<{k}>", "VREFDQ", RXB, dqsi, dqsib, wal, walb, pin0, pin0b, pin1, pin1b, pout,
-                                     s0, s1, swp, "DLLCLK_R", "DLLCLK_F", "OE", oeb, "ODTEN", "DODT", gw, gwb, gwh, gwhb,
+                                     *rsel, *fsel, "DLLCLK_R", "DLLCLK_F", "OE", oeb, "ODTEN", "DODT", gw, gwb, gwh, gwhb,
                                      "WLVL", wlq, "MPREN", "ODS<0>"] + bus("RTTN", 3) + bus("RTTW", 2) + ["RSTB"]
               + bus("PCODE", 5) + bus("NCODE", 5) + [f"GIO<{8 * k + j}>" for j in range(7, -1, -1)]
               + ["VDDQ", "VSSQ", "VPERI", "VSS"])
@@ -1342,7 +1369,7 @@ def peri():
     pins = (["CK_T", "CK_C", "CKE", "CS_N", "RAS_N", "CAS_N", "WE_N", "ODT", "RESET_N", "ZQ"] + bus("A", NA) + bus("BA", 3)
             + bus("DQ", IO) + dqs)
     sub("PERI", pins + ["VREFCA", "VREFDQ", "PWRUP"] + BANK_IN + bus("BSEL", 8) + bus("APP", 8) + bus("RA", RB) + bus("CA", CB - 3, 3)
-        + fa + bus("TRIM", 3) + bus("GIO", G) + bus("GDM", 8 * NLANE) + (["VBN"] if RXB == "VBN" else [])
+        + fa + bus("TRIM", 3) + bus("GIO", GC) + bus("GDM", GDMC) + (["VBN"] if RXB == "VBN" else [])
         + ["VDD", "VDDQ", "VSSQ", "VPERI", "VSS"], note="peripheral circuits")
     if RXB == "RXEN":
         buf(buf("PWRUP"), "RXEN", strong=True)
@@ -1363,13 +1390,23 @@ def peri():
     X("XTM", "TMRS", ["MRSP", "BADEC<4>", "RSTB"] + bus("AQ", NA) + bus("TM", NTM) + ["VPERI", "VSS"])
     X("XADR", "ADDR", bus("A", NA) + bus("BA", 3) + ["VREFCA", RXB, br["A"], "RSTB", "RDP", "WRP", "REFM"] + bus("RCNT", RB)
       + bus("PASRM", 8) + bus("AQ", NA) + bus("BADEC", 8) + bus("BSEL", 8) + bus("RA", RB) + bus("CA", CB - 3, 3) + bus("CAB", 3)
-      + ["VDDQ", "VSSQ", "VPERI", "VSS"])
+      + (["CA11L"] if IO == 4 else []) + ["VDDQ", "VSSQ", "VPERI", "VSS"])
     X("XZQ", "ZQCAL", ["ZQ", br["Z"], "ZQCP", "ZQL", "RSTB"] + bus("PCODE", 5) + bus("NCODE", 5) + ["VDDQ", "VSSQ", "VPERI", "VSS"])
     X("XFUS", "FUSEBOX", ["PWRUP"] + fa + bus("TRIM", 3) + ["VPERI", "VSS"])
-    X("XDQ", "DQBLK", bus("DQ", IO) + dqs + ["VREFDQ", RXB, br["D"], "DLLCLK_R", "DLLCLK_F", "OE", "ODTEN", "DODT",
+    gq, gm = ("GIOX", "GDMX") if IO == 4 else ("GIO", "GDM")
+    if IO == 4:  # column select switches: DQ-side GIO to one half of the core GIO; the other half's writes masked
+        h1 = buf("CA11L", "CAH1", strong=True)
+        h0 = inv(h1, "CAH0")
+        for j in range(G):
+            tg(f"GIOX<{j}>", f"GIO<{j}>", h0, h1)
+            tg(f"GIOX<{j}>", f"GIO<{j + G}>", h1, h0)
+        for k in range(8):
+            or2(f"GDMX<{k}>", h1, f"GDM<{k}>")
+            or2(f"GDMX<{k}>", h0, f"GDM<{k + 8}>")
+    X("XDQ", "DQBLK", bus("DQ", IO) + dqs + ["VREFDQ", RXB, br["D"], "DLLCLK_R", "DLLCLK_F", "OE", "DQSOE", "ODTEN", "DODT",
                                               "WALIGN", "DQSEN", "PINP", "WLVL", "MPREN", "BC4", "RBT", "TDQSEN"]
       + bus("RTTN", 3) + bus("RTTW", 2) + bus("ODS", 2) + bus("CAB", 3) + ["RSTB"] + bus("PCODE", 5) + bus("NCODE", 5)
-      + bus("GIO", G) + bus("GDM", 8 * NLANE) + ["VDDQ", "VSSQ", "VPERI", "VSS"])
+      + bus(gq, G) + bus(gm, 8 * NLANE) + ["VDDQ", "VSSQ", "VPERI", "VSS"])
     for p in ("VREFCA", "VREFDQ"):
         esd(p)
     dcap(16)
@@ -1478,10 +1515,10 @@ def chip():
     X("XPWR", "PWRGEN", ["VDD", "VSS", "VDDQ", "VSSQ"] + bus("TRIM", 3)
       + ["VPERI", "VCORE", "VPP", "VBB", "VBLP", "VCP", "VREFI", "VBGR", "VBN", "VBP", "PWRUP"])
     X("XPERI", "PERI", pins + ["VREFCA", "VREFDQ", "PWRUP"] + BANK_IN + bus("BSEL", 8) + bus("APP", 8) + bus("RA", RB) + bus("CA", CB - 3, 3)
-      + fa + bus("TRIM", 3) + bus("GIO", G) + bus("GDM", 8 * NLANE) + (["VBN"] if RXB == "VBN" else [])
+      + fa + bus("TRIM", 3) + bus("GIO", GC) + bus("GDM", GDMC) + (["VBN"] if RXB == "VBN" else [])
       + ["VDD", "VDDQ", "VSSQ", "VPERI", "VSS"])
-    X("XCORE", "CORE", BANK_IN + bus("RA", RB) + bus("CA", CB - 3, 3) + bus("BSEL", 8) + bus("APP", 8) + fa + bus("GIO", G)
-      + bus("GDM", 8 * NLANE) + ["VPERI", "VCORE", "VPP", "VSS"])
+    X("XCORE", "CORE", BANK_IN + bus("RA", RB) + bus("CA", CB - 3, 3) + bus("BSEL", 8) + bus("APP", 8) + fa + bus("GIO", GC)
+      + bus("GDM", GDMC) + ["VPERI", "VCORE", "VPP", "VSS"])
 
 
 # ------------------------------------------------------------------ build
