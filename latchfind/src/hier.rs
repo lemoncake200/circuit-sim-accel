@@ -284,6 +284,11 @@ struct CellResult {
     /// Where a clock stops here without reaching a latch ([`crate::analysis::clock_ends`]):
     /// (local net, root, steps from a root net of this level, reason).
     ends: Vec<(Name, Option<RootRef>, u32, crate::analysis::EndInfo)>,
+    /// Supplies of unknown level a result here depends on ([`crate::rails::rail_needs`]):
+    /// (supply, reason, at, by), local net names.
+    rails: Vec<(Name, crate::rails::Need, Name, Name)>,
+    /// `rails` here or below (instances without any are not walked).
+    any_rail: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -505,6 +510,9 @@ enum Sink<'x> {
     },
     Roots {
         out: &'x mut Vec<(String, String, Vec<String>)>,
+    },
+    Rails {
+        out: &'x mut crate::rails::Asks,
     },
 }
 
@@ -2368,12 +2376,17 @@ impl<'a> Hier<'a> {
             let closed: Vec<String> = f.closed.iter().map(|&i| format!("{}({})", f.instances[i].path, f.instances[i].master)).collect();
             format!("closed children: {}\n{}", closed.join(" "), rep.render(ckt))
         });
+        let rails: Vec<(Name, crate::rails::Need, Name, Name)> =
+            crate::rails::rail_needs(ckt, rep, &recs).into_iter().map(|r| (nm(r.rail), r.need, nm(r.at), nm(r.by))).collect();
+        let any_rail = !rails.is_empty() || out_boxes.iter().any(|b| self.results[b.result].any_rail);
         let ends = crate::analysis::clock_ends(ckt, rep)
             .into_iter()
             .map(|e| (nm(e.net), rref_opt(Some(e.root)), e.depth, crate::analysis::EndInfo::of(ckt, &e)))
             .collect();
         CellResult {
             ends,
+            rails,
+            any_rail,
             master: master.unwrap_or("").to_string(),
             port_names: f.top_ports.iter().map(|&n| nm(n)).collect(),
             latches,
@@ -2547,6 +2560,16 @@ impl<'a> Hier<'a> {
         out
     }
 
+    /// Supplies of unknown level that a clock / pulse / latch result depends
+    /// on, over the instance tree (full net names, as in a flat run).
+    pub fn rail_asks(&self) -> crate::rails::Asks {
+        let ports: FxHashMap<String, (String, Vec<String>, bool, Vec<String>)> = FxHashMap::default();
+        let mut out = crate::rails::Asks::default();
+        let mut sink = Sink::Rails { out: &mut out };
+        let _ = self.emit(self.top, "", &ports, &self.top_roots, &mut sink);
+        out
+    }
+
     fn emit(
         &self,
         rid: usize,
@@ -2594,6 +2617,11 @@ impl<'a> Hier<'a> {
                 }
                 line.push_str(&format!(",\"review\":{}}}", list(&d.review)));
                 out.push((full, line, d.review.clone()));
+            }
+        }
+        if let Sink::Rails { out } = sink {
+            for (rail, need, at, by) in &r.rails {
+                out.add(map(rail), *need, map(at), map(by));
             }
         }
         let latches: &[HLatch] = if matches!(sink, Sink::Latches { .. }) { &r.latches } else { &[] };
@@ -2666,6 +2694,7 @@ impl<'a> Hier<'a> {
             let walk = match sink {
                 Sink::Latches { .. } => child.any_latch,
                 Sink::Roots { .. } => child.any_derived,
+                Sink::Rails { .. } => child.any_rail,
             };
             if !walk {
                 continue;

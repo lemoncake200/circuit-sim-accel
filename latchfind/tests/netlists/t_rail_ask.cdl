@@ -1,0 +1,37 @@
+* Which supplies of unknown level are asked (only those a result depends on):
+* - VB : tail of the clock receiver: CK stops there unless its level is given
+* - VREF: reference device of a clocked comparator (a latch of CK, unknown_rail)
+* - VBX : bias of an amplifier on a data input: no clock or latch depends on it,
+*         so it is never asked
+.SUBCKT RXA INP INN Y VDD VSS VBIAS
+MP1 m m VDD VDD pch W=2u L=0.1u
+MP2 o m VDD VDD pch W=2u L=0.1u
+MN1 m INP t VSS nch W=2u L=0.1u
+MN2 o INN t VSS nch W=2u L=0.1u
+MNT t VBIAS VSS VSS nch W=2u L=0.2u
+XO o Y VDD VSS INV
+.ENDS
+.SUBCKT SACMP CK INP INN OP ON VDD VSS
+MN0 t CK VSS VSS nch W=2u L=0.1u
+MN1 xa INP t VSS nch W=2u L=0.1u
+MN2 xb INN t VSS nch W=2u L=0.1u
+MN3 ON OP xa VSS nch W=1u L=0.05u
+MN4 OP ON xb VSS nch W=1u L=0.05u
+MP0 ON OP VDD VDD pch W=1u L=0.05u
+MP1 OP ON VDD VDD pch W=1u L=0.05u
+MP2 ON CK VDD VDD pch W=0.5u L=0.05u
+MP3 OP CK VDD VDD pch W=0.5u L=0.05u
+MP4 xa CK VDD VDD pch W=0.5u L=0.05u
+MP5 xb CK VDD VDD pch W=0.5u L=0.05u
+.ENDS
+.SUBCKT TOP CK D D2 Q Q2 CP CN VB VBX VDD VSS
+XC CK ckb VDD VSS INV
+XR CK ckb ick VDD VSS VB RXA
+XI ick ickb VDD VSS INV
+XL D Q ick ickb VDD VSS TGLAT
+R0 VDD VREF 10k
+R1 VREF VSS 10k
+XS CK D VREF CP CN VDD VSS SACMP
+XA D2 VREF q2a VDD VSS VBX RXA
+XB q2a Q2 VDD VSS INV
+.ENDS

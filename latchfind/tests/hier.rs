@@ -404,3 +404,42 @@ fn rail_rule_on_gate_only_supply() {
     assert!(!latch("rail_high = VBIAS"));
     assert!(!latch("rail_high = VB\nrail_low = VB"));
 }
+
+/// Supplies of unknown level asked from the user: flat and `--hier` (full names).
+fn rail_asks(case: &str, rules: &str) -> (Vec<String>, Vec<String>) {
+    let cfg = models_parse(rules).unwrap();
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
+    let texts = vec![
+        std::fs::read_to_string(format!("{dir}cells.cdl")).unwrap(),
+        std::fs::read_to_string(format!("{dir}{case}.cdl")).unwrap(),
+    ];
+    let clocks = vec!["CK".to_string()];
+    let lib = cdl::parse_all(&texts, &cfg).unwrap();
+    let ckt = Circuit::build(lib.flatten(Some("TOP"), &cfg).unwrap(), &cfg);
+    // VBX (no clock, no latch) is of unknown level too: it is simply not asked
+    assert!(ckt.unknown_rail_gates.iter().any(|&n| ckt.flat.name(n) == "VBX"));
+    let rep = analyze(&ckt, &clocks).unwrap();
+    let needs = latchfind::rails::rail_needs(&ckt, &rep, &latches::latches(&ckt, &rep, false));
+    let flat = latchfind::rails::Asks::of_circuit(&ckt, &needs);
+    let mut cache = CccCache::default();
+    let h = Hier::run(&lib, Some("TOP"), &cfg, &clocks, &mut cache, &mut ConeState::default(), false, false).unwrap();
+    let hier = h.rail_asks();
+    let names = |a: &latchfind::rails::Asks| a.by_rail.iter().map(|(k, v)| format!("{k}:{}", v.1.name())).collect::<Vec<_>>();
+    (names(&flat), names(&hier))
+}
+
+/// Only supplies of unknown level that a clock or latch result depends on are
+/// asked: the clock receiver's tail (the clock stops there) and a clocked
+/// comparator's reference (its latch), not a bias no clock reaches. A given
+/// level removes the question; flat and `--hier` ask the same.
+#[test]
+fn rail_asked_only_where_a_result_depends_on_it() {
+    let (f, h) = rail_asks("t_rail_ask", "");
+    assert_eq!(f, ["VB:clock", "VREF:latch"]);
+    assert_eq!(h, f);
+    let (f, h) = rail_asks("t_rail_ask", "rail_high = VB");
+    assert_eq!(f, ["VREF:latch"]);
+    assert_eq!(h, f);
+    let (f, h) = rail_asks("t_rail_ask", "rail_high = VB|VREF");
+    assert!(f.is_empty() && h.is_empty(), "{f:?} {h:?}");
+}

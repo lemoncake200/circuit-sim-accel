@@ -328,7 +328,7 @@ simulation을 loop마다 약 0.1 s 하고 같은 PERI 층을 여는 단계마다
 
 1. **CK 입력 수신기에서 clock이 멈춤 → 칩 전체에서 latch 0개.** tail gate가 bias rail(VBN)이면 VBN의 high/low를 정할
    source / bulk 쓰임이 없어 값 모름이 됩니다(R2). 크기 비교는 없앴으므로 tail을 enable 신호로 만든 `--rx-tail enable`은
-   통과합니다. 도구가 값을 추측하지 않고, 경고에 나온 net을 rules 파일의 `rail_high` / `rail_low`로 지정합니다
+   통과합니다. 도구가 값을 추측하지 않고, `[rail]` 줄에 나온 net(clock / latch 결과가 그 값에 달린 supply만, 2026-12-06부터)을 rules 파일의 `rail_high` / `rail_low`로 지정합니다
    (2026-12-04 사용자 결정). `rail_high = VBN|VZQREF`로 기본형 64 Mb / 512 Mb와 enable형 64 Mb 모두 must-find 놓침 0,
    must-not 0 (`--hier`).
 2. **tie cell(TIEH / TIEL: gate와 drain을 묶은 MOS)을 발진 loop로 읽음.** 출력이 값 모름이 되어 DLL delay line을 지난
