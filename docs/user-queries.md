@@ -75,13 +75,14 @@ XL1 D QB G GB VDD VSS TGLAT
 - **배경**: 원래 이름이 `supply =`에 맞는 net은 모두 supply (R1). high / low는 R2: `rail_high` / `rail_low` regex가 먼저,
   없으면 MOS bulk / source 쓰임새. gate에만 쓰인 bias / 기준 전압은 값 모름이라 그 MOS는 X: 지나는 clock이 멈추거나
   위상 모름, 그 loop의 latch는 `unknown_rail`.
-- **지금**: 도구는 추측하지 않고 `supply net(s) are used by MOS, but ...` 경고 한 줄에 이름을 나열. 사람이 rules에
-  `rail_high = VBN|VREF.*`처럼 씀.
+- **지금**: 도구는 추측하지 않고, clock / pulse / latch 결과가 그 값에 달린 supply만 stderr `[rail]` 줄에 나열
+  (`[clock]`: clock이 그 MOS가 있는 CCC에서 X로 멈춤, `[latch]`: latch storage CCC에 그 MOS). clock과 무관한 supply는
+  묻지 않음. 사람이 rules에 `rail_high = VBN|VREF.*`처럼 쓰고 다시 돌리면 clock 경로 뒤쪽 supply가 새로 나올 수 있음.
 - **선택지**:
   - A. 지금대로 rules에 regex로 씀.
   - B. net 이름과 값의 목록 파일을 읽음 (어떤 자료에서 뽑을 수 있는지 `X:`에).
   - C. 기타.
-- **물을 때**: 위 경고가 나올 때. LLM은 값을 추측해 rules에 넣지 않고, 나열된 이름마다 high / low / 모름을 사용자에게
+- **물을 때**: `[rail]` 줄이 나올 때. LLM은 값을 추측해 rules에 넣지 않고, 나열된 이름마다 high / low / 모름을 사용자에게
   물어서 씀. 이 질문(방법)은 그와 따로 한 번 물음.
 
 ## Q5. 규칙상 찾지 못하는 회로가 실제로 쓰이는지

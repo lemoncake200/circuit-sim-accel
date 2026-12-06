@@ -152,9 +152,8 @@ fn main() {
         if timing {
             st.print_timing();
         }
-        let urg: Vec<String> = st.unknown_rail_gates.iter().cloned().collect();
-        if let Some(w) = latchfind::circuit::unknown_rail_warning(&urg) {
-            eprintln!("[hier] warning: {w}");
+        if let Some(w) = h.rail_asks().render(!st.unknown_rail_gates.is_empty()) {
+            eprint!("{w}");
         }
         if !st.unconverged_cells.is_empty() {
             eprintln!(
@@ -235,9 +234,11 @@ fn main() {
         lap("analyze", &mut t);
         (ckt, rep)
     };
-    let urg: Vec<String> = ckt.unknown_rail_gates.iter().map(|&n| ckt.flat.name(n).to_string()).collect();
-    if let Some(w) = latchfind::circuit::unknown_rail_warning(&urg) {
-        eprintln!("[netlist] warning: {w}");
+    if !ckt.unknown_rail_gates.is_empty() {
+        let needs = latchfind::rails::rail_needs(&ckt, &rep, &latches::latches(&ckt, &rep, false));
+        if let Some(w) = latchfind::rails::Asks::of_circuit(&ckt, &needs).render(true) {
+            eprint!("{w}");
+        }
     }
     warn_free_osc(rep.free_oscillators().iter().map(|l| l.iter().map(|&n| ckt.flat.name(n).to_string()).collect()).collect());
     if ends_max > 0 {

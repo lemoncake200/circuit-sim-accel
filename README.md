@@ -99,6 +99,16 @@ rail_high = VBN|VREF.*             # supply의 high / low를 직접 지정 (원�
 rail_low  = VBBN                   # 둘 다 맞으면 값 모름
 ```
 
+- `rail_high` / `rail_low`: 값(high / low)을 R2로 정하지 못하는 supply가 많아도 모두 물을 필요는 없습니다. 도구는
+  **결과가 그 값에 달린 supply만** stderr의 `[rail]` 줄에 나열합니다 (latchfind / pulsefind, flat / `--hier` 같음).
+  - `[clock]`: clock-like net(clock 또는 pulse)이 그 supply가 gate에 닿는 MOS가 있는 CCC에 들어가는데, 그 CCC의 출력 중
+    clock-like가 아니고 storage도 아닌 net이 표에서 X인 곳이 있음. 즉 supply 값에 따라 clock이 지나갈 수도 멈출 수도 있음.
+  - `[latch]`: 보고된(clock 있는) latch의 storage CCC에 그 supply가 gate에 닿는 MOS가 있음 (review `unknown_rail`).
+  - clock이 닿지 않는 곳의 bias / 기준 전압은 값을 몰라도 결과가 같으므로 묻지 않습니다. 값을 추측하지는 않습니다.
+  - clock이 앞에서 멈추면 그 뒤는 볼 수 없으므로, 나열된 값을 넣고 다시 돌리면 clock 경로 뒤쪽의 supply가 새로 나올 수 있습니다.
+    합성 DDR3 64 Mb(`--rx-tail bias`): 처음 `VBN` 1개(CK / DQS 수신기 tail) → `rail_high = VBN` 후 `VREFDQ`(DQ 입력
+    수신기, 출력 serializer 때문에 DQ pad가 clock-like) / `XPERI/XZQ/VZQREF`(ZQ 비교기 latch) → 셋 다 주면 질문 없음.
+    전에는 칩 전체에서 값 모름인 supply 16개를 모두 나열했습니다.
 - `blackbox`: 내용을 보지 않고 port끼리 도달 관계만 남깁니다. amsplan의 영역 탐색도 여기서 멈춥니다.
 - `cell 이름 = ...`: 정의가 없거나 믿을 수 없는 cell이 무엇인지 사용자가 직접 씁니다. 도구가 정해 둔 모양은 없고 셋 중 하나입니다
   (2026-12-05 사용자 결정).
@@ -301,7 +311,7 @@ pulsefind는 `from_data_net`, `size_limited`, `unclassified_odd_loop`, `free_osc
 | --- | --- | --- |
 | 크기(ratio)로 동작하는 회로: keeper를 이기는 write, ratioed one-shot, Schmitt trigger | 싸움은 X(R3). latch는 찾지만 위상(`transparent_when`)은 모름. ratio로 pulse를 만드는 one-shot은 pulse가 나오지 않아 뒤 latch를 놓침. 지연 경로의 Schmitt는 극성을 몰라 pulse로 보지 않음 (latch는 CK의 latch로 찾음) | redteam `bus_holder`, `gio_bus_keeper`, `oneshot_xor_reset`, `schmitt_delay_chop`, 테스트 `jam_latch_without_sizes` |
 | capacitor 결합 (AC coupling, RC 미분기 pulse) | capacitor 무시(R3): pulse를 찾지 못하고 그 latch도 놓침 | redteam `rc_differentiator` |
-| gate에만 쓰인 supply (VBIAS / VREF / VCTRL), bulk 없이 PMOS와 NMOS source에 모두 쓰인 supply | R2: 값 모름. 그 MOS는 X라 지나는 clock / pulse가 멈추거나 위상 모름. 경고에 나열 (`rail_high` / `rail_low`로 지정). 그 소자를 지나는 loop는 `unknown_rail` latch 후보로 남음 (2026-12-05) | redteam `diff_receiver`, `diff_ring_vco`, `dcc_integrator` (`cml_divider`는 2026-12-05부터 통과) |
+| gate에만 쓰인 supply (VBIAS / VREF / VCTRL), bulk 없이 PMOS와 NMOS source에 모두 쓰인 supply | R2: 값 모름. 그 MOS는 X라 지나는 clock / pulse가 멈추거나 위상 모름. clock / pulse / latch 결과가 그 값에 달린 supply만 `[rail]` 줄에 나열 (`rail_high` / `rail_low`로 지정, 아래 참고). 그 소자를 지나는 loop는 `unknown_rail` latch 후보로 남음 (2026-12-05) | redteam `diff_receiver`, `diff_ring_vco`, `dcc_integrator` (`cml_divider`는 2026-12-05부터 통과) |
 | 원래 이름이 `supply =`에 맞는 신호 (`VCTRL`, cell 안에서 만든 `vn`) | 예외 없이 supply라 그 net을 지나는 clock / data는 끊김. cell port 이름(`VOUT`)만 맞는 net은 원래 이름(`dq`)을 따라 신호 | redteam `lowercase_v_internal`, `port_named_vout`(통과) |
 | 원래 이름이 `supply =`에 맞지 않는 ground / power (TOP `GND`가 cell port `VSS`에 연결) | 신호로 읽음. bulk에 쓰이면 경고에 나오므로 `supply =`에 추가 | redteam `ground_named_gnd` |
 | 입력 14개 초과 CCC (넓은 pass mux, bit line에 cell이 여러 개 붙은 sense amp) | R8: loop를 시뮬레이션하지 않음. cross-coupled 쌍은 `opaque_ccc`, loop는 `undecided_loop` 후보. 쌍이 아닌 저장 구조는 놓침 | redteam `mux16_into_latch`, `blsa_8cells` |

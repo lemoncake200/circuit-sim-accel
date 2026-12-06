@@ -76,11 +76,13 @@ fn main() {
     }
     let flat = lib.flatten(top.as_deref(), &cfg).unwrap_or_else(|e| panic!("{e}"));
     let ckt = Circuit::build(flat, &cfg);
-    let urg: Vec<String> = ckt.unknown_rail_gates.iter().map(|&n| ckt.flat.name(n).to_string()).collect();
-    if let Some(w) = latchfind::circuit::unknown_rail_warning(&urg) {
-        eprintln!("[netlist] warning: {w}");
-    }
     let out = run(&ckt, &clocks, opt).unwrap_or_else(|e| panic!("{e}"));
+    if !ckt.unknown_rail_gates.is_empty() {
+        let needs = latchfind::rails::rail_needs(&ckt, &out.report, &latchfind::latches::latches(&ckt, &out.report, false));
+        if let Some(w) = latchfind::rails::Asks::of_circuit(&ckt, &needs).render(true) {
+            eprint!("{w}");
+        }
+    }
     if out.data_skipped > 0 {
         eprintln!(
             "[pulsefind] warning: data-stem pulse search stopped at --data-budget {} ({} data stems skipped); pulses made from data (ATD) may be missing. Raise --data-budget (0 = no limit) to search all",
@@ -265,9 +267,8 @@ fn run_hier(lib: &cdl::Library, t0: std::time::Instant, top: Option<&str>, cfg: 
     let mut out = std::io::BufWriter::new(so.lock());
     let st = pulsefind::hier::run(lib, top, cfg, clocks, opt, open_all, all, &mut out).unwrap_or_else(|e| panic!("{e}"));
     let _ = out.flush();
-    let urg: Vec<String> = st.hier.unknown_rail_gates.iter().cloned().collect();
-    if let Some(w) = latchfind::circuit::unknown_rail_warning(&urg) {
-        eprintln!("[hier] warning: {w}");
+    if let Some(w) = st.rails.render(!st.hier.unknown_rail_gates.is_empty()) {
+        eprint!("{w}");
     }
     if timing {
         eprintln!(

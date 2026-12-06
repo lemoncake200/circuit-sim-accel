@@ -144,12 +144,11 @@ fn v_net_is_always_a_supply() {
     // gates (here a VCO control net). The same PLL with a non-V* control net
     // is `t_pll_fb`.
     // Used only on gates (and an RC node), its level is unknown: the starved
-    // VCO devices are not guessed on or off, and VCTRL is listed for a warning.
+    // VCO devices are not guessed on or off, and VCTRL is asked only if a clock or latch result depends on it (`rails`).
     let (c, _) = run("t_pll_vctrl", &["CK"]);
     let v = c.flat.net("VCTRL").unwrap();
     assert!(c.flat.is_supply[v as usize]);
     assert_eq!(c.unknown_rail_gates, vec![v]);
-    assert!(latchfind::circuit::unknown_rail_warning(&["VCTRL".into()]).unwrap().contains("VCTRL"));
 }
 
 #[test]

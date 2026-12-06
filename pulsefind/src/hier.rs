@@ -198,6 +198,8 @@ pub struct RunStats {
     /// `--profile` lines (see `latchfind::hier::Hier::write_profile`), when
     /// `latchfind::hier::PROFILE` was set.
     pub profile: Vec<u8>,
+    /// Supplies of unknown level a result depends on (`latchfind::rails`).
+    pub rails: latchfind::rails::Asks,
 }
 
 /// Run the hierarchical analysis and write JSONL: one `root` record per TOP clock,
@@ -248,7 +250,7 @@ pub fn run(
     if h.profile {
         h.write_profile(&mut profile).map_err(io)?;
     }
-    let st = RunStats { latches, roots_shown: shown, root_instances: roots.len(), hier: h.stats.clone(), data_used, data_limited, profile };
+    let st = RunStats { latches, roots_shown: shown, root_instances: roots.len(), hier: h.stats.clone(), data_used, data_limited, profile, rails: h.rail_asks() };
     // skip freeing per-cell results of a big run
     std::mem::forget(h);
     Ok(st)

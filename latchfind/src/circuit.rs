@@ -116,22 +116,6 @@ pub struct Circuit {
     pub hint_analog: Vec<bool>,
 }
 
-/// Warning text for supplies on MOS gates with an undecided rail value.
-pub fn unknown_rail_warning(names: &[String]) -> Option<String> {
-    if names.is_empty() {
-        return None;
-    }
-    let ex: Vec<&str> = names.iter().take(10).map(String::as_str).collect();
-    Some(format!(
-        "{} supply net(s) are used by MOS, but neither their MOS bulks nor their MOS sources say whether \
-         they are high or low (only gates, or both PMOS and NMOS): those devices are read as unknown (X), so a clock or \
-         pulse through them may stop (a rail_high / rail_low rule gives the level): {}{}",
-        names.len(),
-        ex.join(", "),
-        if names.len() > ex.len() { ", ..." } else { "" }
-    ))
-}
-
 #[derive(Debug, Default, Clone)]
 pub struct TypingStats {
     pub mos: usize,
@@ -229,7 +213,8 @@ impl Circuit {
             })
             .collect();
         // supplies on a MOS whose level no bulk use decides: those devices stay
-        // unknown (never guessed on or off); reported as a warning
+        // unknown (never guessed on or off); asked only where a result depends
+        // on them (`crate::rails`)
         let mut unknown_rail_gates: Vec<u32> = mos
             .iter()
             .flat_map(|&d| devs[d].pins[..3].iter().copied())
