@@ -51,13 +51,15 @@ jobs:
           key: backend-v2-${{ hashFiles('ci/env.sh', '**/Cargo.lock', '**/Cargo.toml') }}
           restore-keys: backend-v2-
       - run: ci/crates.sh backend
-      - name: Synthetic DDR3 chip (small), latches against its truth file
+      - name: Synthetic DDR3 chip (small), latchfind / pulsefind against its truth file
         run: |
           d=$(mktemp -d)
           python3 latchfind/benches/gen_ddr3.py --out $d/c --rows 64 --mat-bl 16 --mat-wl 64
           latchfind/target/debug/latchfind $d/c.cdl --config $d/c.rules --top CHIP \
             --clock CK_T:CK_C --clock DQS_T:DQS_C --hier --latches $d/c.jsonl
-          python3 latchfind/benches/check_truth.py $d/c.truth.json --latches $d/c.jsonl --strict
+          pulsefind/target/debug/pulsefind $d/c.cdl --config $d/c.rules --top CHIP \
+            --clock CK_T:CK_C --clock DQS_T:DQS_C --hier > $d/p.jsonl
+          python3 latchfind/benches/check_truth.py $d/c.truth.json --latches $d/c.jsonl --pulses $d/p.jsonl --strict
       - name: SKILL static checks, Virtuoso flow scripts (no Virtuoso)
         run: skillview/tests/flow.sh target/debug
 

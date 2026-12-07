@@ -67,10 +67,12 @@ supply와 rail 값(R1, R2)은 `--hier`도 cell 밖 연결까지 합친 전체 ne
 6. Loop 시뮬레이션(R5, R6): clock이 들어가는 loop마다 root별로 clock 입력을 함께, loop 상태가 반복될 때까지(최대 256주기) 움직이고
    나머지 입력은 모든 값(12개까지). 초기값은 모두 0, 모두 1, 그리고 고정 입력 하나를 반대 값으로 두었을 때 끝난 상태(reset 해제:
    reset으로 한 단만 1이 되는 one-hot pointer ring). 반복 구간에서 반주기마다 바뀌면 따라감, 2주기 이상으로 반복하면 주기와 상관없이
-   분주기(`DIVn`, FIFO pointer 포함), X나 256주기 안에 반복하지 않음은 입력이
+   분주기(`DIVn`, FIFO pointer 포함), X는 입력이
    clock뿐일 때만 따라감(위상 모름). 입력이 clock뿐이고 따라가면 pass 단, 안정되지 않으면 발진기 경고, 시뮬레이션하지 못하면(R8)
-   root를 위상 모름으로 넘기고 `undecided_loop`. loop 하나의 시뮬레이션 전체(모든 고정 입력 조합과 시작 상태를 합친 반주기 수)는
-   2^20까지이고, 넘으면 그 loop의 net은 반복하지 않는 run과 같이 X(위상 모름)로 봅니다.
+   root를 위상 모름으로 넘기고 `undecided_loop`. 256주기 안에 반복하지 않거나 loop 하나의 시뮬레이션 전체(모든 고정 입력 조합과
+   시작 상태를 합친 반주기 수)가 2^20을 넘어 run을 멈춘 net도 같습니다: 입력과 상관없이 root를 위상 모름으로 넘기고 `undecided_loop`
+   (2026-12-07 전에는 입력이 clock뿐이 아니면 clock이 거기서 멈췄음. 테스트 `long_period_loop_keeps_its_clock`, 9-bit LFSR).
+   clock이 loop를 지나는 고정점 반복이 256번 뒤에도 바뀌고 있으면 `[warn]` 줄을 냅니다.
    결과는 loop 모양(gate 묶음의 진리표, 배선, clock 위상) 기준으로 실행 내내 캐시합니다(`analysis::SimCache`): `--hier`에서 같은
    cell을 round마다, 인스턴스마다, clock context마다 다시 분석해도 같은 loop는 한 번만 시뮬레이션합니다.
    어느 run에서든 분주가 보이면 그 loop는 분주기로 정해지고 나머지 고정 입력 조합은 돌리지 않습니다(분주기 loop는 다른 결과를 쓰지
@@ -388,7 +390,7 @@ simulation을 loop마다 약 0.1 s 하고 같은 PERI 층을 여는 단계마다
 | 큰 cell에서 loop simulation 시간 | 모든 master가 소자 256개 이하이고 loop가 작은 std cell 안에만 있어 서로 다른 simulation이 100개 정도 | DLL을 transistor 수준 한 층으로 풀어 씀(`--custom`, gate cell을 한 층에 녹임) |
 | "not settled" (변화 0) | 두 root의 clock이 cell 사슬을 지나는 곳이 없었음 | write leveling monitor clock: CK / DQS를 고른 clock이 지연 cell 사슬(`--wl-chain`)을 지나 flop으로 |
 | #96 저항 cell | clock 경로에 정의된 저항 strap cell이 없었음 | CLKGEN에 저항 3개 직렬 cell(`SWRES`)과 그 뒤 MOS cap. 보고된 netlist로는 아직 재현하지 못함 |
-| 공통 | 생성된 rules로 기본 실행이 멈춤(10T 질문, 지금은 VBN `[rail]`)이라 아무도 결과를 보지 않았고, CI에서 돌리지 않았음 | rules에 `rail_high = VBN`을 쓰고, CI가 작은 칩(`--rows 64 --mat-bl 16 --mat-wl 64`)을 `--hier`로 돌려 `check_truth.py --strict`(놓침이나 보고하면 안 되는 latch가 있으면 실패) |
+| 공통 | 생성된 rules로 기본 실행이 멈춤(10T 질문, 지금은 VBN `[rail]`)이라 아무도 결과를 보지 않았고, CI에서 돌리지 않았음 | rules에 `rail_high = VBN`을 쓰고, CI가 작은 칩(`--rows 64 --mat-bl 16 --mat-wl 64`)을 latchfind와 pulsefind `--hier`로 돌려 `check_truth.py --pulses .. --strict`(어느 쪽이든 놓침이나 보고하면 안 되는 latch가 있으면 실패) |
 
 예전 버전으로 확인한 것: `--wptr johnson --wfifo 8`(4단 Johnson)은 #95 이전에서 write FIFO latch 512개를 놓치고 #95부터 찾습니다.
 `--wl-chain`의 지연 cell 사슬은 #97 이전에서 `DLYCH round 8 not settled`를 냅니다(기존 DLL의 `DLY8`도 같았지만 실행이 rail에서

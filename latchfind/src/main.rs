@@ -139,6 +139,7 @@ fn main() {
             );
         }
         warn_free_osc(h.free_oscillators_all().into_iter().map(|(_, l)| l).collect());
+        latchfind::analysis::warn_capped();
         if ends_max > 0 {
             let mut per: Vec<(String, usize, Vec<String>)> = vec![];
             for (root, line) in h.clock_ends_all() {
@@ -241,6 +242,7 @@ fn main() {
         }
     }
     warn_free_osc(rep.free_oscillators().iter().map(|l| l.iter().map(|&n| ckt.flat.name(n).to_string()).collect()).collect());
+    analysis::warn_capped();
     if ends_max > 0 {
         let ends = analysis::clock_ends(&ckt, &rep);
         let mut per: Vec<(String, usize, Vec<String>)> = rep.roots.iter().map(|r| (r.clone(), 0, vec![])).collect();
