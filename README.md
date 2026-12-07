@@ -265,7 +265,7 @@ netlist로 직접 확인, `코드` = 코드만 읽고 판단.
 | R3 소자 | 모든 MOS는 같은 세기의 switch (W / L / 배수 등 크기는 쓰지 않음). 10T 미만 저항은 도선, capacitor는 무시. 값은 0 / 1 / X / Z, 서로 다른 값이 싸우면 X (어느 쪽이 이기는지 정하지 않음). 완전한 static gate 출력에서 나가는 pass 소자는 그 출력에서 끊음 |
 | R4 loop | net graph의 SCC가 loop. 짝수 cycle이 있으면 저장 후보. 홀수 loop가 clock 없이 돌거나 clock을 넣어도 안정되지 않으면 발진기: 경고만 하고 root로 쓰지 않음 (그 net을 `--clock`에 주면 root). 예외(recall 우선): pulsefind는 TOP clock이 닿지 않는 자유 발진기를 `FREEOSCk` root로 쓰고 그 latch에 `free_oscillator` review 코드를 붙임 |
 | R5 clock | `--clock`에서 시작. gate / loop마다 한 root의 clock 입력을 함께 움직이고 나머지 입력을 가능한 모든 값으로 고정했을 때 출력이 0과 1을 오가면 그 root의 clock. 입력이 그 root의 clock뿐이면(아래 `src`) X(싸움, 발진)도 오가는 것으로 봄. clock은 저장 구조에서도 멈추지 않음. `--clock` net은 다른 clock이 같은 net을 구동해도(양방향 pad) 그 root로 고정 |
-| R6 latch | clock이 들어가는 저장 후보 loop가 latch이고 그 clock이 ctrl. loop는 들어오는 clock(같은 loop의 다른 부분에서 오는 것 포함)을 0과 1로 고정했을 때 남는 loop로 더 나눔 (위상 모르는 clock은 inverter / buffer로만 이어진 것끼리 함께 고정). 예외: 입력이 한 root의 clock뿐이고 출력이 같은 주기로 따라가면 pass 단(level shifter, SR pulse 생성기)이라 latch가 아니고 clock이 지나감. 2 / 3 / 4 주기마다 반복하면 분주기: latch이면서 새 root `DIVn`. data = clock 아닌 입력, 없으면 ctrl을 구동하는 gate의 clock 아닌 입력. loop 없는 node가 한 clock 위상에서 떠 있고 다른 위상에서 data를 따르면 동적 latch |
+| R6 latch | clock이 들어가는 저장 후보 loop가 latch이고 그 clock이 ctrl. loop는 들어오는 clock(같은 loop의 다른 부분에서 오는 것 포함)을 0과 1로 고정했을 때 남는 loop로 더 나눔 (위상 모르는 clock은 inverter / buffer로만 이어진 것끼리 함께 고정). 예외: 입력이 한 root의 clock뿐이고 출력이 같은 주기로 따라가면 pass 단(level shifter, SR pulse 생성기)이라 latch가 아니고 clock이 지나감. 2주기 이상으로 반복하면(주기 무관, FIFO pointer ring 포함) 분주기: latch이면서 새 root `DIVn`. data = clock 아닌 입력, 없으면 ctrl을 구동하는 gate의 clock 아닌 입력. loop 없는 node가 한 clock 위상에서 떠 있고 다른 위상에서 data를 따르면 동적 latch |
 | R7 pulse (pulsefind) | 극성이 다른 경로가 다시 만나는 곳(reconvergence), 스스로 reset하는 홀수 loop(one-shot). latch를 제어할 때만 보고 |
 | R8 판정 불가 | 입력 14개 초과 CCC(표를 만들지 않음), 고정 입력 12개 초과 또는 net 64개 초과 loop, black box, X 소자: clock은 위상 모름으로 통과, latch에는 review 코드. X 소자(값 모름 supply가 gate에 닿는 MOS)가 있는 CCC에서는 출력이 0 / 1과 X 사이로 바뀌는 것도 연결로 봄 (그 소자를 지나는 loop가 사라지지 않게, `unknown_rail`) |
 
@@ -315,7 +315,7 @@ pulsefind는 `from_data_net`, `size_limited`, `unclassified_odd_loop`, `free_osc
 | 원래 이름이 `supply =`에 맞는 신호 (`VCTRL`, cell 안에서 만든 `vn`) | 예외 없이 supply라 그 net을 지나는 clock / data는 끊김. cell port 이름(`VOUT`)만 맞는 net은 원래 이름(`dq`)을 따라 신호 | redteam `lowercase_v_internal`, `port_named_vout`(통과) |
 | 원래 이름이 `supply =`에 맞지 않는 ground / power (TOP `GND`가 cell port `VSS`에 연결) | 신호로 읽음. bulk에 쓰이면 경고에 나오므로 `supply =`에 추가 | redteam `ground_named_gnd` |
 | 입력 14개 초과 CCC (넓은 pass mux, bit line에 cell이 여러 개 붙은 sense amp) | R8: loop를 시뮬레이션하지 않음. cross-coupled 쌍은 `opaque_ccc`, loop는 `undecided_loop` 후보. 쌍이 아닌 저장 구조는 놓침 | redteam `mux16_into_latch`, `blsa_8cells` |
-| 5 주기 이상마다 반복하는 분주기 | 분주기(새 root)로 보지 않음. 입력이 clock뿐이면 출력이 위상 모름으로 clock을 이어받고 loop는 pass | 코드 (`simulate_loop`) |
+| 256 주기 안에 상태가 반복되지 않는 loop, reset 하나를 푸는 것보다 복잡한 순서로만 움직이는 loop | 분주기(새 root)로 보지 않음. 입력이 clock뿐이면 출력이 위상 모름으로 clock을 이어받고 loop는 pass (2026-12-07 전에는 5 주기 이상 분주기도 여기 해당) | 코드 (`simulate_loop`) |
 | pulse 폭 | ps가 아니라 단(stage) 수 | pulsefind README |
 | side 입력 6개 초과, side logic CCC 입력 4개 초과인 pulse 경로 | 열거하지 못하고 `size_limited` | pulsefind README |
 
@@ -328,6 +328,7 @@ pulsefind는 `from_data_net`, `size_limited`, `unclassified_odd_loop`, `free_osc
 | 싸움이 있는 latch (jam latch, bus holder, level shifter 뒤 latch) | `ClockedOther`, 위상 모름 | 테스트 `jam_latch_on_cell_keeper`, `jam_latch_without_sizes` |
 | set / reset이 clock이나 pulse로 gate된 SR latch (gated D latch) | `ClockedOther`. ctrl은 gate된 `SN` / `RN`, data는 gate NAND의 data 입력 | 테스트 `pulse_gated_set_reset` |
 | 분주기 flop (D가 자기 QB), Johnson counter | 찾음. `divider: true`, loop가 `DIVn` root | 테스트 `flip_flop_divider_and_derived_clock`, redteam `johnson_quadrature` |
+| FIFO pointer: 긴 Johnson counter, reset으로 한 단만 1인 one-hot ring | 찾음 (2026-12-07). 주기와 상관없이 분주기(`DIVn`)라 pointer 출력이 ctrl인 FIFO latch를 찾음. loop net이 64개 넘으면 전처럼 `undecided_loop`로 위상 모름 clock을 넘김 | 테스트 `pointer_rings_clock_their_fifo_latches` |
 | `--hier`: clock이 닿는 loop가 소자 65,536개 초과 cell을 지남 | 펼치지 않고 stderr에 `boundary_loop` 메모. 그 loop의 latch를 놓칠 수 있음 | 코드 (`LOOP_OPEN_LIMIT`) |
 | `--hier`: 소자 256개 초과 cell과 경계에서 clock이 걸린 CCC가 갈림 | 펼치지 않고 `boundary_ccc` 메모 | 코드 |
 | 자식 cell 안에서 만든 root 이름 | `--hier`는 `XA/XB/DIV3`처럼 instance 경로가 붙어 flat과 다름 | latchfind README |

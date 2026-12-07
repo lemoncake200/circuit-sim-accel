@@ -61,8 +61,10 @@ supply와 rail 값(R1, R2)은 `--hier`도 cell 밖 연결까지 합친 전체 ne
 5. Clock 전파(R5): TOP clock에서 root + phase와 함께. CCC마다 같은 root의 phase를 아는 clock은 함께 바뀌고(CK와 CKB) 다른 입력은 모든 값
    (inverter로 만든 EN / ENB는 상보 유지). root 0과 1에서 다른 값이 되는 출력이 clock입니다. clock마다 `src`를 함께 넘깁니다.
    떠 있을 수 있는 clock net(precharge / domino)은 `dynamic`으로 표시합니다.
-6. Loop 시뮬레이션(R5, R6): clock이 들어가는 loop마다 root별로 clock 입력을 함께 12주기 움직이고 나머지 입력은 모든 값(12개까지),
-   초기값은 모두 0과 모두 1. 마지막 8주기에서 반주기마다 바뀌면 따라감, 2 / 3 / 4 주기 반복이면 분주기(`DIVn`), X나 불규칙은 입력이
+6. Loop 시뮬레이션(R5, R6): clock이 들어가는 loop마다 root별로 clock 입력을 함께, loop 상태가 반복될 때까지(최대 256주기) 움직이고
+   나머지 입력은 모든 값(12개까지). 초기값은 모두 0, 모두 1, 그리고 고정 입력 하나를 반대 값으로 두었을 때 끝난 상태(reset 해제:
+   reset으로 한 단만 1이 되는 one-hot pointer ring). 반복 구간에서 반주기마다 바뀌면 따라감, 2주기 이상으로 반복하면 주기와 상관없이
+   분주기(`DIVn`, FIFO pointer 포함), X나 256주기 안에 반복하지 않음은 입력이
    clock뿐일 때만 따라감(위상 모름). 입력이 clock뿐이고 따라가면 pass 단, 안정되지 않으면 발진기 경고, 시뮬레이션하지 못하면(R8)
    root를 위상 모름으로 넘기고 `undecided_loop`.
 7. Latch 분류(R6): 저장 core에 clock이 들어가면 latch. data가 한 위상에서 저장 net을 정하고 다른 위상에서 loop가 닫히면
