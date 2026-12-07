@@ -88,8 +88,8 @@ fn undefined_resistor_cell_cuts_the_clock_and_is_named() {
 fn analog_buffer_stop_is_named() {
     let ((n, e), (hn, he)) = run(DBUF, "nmos = nch_.*\npmos = pch_.*\n");
     assert_eq!((n, hn), (0, 0));
-    assert_eq!(e, ["CK (0 step(s) from the root): read by gates in XB1 (e.g. XB1/MN1) whose outputs [XB1/x XB1/y] are not clock-like"]);
-    assert_eq!(he, ["CK: XB1/in: read by gates in XB1 (e.g. XB1/MN1) whose outputs [XB1/x XB1/y] are not clock-like [in DBUF]"]);
+    assert_eq!(e, ["CK (0 step(s) from the root): read by gates in XB1 (e.g. XB1/MN1) whose outputs [XB1/x XB1/t XB1/y] are not clock-like"]);
+    assert_eq!(he, ["CK: XB1/in: read by gates in XB1 (e.g. XB1/MN1) whose outputs [XB1/x XB1/t XB1/y] are not clock-like [in DBUF]"]);
 }
 
 #[test]

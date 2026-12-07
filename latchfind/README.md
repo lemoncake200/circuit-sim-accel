@@ -64,6 +64,13 @@ supply와 rail 값(R1, R2)은 `--hier`도 cell 밖 연결까지 합친 전체 ne
 5. Clock 전파(R5): TOP clock에서 root + phase와 함께. CCC마다 같은 root의 phase를 아는 clock은 함께 바뀌고(CK와 CKB) 다른 입력은 모든 값
    (inverter로 만든 EN / ENB는 상보 유지). root 0과 1에서 다른 값이 되는 출력이 clock입니다. clock마다 `src`를 함께 넘깁니다.
    떠 있을 수 있는 clock net(precharge / domino)은 `dynamic`으로 표시합니다.
+   source / drain(R5): 위 평가와 loop 시뮬레이션이 더 바꿀 것이 없으면, 위상을 아는 한 root의 clock이 MOS의 source / drain 한쪽에
+   있을 때 다른 쪽 net도 clock으로 둡니다(gate 값은 보지 않음, 위상은 같게, `src`는 그 net). 평가가 clock을 주지 못한 net에만
+   더합니다: pass 소자가 다른 static gate가 구동하는 net으로 들어가 싸우는 경우(X)가 그 예입니다. 평가가 찾은 clock과 위상은 그대로이고,
+   supply(V*), root, loop net(저장 node)에는 넣지 않으며, R3이 끊은 pass 소자를 거슬러 static gate 출력으로 들어가지 않습니다.
+   channel로만 읽히는 net(gate가 읽지 않는 clock buffer 출력 등)도 CCC 출력으로 두되 logic edge는 만들지 않습니다(`chan_read`).
+   위상 모름 / 여러 root clock은 넘기지 않습니다(평가하지 않은 경로에서 온 것이라 data가 clock처럼 퍼짐: 합성 DDR3의 DQ 수신기,
+   gen_chip의 sense amp → CSL → LIO). 테스트 `tests/channel.rs`.
 6. Loop 시뮬레이션(R5, R6): clock이 들어가는 loop마다 root별로 clock 입력을 함께, loop 상태가 반복될 때까지(최대 256주기) 움직이고
    나머지 입력은 모든 값(12개까지). 초기값은 모두 0, 모두 1, 그리고 고정 입력 하나를 반대 값으로 두었을 때 끝난 상태(reset 해제:
    reset으로 한 단만 1이 되는 one-hot pointer ring). 반복 구간에서 반주기마다 바뀌면 따라감, 2주기 이상으로 반복하면 주기와 상관없이
