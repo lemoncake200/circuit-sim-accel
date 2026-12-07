@@ -88,3 +88,34 @@ XB CKG CKGB VDD VSS INV
 XI DIN DI VDD VSS INV
 XL DI Q CKG CKGB VDD VSS TGLAT
 .ENDS
+
+* M9. A clock and its inverse meeting with equal delays: CK through a
+*     pass gate (one stage, not inverted) and through an inverter (one
+*     stage, inverted) into a NAND: 1 under unit delays (no pulse), but
+*     the real delays differ (a glitch). Its latch is a candidate.
+.SUBCKT GLITCHLAT CK DIN Q VDD VSS
+XA CK A VDD VSS INV
+XT CK B VDD VSS VDD VSS TG
+XN A B G VDD VSS NAND2
+XB G GB VDD VSS INV
+XI DIN DI VDD VSS INV
+XL DI Q G GB VDD VSS TGLAT
+.ENDS
+
+* M10. Address transition detector whose delay line has an enable per
+*     stage (7 side inputs: not enumerated), clocking a latch: the pulse is
+*     not confirmed, the latch is a candidate.
+.SUBCKT WIDEATD CK ADDR E0 E1 E2 E3 E4 E5 E6 DIN Q VDD VSS
+XA ADDR A0 VDD VSS INV
+XD0 A0 E0 D1 VDD VSS NAND2
+XD1 D1 E1 D2 VDD VSS NAND2
+XD2 D2 E2 D3 VDD VSS NAND2
+XD3 D3 E3 D4 VDD VSS NAND2
+XD4 D4 E4 D5 VDD VSS NAND2
+XD5 D5 E5 D6 VDD VSS NAND2
+XD6 D6 E6 D7 VDD VSS NAND2
+XN A0 D7 PB VDD VSS NAND2
+XP PB P VDD VSS INV
+XI DIN DI VDD VSS INV
+XL DI Q P PB VDD VSS TGLAT
+.ENDS

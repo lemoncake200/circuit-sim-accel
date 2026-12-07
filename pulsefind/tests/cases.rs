@@ -313,3 +313,25 @@ fn clean_latch_has_no_review() {
     // the storage node that drives the output inverter
     assert_eq!(names(&c, &o.latches[0].out), ["XL/N2"]);
 }
+
+#[test]
+fn equal_delay_reconvergence_latch_is_a_candidate() {
+    // no pulse under unit delays, but the latch on it is reported with
+    // `possible_glitch` rather than dropped (here the clock already reaches G,
+    // so the root is CK; a GLITCHk root is made only when no clock does)
+    let (_, o) = paths("GLITCHLAT");
+    assert_eq!(o.latches.len(), 1, "{:#?}", o.latches);
+    let l = &o.latches[0];
+    assert!(l.review.iter().any(|r| r.starts_with("possible_glitch")), "{:?}", l.review);
+}
+
+#[test]
+fn unconfirmed_pulse_from_data_is_a_candidate() {
+    // seven side inputs on the delay line: not enumerated, so no mode gives a
+    // 0/1 output; the latch is reported on a PULSEU root, `size_limited`
+    let (_, o) = paths("WIDEATD");
+    assert_eq!(o.latches.len(), 1, "{:#?}", o.latches);
+    let l = &o.latches[0];
+    assert!(l.root.starts_with("PULSEU"), "{}", l.root);
+    assert!(l.review.iter().any(|r| r.starts_with("size_limited")), "{:?}", l.review);
+}

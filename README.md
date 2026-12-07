@@ -289,7 +289,7 @@ pass이고, `NAND(CK, D)` / `NAND(CK, !D)`로 set / reset하는 gated D latch는
 | `unknown_rail` | storage의 CCC에 X 소자(값 모름 supply가 gate에 닿는 MOS). `rail_high` / `rail_low`로 값을 주면 없어짐 | 테스트 `comparator_with_gate_only_reference` |
 | `blackbox_clock` | ctrl이 clock 입력 있는 black box의 구동원 없는 출력(`BBOX_<net>` root). 진짜 clock이면 그 net을 `--clock`에 주는 것이 정확함 | redteam `blackboxed_pll` |
 
-pulsefind는 `from_data_net`, `size_limited`, `unclassified_odd_loop`, `free_oscillator`, `possible_glitch`를 더합니다
+pulsefind는 `from_data_net`, `size_limited`, `unclassified_odd_loop`, `free_oscillator`, `possible_glitch`, `ctrl_in_own_loop`를 더합니다
 ([pulsefind/README.md](pulsefind/README.md)). 크기 비교 / capacitor / 샘플링 규칙을 없애면서 `keeper_half_latch`, `ac_coupled_clock`,
 `dynamic_ctrl`, `sampled_loop`, `undetermined_loop`는 없앴습니다.
 
@@ -310,7 +310,7 @@ pulsefind는 `from_data_net`, `size_limited`, `unclassified_odd_loop`, `free_osc
 
 | 회로 | 결과 | 근거 |
 | --- | --- | --- |
-| 크기(ratio)로 동작하는 회로: keeper를 이기는 write, ratioed one-shot, Schmitt trigger | 싸움은 X(R3). latch는 찾지만 위상(`transparent_when`)은 모름. ratio로 pulse를 만드는 one-shot은 pulse가 나오지 않아 뒤 latch를 놓침. 지연 경로의 Schmitt는 극성을 몰라 pulse로 보지 않음 (latch는 CK의 latch로 찾음) | redteam `bus_holder`, `gio_bus_keeper`, `oneshot_xor_reset`, `schmitt_delay_chop`, 테스트 `jam_latch_without_sizes` |
+| 크기(ratio)로 동작하는 회로: keeper를 이기는 write, ratioed one-shot, Schmitt trigger | 싸움은 X(R3). latch는 찾지만 위상(`transparent_when`)은 모름. ratio로 pulse를 만드는 one-shot은 pulse가 나오지 않지만 `ODDLOOPk` root(`unclassified_odd_loop`)로 뒤 latch를 후보로 냄(2026-12-07부터). 지연 경로의 Schmitt는 극성을 몰라 pulse로 보지 않음 (latch는 CK의 latch로 찾음) | redteam `bus_holder`, `gio_bus_keeper`, `oneshot_xor_reset`, `schmitt_delay_chop`, 테스트 `jam_latch_without_sizes` |
 | capacitor 결합 (AC coupling, RC 미분기 pulse) | capacitor 무시(R3): pulse를 찾지 못하고 그 latch도 놓침 | redteam `rc_differentiator` |
 | gate에만 쓰인 supply (VBIAS / VREF / VCTRL), bulk 없이 PMOS와 NMOS source에 모두 쓰인 supply | R2: 값 모름. 그 MOS는 X라 지나는 clock / pulse가 멈추거나 위상 모름. clock / pulse / latch 결과가 그 값에 달린 supply만 `[rail]` 줄에 나열 (`rail_high` / `rail_low`로 지정, 아래 참고). 그 소자를 지나는 loop는 `unknown_rail` latch 후보로 남음 (2026-12-05) | redteam `diff_receiver`, `diff_ring_vco`, `dcc_integrator` (`cml_divider`는 2026-12-05부터 통과) |
 | 원래 이름이 `supply =`에 맞는 신호 (`VCTRL`, cell 안에서 만든 `vn`) | 예외 없이 supply라 그 net을 지나는 clock / data는 끊김. cell port 이름(`VOUT`)만 맞는 net은 원래 이름(`dq`)을 따라 신호 | redteam `lowercase_v_internal`, `port_named_vout`(통과) |
@@ -318,7 +318,7 @@ pulsefind는 `from_data_net`, `size_limited`, `unclassified_odd_loop`, `free_osc
 | 입력 14개 초과 CCC (넓은 pass mux, bit line에 cell이 여러 개 붙은 sense amp) | R8: loop를 시뮬레이션하지 않음. cross-coupled 쌍은 `opaque_ccc`, loop는 `undecided_loop` 후보. 쌍이 아닌 저장 구조는 놓침 | redteam `mux16_into_latch`, `blsa_8cells` |
 | 256 주기 안에 상태가 반복되지 않는 loop, reset 하나를 푸는 것보다 복잡한 순서로만 움직이는 loop, 시뮬레이션 총량(모든 고정 입력 조합 x 시작 상태 x 주기)이 반주기 2^20을 넘는 loop | 분주기(새 root)로 보지 않음. 256 주기 / 2^20 한도에 걸린 loop는 입력과 상관없이 출력이 위상 모름으로 clock을 이어받고 `undecided_loop` 후보 (2026-12-07부터. 전에는 입력이 clock뿐이 아니면 clock이 멈춤). reset 순서 문제는 그대로 분주기로 못 봄 | 테스트 `long_period_loop_keeps_its_clock`, 코드 (`simulate_loop`) |
 | pulse 폭 | ps가 아니라 단(stage) 수 | pulsefind README |
-| side 입력 6개 초과, side logic CCC 입력 4개 초과인 pulse 경로 | 열거하지 못하고 `size_limited` | pulsefind README |
+| side 입력 6개 초과, side logic CCC 입력 4개 초과인 pulse 경로 | 열거하지 못하고 `size_limited`. 그 net에 clock이 없으면 `PULSEUk` 후보 root(2026-12-07부터) | pulsefind README |
 
 ### 찾지만 불확실
 
