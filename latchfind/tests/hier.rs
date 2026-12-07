@@ -443,3 +443,25 @@ fn rail_asked_only_where_a_result_depends_on_it() {
     let (f, h) = rail_asks("t_rail_ask", "rail_high = VB|VREF");
     assert!(f.is_empty() && h.is_empty(), "{f:?} {h:?}");
 }
+
+#[test]
+fn multi_root_chain_settles_in_few_rounds() {
+    // a clock of two roots through a chain of inverter cells: the stages'
+    // clock `src` follows the chain inside one round (it used to move one
+    // stage per round: 8 rounds for 8 stages, each a full re-analysis)
+    let cfg = models_parse("").unwrap();
+    let (full, hier) = both_with("t_multi_chain", &cfg, &["CK", "WCK"]);
+    assert_eq!(full, hier);
+    assert_eq!(hier.len(), 1, "the latch on the delayed clock: {hier:?}");
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/netlists/");
+    let texts = vec![
+        std::fs::read_to_string(format!("{dir}cells.cdl")).unwrap(),
+        std::fs::read_to_string(format!("{dir}t_multi_chain.cdl")).unwrap(),
+    ];
+    let lib = cdl::parse_all(&texts, &cfg).unwrap();
+    let mut cache = CccCache::default();
+    let clocks = vec!["CK".to_string(), "WCK".to_string()];
+    let h = Hier::run(&lib, Some("TOP"), &cfg, &clocks, &mut cache, &mut ConeState::default(), false, false).unwrap();
+    let rounds = h.stats.slowest.iter().filter(|s| s.1 == "DLYC").map(|s| s.6).max().expect("DLYC analyzed");
+    assert!(rounds <= 2, "DLYC took {rounds} rounds");
+}

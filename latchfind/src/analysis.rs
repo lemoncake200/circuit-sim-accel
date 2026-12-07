@@ -416,11 +416,12 @@ impl Structure {
 }
 
 pub fn analyze_seeded(ckt: &Circuit, seeds: &Seeds, derived: &[Derived]) -> Report {
-    analyze_structured(ckt, &Structure::new(ckt), seeds, derived)
+    analyze_structured(ckt, &Structure::new(ckt), seeds, derived, &mut SimCache::default())
 }
 
-/// `analyze_seeded` on a level whose `Structure` is already computed.
-pub fn analyze_structured(ckt: &Circuit, st: &Structure, seeds: &Seeds, derived: &[Derived]) -> Report {
+/// `analyze_seeded` on a level whose `Structure` is already computed, with a
+/// loop-simulation cache the caller keeps between analyses (see [`SimCache`]).
+pub fn analyze_structured(ckt: &Circuit, st: &Structure, seeds: &Seeds, derived: &[Derived], sim: &mut SimCache) -> Report {
     let nn = ckt.flat.net_names.len();
     let loops = st.loops.clone();
     let loop_of = st.loop_of.clone();
@@ -513,10 +514,9 @@ pub fn analyze_structured(ckt: &Circuit, st: &Structure, seeds: &Seeds, derived:
     };
     // ------------------------------------------------ clock fixpoint (R5)
     let mut through: HashMap<usize, Vec<Option<Clk>>> = HashMap::default();
-    let mut sim: SimMemo = HashMap::default();
     for _ in 0..256 {
         propagate(ckt, &mut rep);
-        let a = loops_pass_clocks(ckt, &mut rep, &mut through, &mut sim);
+        let a = loops_pass_clocks(ckt, &mut rep, &mut through, sim);
         let b = opaque_clock_sources(ckt, &mut rep);
         if !a && !b {
             break;
@@ -725,10 +725,76 @@ enum NetMove {
     Unsettled,
 }
 
-/// [`simulate_loop`] results of one analysis by the loop's wiring: the same
-/// cell repeated on a level (a sense amp per bit line pair) is simulated once.
-/// Keyed by table pointers, so valid only while the level's `Circuit` lives.
-type SimMemo = HashMap<Vec<usize>, std::rc::Rc<Vec<(usize, NetMove)>>>;
+/// [`simulate_loop`] results by the loop's wiring: the same cell repeated on a
+/// level (a sense amp per bit line pair) is simulated once, and so is the same
+/// cell analyzed again in another round or another clock context (`--hier`
+/// re-analyzes a level per round and a master per context, which is where most
+/// of the run's loop simulation would otherwise be repeated).
+///
+/// The key names each gate group by its truth table's address, so the cache
+/// keeps that table alive (`keep`): a table freed and another allocated at the
+/// same address would make a stale key match. Tables come from
+/// [`crate::cache::CccCache`], which holds them for the whole run, so `keep`
+/// usually adds one pointer per shape.
+#[derive(Default)]
+pub struct SimCache {
+    map: HashMap<Vec<usize>, std::rc::Rc<Vec<(usize, NetMove)>>>,
+    keep: HashMap<usize, std::sync::Arc<crate::circuit::Table>>,
+    pub hits: usize,
+    pub misses: usize,
+}
+
+/// Loop simulation done so far: wall time in microseconds, runs (one clock
+/// sequence from one start), and cache hits. `--timing` prints these: on a big
+/// netlist they say how much of the run is loop simulation and how much of it
+/// the cache saved.
+pub static SIM_USECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static SIM_RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static SIM_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static SIM_MISSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn bump(c: &std::sync::atomic::AtomicU64, n: u64) {
+    c.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `(seconds, runs, hits, misses)` of loop simulation so far.
+pub fn sim_stats() -> (f64, u64, u64, u64) {
+    let g = |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Relaxed);
+    (g(&SIM_USECS) as f64 / 1e6, g(&SIM_RUNS), g(&SIM_HITS), g(&SIM_MISSES))
+}
+
+/// Entries kept; past this the cache starts over (a bound on its memory, not a
+/// limit expected to be hit: one entry per loop shape and clock pattern).
+const SIM_CACHE_MAX: usize = 1 << 18;
+
+impl SimCache {
+    fn get(&mut self, key: &[usize]) -> Option<std::rc::Rc<Vec<(usize, NetMove)>>> {
+        match self.map.get(key) {
+            Some(r) => {
+                self.hits += 1;
+                bump(&SIM_HITS, 1);
+                Some(r.clone())
+            }
+            None => {
+                self.misses += 1;
+                bump(&SIM_MISSES, 1);
+                None
+            }
+        }
+    }
+    fn insert(&mut self, key: Vec<usize>, tables: &[std::sync::Arc<crate::circuit::Table>], r: std::rc::Rc<Vec<(usize, NetMove)>>) {
+        if self.map.len() >= SIM_CACHE_MAX {
+            self.map.clear();
+            self.keep.clear();
+        }
+        for t in tables {
+            self.keep.entry(std::sync::Arc::as_ptr(t) as usize).or_insert_with(|| t.clone());
+        }
+        self.map.insert(key, r);
+    }
+}
+
+type SimMemo = SimCache;
 
 /// [`simulate_loop`] through `memo`. The key is everything the run depends
 /// on: per CCC its shape (CCCs with one shape evaluate alike) and the slots
@@ -748,13 +814,18 @@ fn simulate_memo(ckt: &Circuit, w: &[usize], nets: &[u32], held: &[u32], list: &
         }
     }
     let mut key: Vec<usize> = vec![held.len(), list.len()];
+    let mut tables: Vec<std::sync::Arc<crate::circuit::Table>> = vec![];
     key.extend(list.iter().map(|&(_, p)| p as usize));
     for &c in w {
         let cc = &ckt.cccs[c];
         let Some(t) = ckt.tables[c].as_ref() else {
-            return std::rc::Rc::new(simulate_loop(ckt, w, nets, held, list));
+            let t0 = std::time::Instant::now();
+            let r = std::rc::Rc::new(simulate_loop(ckt, w, nets, held, list));
+            bump(&SIM_USECS, t0.elapsed().as_micros() as u64);
+            return r;
         };
         key.push(std::sync::Arc::as_ptr(t) as usize);
+        tables.push(t.clone());
         key.push(cc.nets.len());
         key.extend(cc.nets.iter().map(|n| slot[n]));
         key.push(cc.inputs.len());
@@ -763,10 +834,12 @@ fn simulate_memo(ckt: &Circuit, w: &[usize], nets: &[u32], held: &[u32], list: &
     }
     key.extend(nets.iter().map(|n| slot[n]));
     if let Some(r) = memo.get(&key) {
-        return r.clone();
+        return r;
     }
+    let t0 = std::time::Instant::now();
     let r = std::rc::Rc::new(simulate_loop(ckt, w, nets, held, list));
-    memo.insert(key, r.clone());
+    bump(&SIM_USECS, t0.elapsed().as_micros() as u64);
+    memo.insert(key, &tables, r.clone());
     r
 }
 
@@ -806,14 +879,21 @@ fn simulate_loop(ckt: &Circuit, w: &[usize], nets: &[u32], held: &[u32], list: &
         }
     };
     let nheld = held.len();
+    // half cycles left for this loop (see `MAX_HALF_CYCLES`)
+    let budget = std::cell::Cell::new(MAX_HALF_CYCLES);
     // one run from `val` (held inputs set): per loop net its move, and the
     // state it ends in (None: it did not settle)
     let run = |mut val: Vec<Option<bool>>| -> (Vec<NetMove>, Option<Vec<Option<bool>>>) {
+        bump(&SIM_RUNS, 1);
         // state after each full cycle -> its cycle number
         let mut at: HashMap<Vec<Option<bool>>, usize> = HashMap::default();
         let mut trace: Vec<Vec<Option<bool>>> = vec![];
         for cyc in 0..MAX_CYCLES {
             for r in [false, true] {
+                if budget.get() == 0 {
+                    return (vec![NetMove::Unknown; nets.len()], None);
+                }
+                budget.set(budget.get() - 1);
                 for (k, &(_, p)) in list.iter().enumerate() {
                     val[nheld + k] = Some(r ^ p);
                 }
@@ -893,6 +973,13 @@ fn simulate_loop(ckt: &Circuit, w: &[usize], nets: &[u32], held: &[u32], list: &
 /// Clock cycles a loop run goes before its state must repeat; beyond, its
 /// nets read as unknown.
 const MAX_CYCLES: usize = 256;
+
+/// Half cycles one loop's whole simulation may run (every start of every held
+/// assignment together). A wide loop that counts could otherwise cost
+/// 2^12 assignments x starts x [`MAX_CYCLES`]; past this bound every net of
+/// the loop reads as unknown, as in a run whose state never repeats, so the
+/// loop keeps its clocks with unknown phase and is listed for review.
+const MAX_HALF_CYCLES: usize = 1 << 20;
 
 /// Relax the window CCCs to a settled state (one changed net at a time, in a
 /// fixed order, with a rotation when one net keeps changing). False when it
