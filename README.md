@@ -158,7 +158,7 @@ latchfind $N --clock CK --latches latches.jsonl --hier --cache chip.cache --timi
 | `--hier` | subckt마다 자기 층만 만들어 clock 문맥별로 한 번 분석하고 instance마다 재사용. 펼치지 않아도 port를 통해 graph는 이어짐. **full chip 권장**. 시험 netlist와 red-team 사례 전부에서 full flatten과 같은 결과 |
 | `--cone` | clock이 닿는 instance만 펼침. 반복 블록 안까지 clock이 들어가면 거의 전부 펼쳐 메모리가 큼 (MOS 수억 개 규모에서 수십~100 GB 이상). `--hier`를 쓰세요 |
 | `--cache FILE` | CCC 진리표 cache, 바뀐 cell만 다시 계산. `--hier` / `--cone`이면 `FILE.cone`에 cell 요약도 저장 |
-| `--timing` | 단계별 시간, RSS, 진행 줄(`[summary]`, `[hier]`, `[cone]`, `[cache]`, `[sim]`)을 stderr에. `--hier`는 끝에 `[hier] steps:`, loop 시뮬레이션 시간과 캐시 적중(`[sim]`), 자기 시간이 긴 계층 12개 (이슈에 첨부) |
+| `--timing` | 단계별 시간, RSS, 진행 줄(`[summary]`, `[hier]`, `[cone]`, `[cache]`, `[sim]`)을 stderr에. `--hier`는 끝에 `[hier] steps:`, loop 시뮬레이션 시간과 캐시 적중(`[sim]`), latch core 찾기 시간(`[cores]`), 자기 시간이 긴 계층 12개 (이슈에 첨부) |
 | `--profile FILE` | `--hier`의 cell별 크기와 비용을 이름 없이 JSON 줄로 ([latchfind/README.md](latchfind/README.md#--profile-file-실제-netlist-모양을-숫자로-받아오기)) |
 
 발진하는 loop(링 발진기, PLL VCO)는 `[warn] N oscillating loop(s)`로 나열합니다. 발진기는 root로 쓰지 않으므로(R4)

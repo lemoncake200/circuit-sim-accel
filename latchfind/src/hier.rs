@@ -384,10 +384,13 @@ impl HierStats {
 /// shared cache saved (see `analysis::SimCache`).
 pub fn print_sim_stats() {
     let (secs, runs, hits, misses) = crate::analysis::sim_stats();
-    if runs == 0 && hits == 0 {
-        return;
+    if runs != 0 || hits != 0 {
+        eprintln!("[sim] loop simulation {secs:.1} s, {runs} runs, {misses} simulated, {hits} from the cache");
     }
-    eprintln!("[sim] loop simulation {secs:.1} s, {runs} runs, {misses} simulated, {hits} from the cache");
+    let (secs, split, kept) = crate::analysis::core_stats();
+    if split != 0 {
+        eprintln!("[cores] latch core search {secs:.1} s, {split} loops split, {kept} reused from an earlier round");
+    }
 }
 
 pub struct Hier<'a> {
@@ -533,6 +536,7 @@ enum Sink<'x> {
         count: &'x mut usize,
         root_review: &'x FxHashMap<String, Vec<String>>,
         used: &'x mut FxHashSet<String>,
+        pulse: bool,
     },
     Roots {
         out: &'x mut Vec<(String, String, Vec<String>)>,
@@ -540,6 +544,271 @@ enum Sink<'x> {
     Rails {
         out: &'x mut crate::rails::Asks,
     },
+}
+
+/// A full name as two parts written one after the other (an instance prefix
+/// and a local name, or a whole name and nothing), so a name is never built
+/// as a string to be written.
+#[derive(Clone, Copy, Debug)]
+struct Nm<'a>(&'a str, &'a str);
+
+impl Nm<'_> {
+    fn bytes(&self) -> impl Iterator<Item = u8> + '_ {
+        self.0.bytes().chain(self.1.bytes())
+    }
+    /// The order of the joined strings.
+    fn cmp(&self, o: &Nm) -> std::cmp::Ordering {
+        if self.0 == o.0 {
+            return self.1.cmp(o.1);
+        }
+        self.bytes().cmp(o.bytes())
+    }
+    fn same(&self, o: &Nm) -> bool {
+        self.0.len() + self.1.len() == o.0.len() + o.1.len() && self.cmp(o).is_eq()
+    }
+    fn string(&self) -> String {
+        let mut s = String::with_capacity(self.0.len() + self.1.len());
+        s.push_str(self.0);
+        s.push_str(self.1);
+        s
+    }
+}
+
+/// Where an instance's local names lead in [`Hier::emit`]: its path prefix,
+/// and the box use and scope of its parent (a port name is the parent's net).
+/// The top has its context roots.
+struct Scope<'a> {
+    prefix: &'a str,
+    roots: &'a [String],
+    up: Option<(&'a BoxUse, &'a FxHashMap<&'a str, u16>, &'a Scope<'a>)>,
+    lib: &'a Library,
+}
+
+impl<'a> Scope<'a> {
+    /// The port `n` is, and the parent's net on it.
+    fn port(&self, n: &str) -> Option<(u16, &'a Name, &'a BoxUse, &'a Scope<'a>)> {
+        let (b, ix, up) = self.up?;
+        let k = *ix.get(n)?;
+        let e = match b.ports.get(k as usize) {
+            Some(e) if e.0 == k => e,
+            _ => b.ports.iter().rev().find(|e| e.0 == k)?,
+        };
+        Some((k, &e.1, b, up))
+    }
+
+    /// Full name of local net `n`.
+    fn map(&self, n: &'a str) -> Nm<'a> {
+        match self.port(n) {
+            Some((_, net, _, up)) => up.map(net),
+            None if self.lib.is_global(n) => Nm("", n),
+            None => Nm(self.prefix, n),
+        }
+    }
+
+    /// Full name of a root seen here.
+    fn root(&self, x: &'a RootRef) -> Nm<'a> {
+        match x {
+            RootRef::Ctx(s) => match self.up {
+                Some((b, _, up)) => match b.roots.get(*s as usize) {
+                    Some(r) => up.root(r),
+                    None => Nm("", ""),
+                },
+                None => Nm(self.roots.get(*s as usize).map_or("", |r| r.as_str()), ""),
+            },
+            RootRef::Local(name) => Nm(self.prefix, name),
+        }
+    }
+
+    /// Readers' outputs of storage port `n` in the instances above.
+    fn port_out(&self, n: &str, out: &mut Vec<Nm<'a>>) {
+        if let Some((k, net, b, up)) = self.port(n) {
+            if let Ok(x) = b.port_out.binary_search_by_key(&k, |e| e.0) {
+                out.extend(b.port_out[x].1.iter().map(|x| up.map(x)));
+            }
+            up.port_out(net, out);
+        }
+    }
+
+    /// Port `n`'s net is read by nothing in some instance above.
+    fn unread(&self, n: &str) -> bool {
+        match self.port(n) {
+            Some((k, net, b, up)) => b.unread.binary_search(&k).is_ok() || up.unread(net),
+            None => false,
+        }
+    }
+
+    /// Non-clock inputs of the gate driving ctrl port `n` (the nearest
+    /// instance above that has them).
+    fn port_drv(&self, n: &str, out: &mut Vec<Nm<'a>>) {
+        if let Some((k, net, b, up)) = self.port(n) {
+            let len = out.len();
+            if let Ok(x) = b.port_drv.binary_search_by_key(&k, |e| e.0) {
+                out.extend(b.port_drv[x].1.iter().map(|x| up.map(x)));
+            }
+            if out.len() == len {
+                up.port_drv(net, out);
+            }
+        }
+    }
+}
+
+/// JSON string of `n` (as [`js`] of the joined name).
+fn put_js(o: &mut Vec<u8>, n: Nm) {
+    o.push(b'"');
+    for part in [n.0, n.1] {
+        let b = part.as_bytes();
+        if !b.iter().any(|&c| c == b'"' || c == b'\\' || c < 0x20) {
+            o.extend_from_slice(b);
+            continue;
+        }
+        for &c in b {
+            match c {
+                b'"' => o.extend_from_slice(b"\\\""),
+                b'\\' => o.extend_from_slice(b"\\\\"),
+                c if c < 0x20 => {
+                    let _ = write!(o, "\\u{:04x}", c);
+                }
+                c => o.push(c),
+            }
+        }
+    }
+    o.push(b'"');
+}
+
+fn put_list(o: &mut Vec<u8>, v: &[Nm]) {
+    o.push(b'[');
+    for (i, n) in v.iter().enumerate() {
+        if i > 0 {
+            o.push(b',');
+        }
+        put_js(o, *n);
+    }
+    o.push(b']');
+}
+
+/// Buffers [`Hier::emit`] reuses from record to record.
+#[derive(Default)]
+struct EmitBuf {
+    line: Vec<u8>,
+    name: String,
+}
+
+impl EmitBuf {
+    /// One latch record line into `line`: as [`latches::to_jsonl`] writes it,
+    /// or in pulsefind's form (`pulse`: `type` and `id` first, `data` named
+    /// `input`, ctrl `inverted` 0/1 written as `phase` "+"/"-").
+    fn write_latch<'s>(
+        &mut self,
+        sc: &'s Scope<'s>,
+        l: &'s HLatch,
+        root_review: &'s FxHashMap<String, Vec<String>>,
+        used: &mut FxHashSet<String>,
+        pulse: bool,
+        id: usize,
+    ) -> std::io::Result<()> {
+        let o = &mut self.line;
+        o.clear();
+        let mut ctrl: Vec<(Nm, &HCtrl)> = l.ctrl.iter().map(|c| (sc.map(&c.net), c)).collect();
+        ctrl.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut out: Vec<Nm> = l.out.iter().filter(|x| !sc.unread(x)).map(|x| sc.map(x)).collect();
+        for s in &l.storage {
+            sc.port_out(s, &mut out);
+        }
+        let mut storage: Vec<Nm> = l.storage.iter().map(|x| sc.map(x)).collect();
+        storage.sort_by(|a, b| a.cmp(b));
+        let mut data: Vec<Nm> = l.data.iter().map(|x| sc.map(x)).collect();
+        if data.is_empty() {
+            for c in &l.data_ctrl {
+                sc.port_drv(c, &mut data);
+            }
+            data.dedup_by(|a, b| a.same(b));
+        }
+        data.sort_by(|a, b| a.cmp(b));
+        out.retain(|x| !storage.iter().any(|s| s.same(x)));
+        out.sort_by(|a, b| a.cmp(b));
+        out.dedup_by(|a, b| a.same(b));
+        let mut review: Vec<&str> = l.review.iter().map(|s| s.as_str()).collect();
+        for x in l.root.iter().chain(l.ctrl.iter().filter_map(|c| c.root.as_ref())) {
+            let rn = sc.root(x);
+            self.name.clear();
+            self.name.push_str(rn.0);
+            self.name.push_str(rn.1);
+            let name = self.name.as_str();
+            for t in root_review.get(name).into_iter().flatten() {
+                if !review.contains(&t.as_str()) {
+                    review.push(t);
+                }
+            }
+            // roots made for clocks no logic edge carries (a child sees
+            // them as a context slot: named only here)
+            let last = name.rsplit('/').next().unwrap_or("");
+            for (p, code) in [(crate::analysis::BBOX_ROOT, "blackbox_clock")] {
+                if last.starts_with(p) && !review.iter().any(|t| *t == code) {
+                    review.push(code);
+                }
+            }
+            if !used.contains(name) {
+                used.insert(name.to_string());
+            }
+        }
+        let opt = |o: &mut Vec<u8>, b: Option<bool>| {
+            o.extend_from_slice(match b {
+                Some(true) => b"1",
+                Some(false) => b"0",
+                None => b"null",
+            })
+        };
+        let root = |o: &mut Vec<u8>, x: &Option<RootRef>| match x {
+            Some(x) => put_js(o, sc.root(x)),
+            None => o.extend_from_slice(b"null"),
+        };
+        if pulse {
+            let _ = write!(o, "{{\"type\":\"latch\",\"id\":{id},\"class\":");
+        } else {
+            o.extend_from_slice(b"{\"class\":");
+        }
+        put_js(o, Nm(&l.class, ""));
+        o.extend_from_slice(b",\"root\":");
+        root(o, &l.root);
+        o.extend_from_slice(b",\"transparent_when\":");
+        opt(o, l.transparent_when);
+        o.extend_from_slice(b",\"ctrl\":[");
+        for (i, (n, c)) in ctrl.iter().enumerate() {
+            if i > 0 {
+                o.push(b',');
+            }
+            o.extend_from_slice(b"{\"net\":");
+            put_js(o, *n);
+            o.extend_from_slice(b",\"root\":");
+            root(o, &c.root);
+            if pulse {
+                o.extend_from_slice(match c.inverted {
+                    Some(false) => b",\"phase\":\"+\"}".as_slice(),
+                    Some(true) => b",\"phase\":\"-\"}",
+                    None => b",\"phase\":null}",
+                });
+            } else {
+                o.extend_from_slice(b",\"inverted\":");
+                opt(o, c.inverted);
+                o.push(b'}');
+            }
+        }
+        o.extend_from_slice(if pulse { b"],\"input\":".as_slice() } else { b"],\"data\":" });
+        put_list(o, &data);
+        o.extend_from_slice(b",\"storage\":");
+        put_list(o, &storage);
+        o.extend_from_slice(b",\"out\":");
+        put_list(o, &out);
+        let _ = write!(o, ",\"samples_clock\":{},\"divider\":{},\"review\":[", l.samples_clock, l.divider);
+        for (i, t) in review.iter().enumerate() {
+            if i > 0 {
+                o.push(b',');
+            }
+            put_js(o, Nm(t, ""));
+        }
+        o.extend_from_slice(b"]}\n");
+        Ok(())
+    }
 }
 
 /// What closed children drove on a level's nets, kept by name across an
@@ -2625,83 +2894,101 @@ impl<'a> Hier<'a> {
     /// Write `--latches` JSON lines for the whole instance tree. Returns the count.
     pub fn write_latches(&self, w: &mut dyn Write) -> std::io::Result<usize> {
         let mut used = FxHashSet::default();
-        self.write_latches_ext(w, &FxHashMap::default(), &mut used)
+        self.write_latches_ext(w, &FxHashMap::default(), &mut used, false)
     }
 
     /// [`Hier::write_latches`], adding `root_review[root]` to the review of every
     /// latch whose root or a ctrl root is `root` (full names), and collecting in
-    /// `used` the full names of the roots the written latches refer to.
+    /// `used` the full names of the roots the written latches refer to. `pulse`:
+    /// pulsefind's record form (`type` and `id` first, `input` for `data`, ctrl
+    /// `phase` "+" / "-" for `inverted` 0 / 1).
     pub fn write_latches_ext(
         &self,
         w: &mut dyn Write,
         root_review: &FxHashMap<String, Vec<String>>,
         used: &mut FxHashSet<String>,
+        pulse: bool,
     ) -> std::io::Result<usize> {
-        let ports: FxHashMap<String, (String, Vec<String>, bool, Vec<String>)> = FxHashMap::default();
         let mut n = 0;
-        let mut sink = Sink::Latches { w, count: &mut n, root_review, used };
-        self.emit(self.top, "", &ports, &self.top_roots, &mut sink)?;
+        let mut sink = Sink::Latches { w, count: &mut n, root_review, used, pulse };
+        self.emit(&mut sink)?;
         Ok(n)
     }
 
     /// Every root a [`LevelHook`] derived, per instance: (full root name, JSON
     /// record line, review tags). Net names are flat, as in the latch records.
     pub fn derived_roots(&self) -> Vec<(String, String, Vec<String>)> {
-        let ports: FxHashMap<String, (String, Vec<String>, bool, Vec<String>)> = FxHashMap::default();
         let mut out = vec![];
         let mut sink = Sink::Roots { out: &mut out };
-        let _ = self.emit(self.top, "", &ports, &self.top_roots, &mut sink);
+        let _ = self.emit(&mut sink);
         out
     }
 
     /// Supplies of unknown level that a clock / pulse / latch result depends
     /// on, over the instance tree (full net names, as in a flat run).
     pub fn rail_asks(&self) -> crate::rails::Asks {
-        let ports: FxHashMap<String, (String, Vec<String>, bool, Vec<String>)> = FxHashMap::default();
         let mut out = crate::rails::Asks::default();
         let mut sink = Sink::Rails { out: &mut out };
-        let _ = self.emit(self.top, "", &ports, &self.top_roots, &mut sink);
+        let _ = self.emit(&mut sink);
         out
     }
 
-    fn emit(
-        &self,
+    /// Child port name -> port index, for every result the walk of `sink`
+    /// enters (see [`Hier::emit`]).
+    fn port_index(&self, flag: fn(&CellResult) -> bool) -> Vec<Option<FxHashMap<&str, u16>>> {
+        let mut idx: Vec<Option<FxHashMap<&str, u16>>> = (0..self.results.len()).map(|_| None).collect();
+        let mut st = vec![self.top];
+        while let Some(rid) = st.pop() {
+            for b in &self.results[rid].boxes {
+                let child = &self.results[b.result];
+                if !flag(child) || idx[b.result].is_some() {
+                    continue;
+                }
+                idx[b.result] = Some(child.port_names.iter().enumerate().map(|(k, n)| (&**n, k as u16)).collect());
+                st.push(b.result);
+            }
+        }
+        idx
+    }
+
+    /// Walks the instance tree from the top for `sink`. Names are resolved
+    /// through the instance chain when needed ([`Scope`]) instead of building
+    /// a name map per instance: a big netlist has millions of instances and
+    /// latch records.
+    fn emit(&self, sink: &mut Sink) -> std::io::Result<()> {
+        let flag: fn(&CellResult) -> bool = match sink {
+            Sink::Latches { .. } => |r| r.any_latch,
+            Sink::Roots { .. } => |r| r.any_derived,
+            Sink::Rails { .. } => |r| r.any_rail,
+        };
+        let idx = self.port_index(flag);
+        let top = Scope { prefix: "", roots: &self.top_roots, up: None, lib: self.lib };
+        let mut buf = EmitBuf::default();
+        self.emit_in(self.top, &top, &idx, flag, sink, &mut buf)
+    }
+
+    fn emit_in<'s>(
+        &'s self,
         rid: usize,
-        prefix: &str,
-        ports: &FxHashMap<String, (String, Vec<String>, bool, Vec<String>)>,
-        roots: &[String],
+        sc: &Scope<'s>,
+        idx: &'s [Option<FxHashMap<&'s str, u16>>],
+        flag: fn(&CellResult) -> bool,
         sink: &mut Sink,
+        buf: &mut EmitBuf,
     ) -> std::io::Result<()> {
         let r = &self.results[rid];
-        let map = |n: &str| -> String {
-            if let Some((g, _, _, _)) = ports.get(n) {
-                g.clone()
-            } else if self.lib.is_global(n) {
-                n.to_string()
-            } else {
-                format!("{prefix}{n}")
-            }
-        };
-        let root = |x: &RootRef| -> String {
-            match x {
-                RootRef::Ctx(s) => roots.get(*s as usize).cloned().unwrap_or_default(),
-                RootRef::Local(name) => format!("{prefix}{name}"),
-            }
-        };
-        let jroot = |x: &Option<RootRef>| x.as_ref().map(|x| js(&root(x))).unwrap_or_else(|| "null".into());
-        let opt = |b: Option<bool>| b.map(|b| (b as u8).to_string()).unwrap_or_else(|| "null".into());
         let list = |v: &[String]| format!("[{}]", v.iter().map(|x| js(x)).collect::<Vec<_>>().join(","));
         if let Sink::Roots { out } = sink {
             for d in &r.derived {
-                let full = format!("{prefix}{}", d.name);
+                let full = format!("{}{}", sc.prefix, d.name);
                 let mut line = format!("{{\"type\":\"root\",\"name\":{}", js(&full));
                 for (k, v) in &d.fields {
                     let v = match v {
-                        HField::Net(net) => js(&map(net)),
+                        HField::Net(net) => js(&sc.map(net).string()),
                         HField::Text(parts) => js(&parts
                             .iter()
                             .map(|p| match p {
-                                Ok(net) => map(net),
+                                Ok(net) => sc.map(net).string(),
                                 Err(t) => t.clone(),
                             })
                             .collect::<String>()),
@@ -2715,111 +3002,24 @@ impl<'a> Hier<'a> {
         }
         if let Sink::Rails { out } = sink {
             for (rail, need, at, by) in &r.rails {
-                out.add(map(rail), *need, map(at), map(by));
+                out.add(sc.map(rail).string(), *need, sc.map(at).string(), sc.map(by).string());
             }
         }
-        let latches: &[HLatch] = if matches!(sink, Sink::Latches { .. }) { &r.latches } else { &[] };
-        for l in latches {
-            let Sink::Latches { w, count, root_review, used } = sink else { unreachable!() };
-            let mut ctrl: Vec<(String, &HCtrl)> = l.ctrl.iter().map(|c| (map(&c.net), c)).collect();
-            ctrl.sort_by(|a, b| a.0.cmp(&b.0));
-            let ctrl = ctrl
-                .iter()
-                .map(|(n, c)| format!("{{\"net\":{},\"root\":{},\"inverted\":{}}}", js(n), jroot(&c.root), opt(c.inverted)))
-                .collect::<Vec<_>>()
-                .join(",");
-            let mut out: Vec<String> = l.out.iter().filter(|x| !ports.get(&***x).is_some_and(|p| p.2)).map(|x| map(x)).collect();
-            for s in &l.storage {
-                if let Some((_, extra, _, _)) = ports.get(&**s) {
-                    out.extend(extra.iter().cloned());
-                }
+        if let Sink::Latches { w, count, root_review, used, pulse } = sink {
+            for l in &r.latches {
+                buf.write_latch(sc, l, root_review, used, *pulse, **count)?;
+                w.write_all(&buf.line)?;
+                **count += 1;
             }
-            let mut storage: Vec<String> = l.storage.iter().map(|x| map(x)).collect();
-            storage.sort();
-            let mut data: Vec<String> = l.data.iter().map(|x| map(x)).collect();
-            if data.is_empty() {
-                for c in &l.data_ctrl {
-                    if let Some((_, _, _, drv)) = ports.get(&**c) {
-                        data.extend(drv.iter().cloned());
-                    }
-                }
-                data.dedup();
-            }
-            data.sort();
-            out.retain(|x| !storage.contains(x));
-            out.sort();
-            out.dedup();
-            let mut review = l.review.clone();
-            for x in l.root.iter().chain(l.ctrl.iter().filter_map(|c| c.root.as_ref())) {
-                let name = root(x);
-                for t in root_review.get(&name).into_iter().flatten() {
-                    if !review.contains(t) {
-                        review.push(t.clone());
-                    }
-                }
-                // roots made for clocks no logic edge carries (a child sees
-                // them as a context slot: named only here)
-                let last = name.rsplit('/').next().unwrap_or("");
-                for (p, code) in [(crate::analysis::BBOX_ROOT, "blackbox_clock")] {
-                    if last.starts_with(p) && !review.iter().any(|t| t == code) {
-                        review.push(code.to_string());
-                    }
-                }
-                used.insert(name);
-            }
-            writeln!(
-                w,
-                "{{\"class\":{},\"root\":{},\"transparent_when\":{},\"ctrl\":[{}],\"data\":{},\"storage\":{},\"out\":{},\"samples_clock\":{},\"divider\":{},\"review\":[{}]}}",
-                js(&l.class),
-                jroot(&l.root),
-                opt(l.transparent_when),
-                ctrl,
-                list(&data),
-                list(&storage),
-                list(&out),
-                l.samples_clock,
-                l.divider,
-                review.iter().map(|x| js(x)).collect::<Vec<_>>().join(",")
-            )?;
-            **count += 1;
         }
         for b in &r.boxes {
-            let child = &self.results[b.result];
-            let walk = match sink {
-                Sink::Latches { .. } => child.any_latch,
-                Sink::Roots { .. } => child.any_derived,
-                Sink::Rails { .. } => child.any_rail,
-            };
-            if !walk {
+            if !flag(&self.results[b.result]) {
                 continue;
             }
-            let cprefix = format!("{prefix}{}/", b.path);
-            let mut cports: FxHashMap<String, (String, Vec<String>, bool, Vec<String>)> = FxHashMap::default();
-            for (k, net) in &b.ports {
-                let Some(local) = child.port_names.get(*k as usize) else {
-                    continue;
-                };
-                let mut extra: Vec<String> = vec![];
-                // port_out / port_drv / unread are in port order (see `finish`)
-                if let Ok(x) = b.port_out.binary_search_by_key(k, |e| e.0) {
-                    extra.extend(b.port_out[x].1.iter().map(|x| map(x)));
-                }
-                let mut unread = b.unread.binary_search(k).is_ok();
-                let mut drv: Vec<String> = vec![];
-                if let Ok(x) = b.port_drv.binary_search_by_key(k, |e| e.0) {
-                    drv.extend(b.port_drv[x].1.iter().map(|x| map(x)));
-                }
-                if let Some((_, up, u, ud)) = ports.get(&**net) {
-                    extra.extend(up.iter().cloned());
-                    unread |= *u;
-                    if drv.is_empty() {
-                        drv.extend(ud.iter().cloned());
-                    }
-                }
-                cports.insert(local.to_string(), (map(net), extra, unread, drv));
-            }
-            let croots: Vec<String> = b.roots.iter().map(root).collect();
-            self.emit(b.result, &cprefix, &cports, &croots, sink)?;
+            let cprefix = format!("{}{}/", sc.prefix, b.path);
+            let Some(ix) = idx[b.result].as_ref() else { continue };
+            let child = Scope { prefix: &cprefix, roots: &[], up: Some((b, ix, sc)), lib: self.lib };
+            self.emit_in(b.result, &child, idx, flag, sink, buf)?;
         }
         Ok(())
     }

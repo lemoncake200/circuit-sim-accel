@@ -59,6 +59,8 @@ supply와 rail 값(R1, R2)은 `--hier`도 cell 밖 연결까지 합친 전체 ne
 4. Loop(R4): SCC와 cycle parity(짝수 = 저장 후보 / 홀수 / 혼합). 저장 후보는 core로 나눕니다: 들어오는 clock(같은 loop 안에서 만든 것 포함,
    예: 스스로 clock을 끄는 counter)을 한 묶음씩 0과 1로 고정하고, 남는 loop를 다시 나눕니다. 위상을 아는 clock은 root 위상대로 함께,
    모르는 clock은 inverter / buffer로만 이어진 것끼리 함께 고정해 불가능한 조합을 피합니다. 더 나뉘지 않는 loop가 core입니다.
+   core는 loop의 CCC 입력에 걸린 clock(root, 위상)에만 달려 있으므로, 같은 층을 round마다 다시 분석할 때 그 clock이 그대로인 loop는
+   앞 round의 core를 씁니다(`Structure::cores`).
 5. Clock 전파(R5): TOP clock에서 root + phase와 함께. CCC마다 같은 root의 phase를 아는 clock은 함께 바뀌고(CK와 CKB) 다른 입력은 모든 값
    (inverter로 만든 EN / ENB는 상보 유지). root 0과 1에서 다른 값이 되는 출력이 clock입니다. clock마다 `src`를 함께 넘깁니다.
    떠 있을 수 있는 clock net(precharge / domino)은 `dynamic`으로 표시합니다.
@@ -71,6 +73,8 @@ supply와 rail 값(R1, R2)은 `--hier`도 cell 밖 연결까지 합친 전체 ne
    2^20까지이고, 넘으면 그 loop의 net은 반복하지 않는 run과 같이 X(위상 모름)로 봅니다.
    결과는 loop 모양(gate 묶음의 진리표, 배선, clock 위상) 기준으로 실행 내내 캐시합니다(`analysis::SimCache`): `--hier`에서 같은
    cell을 round마다, 인스턴스마다, clock context마다 다시 분석해도 같은 loop는 한 번만 시뮬레이션합니다.
+   어느 run에서든 분주가 보이면 그 loop는 분주기로 정해지고 나머지 고정 입력 조합은 돌리지 않습니다(분주기 loop는 다른 결과를 쓰지
+   않으므로 결과가 같습니다). 반주기마다 gate 묶음을 다시 평가하는 대신, 묶음과 그 입력 값이 같으면 앞의 평가 결과를 씁니다.
 7. Latch 분류(R6): 저장 core에 clock이 들어가면 latch. data가 한 위상에서 저장 net을 정하고 다른 위상에서 loop가 닫히면
    `TransparentLatch`(transparent 위상 포함), 그 밖은 `ClockedOther`, clock이 없으면 `UnclockedBistable`.
 8. 동적 latch(`Report::dyn_latches`, class `DynamicLatch`): loop 없는 CCC 출력 중 한 phase에서는 모든 data 값에 떠 있고 다른 phase에서는
@@ -131,7 +135,8 @@ latch 목록 (`tests/hier.rs`, `redteam/tests/redteam.rs`의 `hier_matches_full`
 `--timing`은 단계별 시간, RSS(현재 / peak, MB), `[hier]` 진행 줄(10초마다 현재 cell, 2초 넘는 cell 요약과 5초 넘는 cell 분석은 따로 한 줄,
 소자 20만 개 이상이거나 닫힌 child 2만 개 이상인 층은 분석 시작 전에 이름과 크기)을 출력하고, 끝에 `[hier] steps:`(flatten / build / analyze /
 opens / children / finish 합계)와 자기 시간이 가장 긴 층 12개(소자, net, 닫힌 child, flatten 횟수, 라운드)를 출력합니다.
-`[sim]` 줄은 loop 시뮬레이션에 쓴 시간, run 수, 새로 시뮬레이션한 loop 수와 캐시에서 가져온 수이고, `[hier] cell results kept:`는 실행 끝에
+`[sim]` 줄은 loop 시뮬레이션에 쓴 시간, run 수, 새로 시뮬레이션한 loop 수와 캐시에서 가져온 수, `[cores]` 줄은 latch core 찾기(4단계)에
+쓴 시간, 새로 나눈 loop 수와 앞 round 결과를 쓴 수이고, `[hier] cell results kept:`는 실행 끝에
 메모리에 남은 cell 결과의 크기(결과, latch, 자식 사용, port 출력, clock 끝점 수)입니다. 출력할 것(latch, 파생 root, rail, clock 끝점,
 발진기, 경계 메모)이 아래에 하나도 없는 자식은 결과 트리에 남기지 않습니다.
 
@@ -211,6 +216,18 @@ sub-block(8bit bus 40개가 지나가는 DQ 블록 모양, `--mesh`면 parity tr
 
 남은 비선형 (저장소 README "성능 관련"과 같음): 분주 cell로 이어진 카운터는 단마다 round 한 번(앞 단 root는 그 cell을 분석해야 생기고 다음 단
 clock은 층의 inverter를 거침), 같은 master의 문맥 수만큼 분석(`--profile`의 `contexts`로 확인), 펼칠 자식이 생길 때마다 층 전체를 다시 flatten / build.
+
+### loop 시뮬레이션과 출력 행 수 (`benches/gen_loopsim.py`, `benches/gen_rows.py`)
+
+`gen_loopsim.py`: 단마다 data mux(선택, 외부 입력)가 있는 TG flop shift ring 12종. ring 하나가 고정 입력 10개짜리 clock loop라서 loop
+시뮬레이션이 2^10 조합을 여러 시작 상태로 돕니다 (`--divide`: 꼬리를 홀수로 닫아 Johnson counter, 분주기). `gen_rows.py`: `TOP > BANK >
+ROW > REG` 64 x 64 x 64 x latch 10개 = latch 줄 262만, 모든 cell에 200 bit bus가 지나갑니다. 규칙은 `supply = V.*`, `nmos = nch.*`, `pmos = pch.*`.
+
+| 입력 | 2026-12-07 전 | 지금 (출력 바이트 단위 동일) |
+| --- | --- | --- |
+| `gen_loopsim.py` | 17.3 s | 1.9 s |
+| `gen_loopsim.py --divide` | 18.1 s | 0.5 s |
+| `gen_rows.py` (`--latches` 파일) | 4.7 s | 2.7 s |
 
 ### 실제 DRAM처럼 설계한 합성 칩 (`benches/gen_ddr3.py`, 정답 비교 `benches/check_truth.py`)
 

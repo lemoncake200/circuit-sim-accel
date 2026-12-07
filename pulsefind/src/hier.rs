@@ -233,10 +233,8 @@ pub fn run(
         writeln!(w, "{{\"type\":\"root\",\"name\":{},\"kind\":\"top_clock\"}}", latchfind::latches::js(name)).map_err(io)?;
     }
     let mut used = FxHashSet::default();
-    let latches = {
-        let mut lw = LatchLines { inner: &mut *w, buf: vec![], id: 0 };
-        h.write_latches_ext(&mut lw, &review, &mut used).map_err(io)?
-    };
+    // pulsefind's latch record form: `type` and `id` first, `input`, ctrl `phase`
+    let latches = h.write_latches_ext(&mut *w, &review, &mut used, true).map_err(io)?;
     let mut shown = 0usize;
     let mut seen: HashSet<&str> = HashSet::new();
     for (name, line, _) in &roots {
@@ -256,38 +254,3 @@ pub fn run(
     Ok(st)
 }
 
-/// Rewrites latchfind's latch lines into pulsefind's latch record: adds `type` and
-/// `id`, `data` -> `input`, ctrl `inverted` 0/1 -> `phase` "+"/"-".
-struct LatchLines<'w> {
-    inner: &'w mut dyn Write,
-    buf: Vec<u8>,
-    id: usize,
-}
-
-impl Write for LatchLines<'_> {
-    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-        self.buf.extend_from_slice(b);
-        // the buffered bytes before `b` hold no newline
-        if !b.contains(&b'\n') {
-            return Ok(b.len());
-        }
-        while let Some(p) = self.buf.iter().position(|&c| c == b'\n') {
-            let line: Vec<u8> = self.buf.drain(..=p).collect();
-            let line = String::from_utf8_lossy(&line[..line.len() - 1]).into_owned();
-            // net names are JSON strings with their quotes escaped, so these tokens
-            // only occur as keys / values of the record itself
-            let line = line
-                .replacen("{\"class\":", &format!("{{\"type\":\"latch\",\"id\":{},\"class\":", self.id), 1)
-                .replacen("\"data\":[", "\"input\":[", 1)
-                .replace("\"inverted\":0", "\"phase\":\"+\"")
-                .replace("\"inverted\":1", "\"phase\":\"-\"")
-                .replace("\"inverted\":null", "\"phase\":null");
-            self.id += 1;
-            writeln!(self.inner, "{line}")?;
-        }
-        Ok(b.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
-    }
-}
