@@ -104,6 +104,11 @@ pub struct Circuit {
     /// Output nets of complete static gates (see "static drivers" in
     /// `build_hinted`): a pass device leaving one is cut there.
     pub static_driver: Vec<bool>,
+    /// Nets that are a CCC output only because a MOS channel to another
+    /// signal net reads them (R5 source / drain, `analysis::channel_clocks`):
+    /// their clocks come from the gate evaluation with known phases only, and
+    /// no logic edge leads to them (they add no loop and no reachability).
+    pub chan_read: Vec<bool>,
     /// Supply nets on a MOS (gate, source or drain) whose rail value (high /
     /// low) neither bulk nor source use decides (R2): those devices are
     /// evaluated as unknown.
@@ -507,6 +512,30 @@ impl Circuit {
         for s in cut.iter().flatten() {
             src_used[*s as usize] = true;
         }
+        // R5 source / drain: a net on one end of a MOS whose other end is a
+        // signal net is read through that channel (the clock on it passes to
+        // the other end, `analysis::channel_clocks`), so it is an output too.
+        // Not an internal node of a series stack (read by nothing else).
+        let mut chan_read = vec![false; nn];
+        for d in 0..devs.len() {
+            if devs[d].kind != DevKind::Mos || cut[d].is_some() {
+                continue;
+            }
+            let (a, b) = (devs[d].pins[0], devs[d].pins[2]);
+            if a == b || sup[a as usize] || sup[b as usize] || stack(a) || stack(b) {
+                continue;
+            }
+            for t in [a, b] {
+                if !gate_used[t as usize] && !src_used[t as usize] && !top.contains(&t) {
+                    chan_read[t as usize] = true;
+                }
+            }
+        }
+        for (n, &c) in chan_read.iter().enumerate() {
+            if c {
+                src_used[n] = true;
+            }
+        }
         // black-box ports are observed by the macro: treat them as used outputs
         // (closed instances of a cone run likewise)
         for inst in flat.blackboxes.iter().map(|b| b.1).chain(flat.closed.iter().copied()) {
@@ -557,6 +586,7 @@ impl Circuit {
             self_loops: FxHashSet::default(),
             x_ccc: vec![],
             static_driver: driver,
+            chan_read,
             unknown_rail_gates,
             hint_analog: vec![],
         };
@@ -834,14 +864,17 @@ impl Circuit {
                     hubs.push(c);
                 } else {
                     for &i in &cc.inputs {
-                        for &o in &cc.outputs {
+                        for &o in cc.outputs.iter().filter(|&&o| !self.chan_read[o as usize]) {
                             edges.push(Edge { from: i, to: o, pol: Pol::Unk, weak: false });
                         }
                     }
                 }
             } else {
                 for &(ii, oi, pol, weak) in &shape.edges {
-                    edges.push(Edge { from: cc.inputs[ii as usize], to: cc.outputs[oi as usize], pol, weak });
+                    let to = cc.outputs[oi as usize];
+                    if !self.chan_read[to as usize] {
+                        edges.push(Edge { from: cc.inputs[ii as usize], to, pol, weak });
+                    }
                 }
             }
             tables.push(shape.table.clone());
@@ -851,7 +884,10 @@ impl Circuit {
         for &c in &hubs {
             let h = self.flat.net_names.len() as u32;
             let cc = &self.cccs[c];
-            let name = format!("{}#opaque_hub", self.flat.net_names[cc.outputs[0] as usize]);
+            // named after its first output a gate reads (as before outputs
+            // read only through a channel were added)
+            let first = cc.outputs.iter().copied().find(|&o| !self.chan_read[o as usize]).unwrap_or(cc.outputs[0]);
+            let name = format!("{}#opaque_hub", self.flat.net_names[first as usize]);
             self.flat.net_names.push(name);
             self.flat.is_supply.push(false);
             self.rail.push(None);
@@ -859,12 +895,13 @@ impl Circuit {
             self.ccc_of.push(Some(c));
             self.can_be_z.push(false);
             self.static_driver.push(false);
+            self.chan_read.push(false);
             self.out_adj.push(vec![]);
             self.in_adj.push(vec![]);
             for &i in &cc.inputs {
                 edges.push(Edge { from: i, to: h, pol: Pol::Unk, weak: false });
             }
-            for &o in &cc.outputs {
+            for &o in cc.outputs.iter().filter(|&&o| !self.chan_read[o as usize]) {
                 edges.push(Edge { from: h, to: o, pol: Pol::Unk, weak: false });
             }
         }

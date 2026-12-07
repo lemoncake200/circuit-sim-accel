@@ -161,6 +161,9 @@ pub struct Report {
     pub group_of: HashMap<u32, Vec<u32>>,
     /// [`Seeds::box_src`] by output net.
     pub box_src: HashMap<u32, Vec<BoxSrc>>,
+    /// Nets whose clock came from a MOS channel (R5 source / drain, see
+    /// `channel_clocks`), not from the gate evaluation.
+    pub by_chan: HashSet<u32>,
 }
 
 /// A latch with no feedback loop: its output net holds charge while its clock
@@ -536,6 +539,7 @@ pub fn analyze_structured(ckt: &Circuit, st: &Structure, seeds: &Seeds, derived:
             m.entry(o).or_insert_with(Vec::new).push(b);
             m
         }),
+        by_chan: HashSet::default(),
     };
     // ------------------------------------------------ clock fixpoint (R5)
     let mut through: HashMap<usize, Vec<Option<Clk>>> = HashMap::default();
@@ -544,7 +548,8 @@ pub fn analyze_structured(ckt: &Circuit, st: &Structure, seeds: &Seeds, derived:
         propagate(ckt, &mut rep);
         let a = loops_pass_clocks(ckt, &mut rep, &mut through, sim);
         let b = opaque_clock_sources(ckt, &mut rep);
-        if !a && !b {
+        // R5 source / drain: only once the rules above have nothing more
+        if !a && !b && !channel_clocks(ckt, &mut rep) {
             capped = false;
             break;
         }
@@ -1725,6 +1730,147 @@ fn opaque_clock_sources(ckt: &Circuit, rep: &mut Report) -> bool {
     changed
 }
 
+/// R5 source / drain: a clock of one root with a known phase on one channel
+/// terminal (source / drain) of a MOS makes the net on the other terminal a
+/// clock too, whatever the MOS gate is (a pass gate or TG with any enable, a
+/// pass device into a node another gate also drives: a fight is X to the gate
+/// evaluation). The gate evaluation already gives most such nets a clock
+/// (with its phase); this adds the clock only to nets it gave none (and to
+/// nets this rule added before), so a phase found there is never changed.
+/// The added clock has the root and phase of the clock on the other terminal
+/// (a channel does not invert; several: [`merge_clk`]) and the net itself as
+/// `src` (the MOS gate enters there). Never into a supply (V* nets stay
+/// power), a root, a loop net (a loop's own simulation decides its nets, the
+/// latch stays the boundary), or back into the complete static gate output
+/// a pass device is cut at (R3). Internal nodes of a series stack carry the
+/// clock on the way but do not keep it. Returns whether a clock was added or
+/// changed.
+fn channel_clocks(ckt: &Circuit, rep: &mut Report) -> bool {
+    let mut by_chan = std::mem::take(&mut rep.by_chan);
+    let changed = channel_fill(ckt, rep, &mut by_chan);
+    rep.by_chan = by_chan;
+    changed
+}
+
+fn channel_fill(ckt: &Circuit, rep: &mut Report, by_chan: &mut HashSet<u32>) -> bool {
+    let f = &ckt.flat;
+    let sup = &f.is_supply;
+    // a pass device cut at a complete static gate's output (R3) passes from
+    // that output only: `t` is such a source of `x`'s CCC. Not when `x` is
+    // driven from outside too (a port of the top cell / of the cell analyzed:
+    // a flat build of the whole netlist need not cut there)
+    let ports: HashSet<u32> = f.top_ports.iter().copied().collect();
+    let into_src = |x: u32, t: u32| !ports.contains(&x) && ckt.ccc_of[x as usize].is_some_and(|c| ckt.cccs[c].sources.contains(&t));
+    let pass = |d: usize| -> Option<(u32, u32)> {
+        let dv = &f.devices[d];
+        if dv.kind != crate::cdl::DevKind::Mos {
+            return None;
+        }
+        let (a, b) = (dv.pins[0], dv.pins[2]);
+        (a != b && !sup[a as usize] && !sup[b as usize]).then_some((a, b))
+    };
+    // only a clock of one root with a known phase passes a channel: one of
+    // unknown phase or several roots came through logic nobody evaluated
+    // (R8, `propagate`'s reachability), so its source is already unsure
+    let known = |c: &Clk| c.root != MULTI && c.phase.is_some();
+    let open = |rep: &Report, by_chan: &HashSet<u32>, t: u32| {
+        !sup[t as usize]
+            && rep.loop_of[t as usize].is_none()
+            && !rep.pinned.contains(&t)
+            && (by_chan.contains(&t) || !rep.clocks.contains_key(&t))
+    };
+    // the first sweep finds whether any MOS has a clock on one end and an
+    // open net on the other; most analyses stop here, without an index
+    let mut seeds: Vec<(u32, u32)> = vec![];
+    for d in 0..f.devices.len() {
+        let Some((a, b)) = pass(d) else { continue };
+        for (x, t) in [(a, b), (b, a)] {
+            if rep.clocks.get(&x).is_some_and(known) && open(rep, by_chan, t) && !into_src(x, t) {
+                seeds.push((x, t));
+            }
+        }
+    }
+    if seeds.is_empty() {
+        return false;
+    }
+    // channel neighbours of every net (CSR)
+    let nn = f.net_names.len();
+    let mut start = vec![0u32; nn + 1];
+    for d in 0..f.devices.len() {
+        if let Some((a, b)) = pass(d) {
+            start[a as usize + 1] += 1;
+            start[b as usize + 1] += 1;
+        }
+    }
+    for i in 0..nn {
+        start[i + 1] += start[i];
+    }
+    let mut fill = start.clone();
+    let mut nb = vec![0u32; start[nn] as usize];
+    for d in 0..f.devices.len() {
+        if let Some((a, b)) = pass(d) {
+            nb[fill[a as usize] as usize] = b;
+            fill[a as usize] += 1;
+            nb[fill[b as usize] as usize] = a;
+            fill[b as usize] += 1;
+        }
+    }
+    drop(fill);
+    // nets something reads (CCC outputs, ports, nets in no CCC) keep the
+    // clock; internal nodes of a series stack carry it only on the way
+    let mut kept = vec![true; nn];
+    for (n, k) in kept.iter_mut().enumerate() {
+        if ckt.ccc_of[n].is_some() {
+            *k = false;
+        }
+    }
+    for cc in &ckt.cccs {
+        for &o in &cc.outputs {
+            kept[o as usize] = true;
+        }
+    }
+    for &p in &f.top_ports {
+        kept[p as usize] = true;
+    }
+    let mut inner: HashMap<u32, Clk> = HashMap::default();
+    let mut changed = false;
+    let mut work: VecDeque<u32> = VecDeque::new();
+    let mut add = |rep: &mut Report, by_chan: &mut HashSet<u32>, inner: &mut HashMap<u32, Clk>, c: Clk, t: u32| -> bool {
+        let nc = Clk { root: c.root, phase: if c.root == MULTI { None } else { c.phase }, src: t };
+        let old = if kept[t as usize] { rep.clocks.get(&t) } else { inner.get(&t) }.copied();
+        let merged = match old {
+            None => nc,
+            Some(old) => merge_clk(old, nc, t),
+        };
+        if old == Some(merged) {
+            return false;
+        }
+        if kept[t as usize] {
+            rep.clocks.insert(t, merged);
+            by_chan.insert(t);
+            changed = true;
+        } else {
+            inner.insert(t, merged);
+        }
+        true
+    };
+    for (x, t) in seeds {
+        let c = rep.clocks[&x];
+        if add(rep, by_chan, &mut inner, c, t) {
+            work.push_back(t);
+        }
+    }
+    while let Some(x) = work.pop_front() {
+        let Some(c) = rep.clocks.get(&x).or_else(|| inner.get(&x)).copied().filter(known) else { continue };
+        for &t in &nb[start[x as usize] as usize..start[x as usize + 1] as usize] {
+            if open(rep, by_chan, t) && !into_src(x, t) && add(rep, by_chan, &mut inner, c, t) {
+                work.push_back(t);
+            }
+        }
+    }
+    changed
+}
+
 /// Give every net of a loop the root, with phases from a BFS over unate edges.
 fn seed_loop_root(ckt: &Circuit, nets: &[u32], root: usize, clocks: &mut HashMap<u32, Clk>) {
     let set: HashSet<u32> = nets.iter().copied().collect();
@@ -1807,7 +1953,7 @@ fn propagate(ckt: &Circuit, rep: &mut Report) {
             }
         } else {
             // unknown phase / several roots: plain reachability through the CCC
-            for &c in &in_cccs[i as usize] {
+            for &c in in_cccs[i as usize].iter().filter(|&&c| !own_chan(ckt, &*rep, c, i)) {
                 let one = ckt.cccs[c].inputs.iter().all(|x| rep.clocks.get(x).is_some_and(|cx| cx.root == ci.root && cx.src == ci.src));
                 for &o in &ckt.cccs[c].outputs {
                     if ckt.out_adj[i as usize].iter().any(|&e| ckt.edges[e].to == o) {
@@ -1851,12 +1997,22 @@ struct RespKey {
 
 type RespMemo = HashMap<RespKey, std::rc::Rc<Vec<(usize, Pol, bool)>>>;
 
+/// A net of CCC `c` whose clock came from a channel of `c` (R5 source /
+/// drain): it is no clock input of `c` itself (a mirror's diode node, a
+/// keeper's gate), whose gate evaluation already found no clock on it.
+fn own_chan(ckt: &Circuit, rep: &Report, c: usize, i: u32) -> bool {
+    ckt.ccc_of[i as usize] == Some(c) && rep.by_chan.contains(&i)
+}
+
 fn resp_key(ckt: &Circuit, rep: &Report, c: usize, root: usize) -> Option<RespKey> {
     let cc = &ckt.cccs[c];
     let t = ckt.tables[c].as_ref()?;
     let (mut mask, mut on0, mut src) = (0usize, 0usize, None);
     let mut one_src = true;
     for (ii, i) in cc.inputs.iter().enumerate() {
+        if own_chan(ckt, rep, c, *i) {
+            continue;
+        }
         if let Some(Clk { root: r, phase: Some(inv), src: s }) = rep.clocks.get(i).copied() {
             if r == root {
                 mask |= 1 << ii;
@@ -2495,9 +2651,26 @@ pub fn clock_ends(ckt: &Circuit, rep: &Report) -> Vec<ClockEnd> {
     // once per CCC / group, not once per input net (a wide CCC with many
     // clock inputs would be quadratic).
     let is_clk = |n: u32| rep.clocks.contains_key(&n);
+    // R5 source / drain: the other end of a MOS channel a clock is on
+    let mut chan_nb: HashMap<u32, Vec<u32>> = HashMap::default();
+    for dv in &f.devices {
+        if dv.kind != crate::cdl::DevKind::Mos {
+            continue;
+        }
+        let (a, b) = (dv.pins[0], dv.pins[2]);
+        if a == b || f.is_supply[a as usize] || f.is_supply[b as usize] {
+            continue;
+        }
+        for (x, t) in [(a, b), (b, a)] {
+            if is_clk(x) {
+                chan_nb.entry(x).or_default().push(t);
+            }
+        }
+    }
     let direct = |i: u32| -> Vec<u32> {
         let mut v: Vec<u32> = ckt.out_adj[i as usize].iter().filter(|&&e| !ckt.influence_only[e]).map(|&e| ckt.edges[e].to).collect();
         v.extend(rep.box_edges.get(&i).into_iter().flatten().map(|&(o, _)| o));
+        v.extend(chan_nb.get(&i).into_iter().flatten().copied());
         v
     };
     // (ins, outs) of every CCC and group that has a clock input
@@ -2552,23 +2725,51 @@ pub fn clock_ends(ckt: &Circuit, rep: &Report) -> Vec<ClockEnd> {
     // a net leads on: clock-like or into storage
     let leads = |o: u32| is_clk(o) || rep.loop_of[o as usize].is_some_and(|l| rep.loops[l].storage());
     let bundle_leads: Vec<usize> = bundles.iter().map(|(_, outs)| outs.iter().filter(|&&o| leads(o)).count()).collect();
-    let mut out = vec![];
-    for &n in &nets {
-        if f.is_supply[n as usize] || ctrl.contains(&n) {
-            continue;
-        }
-        if rep.loop_of[n as usize].is_some_and(|l| rep.loops[l].storage() || rep.loops[l].oscillator) {
-            continue;
-        }
-        if is_port.contains(&n) && driven.contains(&n) {
-            continue;
-        }
-        if direct(n).into_iter().any(|o| o != n && leads(o))
+    // leads on through a gate, a box, or into a latch / oscillator
+    let leads_on = |n: u32| -> bool {
+        ctrl.contains(&n)
+            || rep.loop_of[n as usize].is_some_and(|l| rep.loops[l].storage() || rep.loops[l].oscillator)
+            || (is_port.contains(&n) && driven.contains(&n))
+            || ckt.out_adj[n as usize].iter().filter(|&&e| !ckt.influence_only[e]).any(|&e| ckt.edges[e].to != n && leads(ckt.edges[e].to))
+            || rep.box_edges.get(&n).into_iter().flatten().any(|&(o, _)| o != n && leads(o))
             || bundles_of.get(&n).into_iter().flatten().any(|&b| {
                 let self_out = bundles[b as usize].1.contains(&n) && leads(n);
                 bundle_leads[b as usize] > usize::from(self_out)
             })
-        {
+    };
+    // clock nets joined by MOS channels (R5 source / drain) lead on together:
+    // the clock passes the channel either way
+    let mut grp: HashMap<u32, u32> = HashMap::default();
+    for &n in &nets {
+        if grp.contains_key(&n) || !chan_nb.contains_key(&n) {
+            continue;
+        }
+        grp.insert(n, n);
+        let mut st = vec![n];
+        while let Some(x) = st.pop() {
+            for &t in chan_nb.get(&x).into_iter().flatten() {
+                if is_clk(t) && !grp.contains_key(&t) {
+                    grp.insert(t, n);
+                    st.push(t);
+                }
+            }
+        }
+    }
+    let mut grp_leads: HashSet<u32> = HashSet::default();
+    for (&x, &g) in &grp {
+        if !grp_leads.contains(&g) && leads_on(x) {
+            grp_leads.insert(g);
+        }
+    }
+    let is_out: HashSet<u32> = rep.by_chan.iter().copied().filter(|&n| ckt.ccc_of[n as usize].is_some_and(|c| ckt.cccs[c].outputs.contains(&n))).collect();
+    let mut out = vec![];
+    for &n in &nets {
+        if f.is_supply[n as usize] || leads_on(n) || grp.get(&n).is_some_and(|g| grp_leads.contains(g)) {
+            continue;
+        }
+        // an internal node a channel gave the clock (a stack node): its
+        // group's other nets are listed
+        if rep.by_chan.contains(&n) && !is_out.contains(&n) && !is_port.contains(&n) {
             continue;
         }
         let v = fanout(n);
