@@ -157,7 +157,7 @@ latchfind $N --clock CK --latches latches.jsonl --hier --cache chip.cache --timi
 | `--hier` | subckt마다 자기 층만 만들어 clock 문맥별로 한 번 분석하고 instance마다 재사용. 펼치지 않아도 port를 통해 graph는 이어짐. **full chip 권장**. 시험 netlist와 red-team 사례 전부에서 full flatten과 같은 결과 |
 | `--cone` | clock이 닿는 instance만 펼침. 반복 블록 안까지 clock이 들어가면 거의 전부 펼쳐 메모리가 큼 (MOS 수억 개 규모에서 수십~100 GB 이상). `--hier`를 쓰세요 |
 | `--cache FILE` | CCC 진리표 cache, 바뀐 cell만 다시 계산. `--hier` / `--cone`이면 `FILE.cone`에 cell 요약도 저장 |
-| `--timing` | 단계별 시간, RSS, 진행 줄(`[summary]`, `[hier]`, `[cone]`, `[cache]`)을 stderr에. `--hier`는 끝에 `[hier] steps:`와 자기 시간이 긴 계층 12개 (이슈에 첨부) |
+| `--timing` | 단계별 시간, RSS, 진행 줄(`[summary]`, `[hier]`, `[cone]`, `[cache]`, `[sim]`)을 stderr에. `--hier`는 끝에 `[hier] steps:`, loop 시뮬레이션 시간과 캐시 적중(`[sim]`), 자기 시간이 긴 계층 12개 (이슈에 첨부) |
 | `--profile FILE` | `--hier`의 cell별 크기와 비용을 이름 없이 JSON 줄로 ([latchfind/README.md](latchfind/README.md#--profile-file-실제-netlist-모양을-숫자로-받아오기)) |
 
 발진하는 loop(링 발진기, PLL VCO)는 `[warn] N oscillating loop(s)`로 나열합니다. 발진기는 root로 쓰지 않으므로(R4)
@@ -315,7 +315,7 @@ pulsefind는 `from_data_net`, `size_limited`, `unclassified_odd_loop`, `free_osc
 | 원래 이름이 `supply =`에 맞는 신호 (`VCTRL`, cell 안에서 만든 `vn`) | 예외 없이 supply라 그 net을 지나는 clock / data는 끊김. cell port 이름(`VOUT`)만 맞는 net은 원래 이름(`dq`)을 따라 신호 | redteam `lowercase_v_internal`, `port_named_vout`(통과) |
 | 원래 이름이 `supply =`에 맞지 않는 ground / power (TOP `GND`가 cell port `VSS`에 연결) | 신호로 읽음. bulk에 쓰이면 경고에 나오므로 `supply =`에 추가 | redteam `ground_named_gnd` |
 | 입력 14개 초과 CCC (넓은 pass mux, bit line에 cell이 여러 개 붙은 sense amp) | R8: loop를 시뮬레이션하지 않음. cross-coupled 쌍은 `opaque_ccc`, loop는 `undecided_loop` 후보. 쌍이 아닌 저장 구조는 놓침 | redteam `mux16_into_latch`, `blsa_8cells` |
-| 256 주기 안에 상태가 반복되지 않는 loop, reset 하나를 푸는 것보다 복잡한 순서로만 움직이는 loop | 분주기(새 root)로 보지 않음. 입력이 clock뿐이면 출력이 위상 모름으로 clock을 이어받고 loop는 pass (2026-12-07 전에는 5 주기 이상 분주기도 여기 해당) | 코드 (`simulate_loop`) |
+| 256 주기 안에 상태가 반복되지 않는 loop, reset 하나를 푸는 것보다 복잡한 순서로만 움직이는 loop, 시뮬레이션 총량(모든 고정 입력 조합 x 시작 상태 x 주기)이 반주기 2^20을 넘는 loop | 분주기(새 root)로 보지 않음. 입력이 clock뿐이면 출력이 위상 모름으로 clock을 이어받고 loop는 pass (2026-12-07 전에는 5 주기 이상 분주기도 여기 해당) | 코드 (`simulate_loop`) |
 | pulse 폭 | ps가 아니라 단(stage) 수 | pulsefind README |
 | side 입력 6개 초과, side logic CCC 입력 4개 초과인 pulse 경로 | 열거하지 못하고 `size_limited` | pulsefind README |
 

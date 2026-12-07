@@ -66,7 +66,10 @@ supply와 rail 값(R1, R2)은 `--hier`도 cell 밖 연결까지 합친 전체 ne
    reset으로 한 단만 1이 되는 one-hot pointer ring). 반복 구간에서 반주기마다 바뀌면 따라감, 2주기 이상으로 반복하면 주기와 상관없이
    분주기(`DIVn`, FIFO pointer 포함), X나 256주기 안에 반복하지 않음은 입력이
    clock뿐일 때만 따라감(위상 모름). 입력이 clock뿐이고 따라가면 pass 단, 안정되지 않으면 발진기 경고, 시뮬레이션하지 못하면(R8)
-   root를 위상 모름으로 넘기고 `undecided_loop`.
+   root를 위상 모름으로 넘기고 `undecided_loop`. loop 하나의 시뮬레이션 전체(모든 고정 입력 조합과 시작 상태를 합친 반주기 수)는
+   2^20까지이고, 넘으면 그 loop의 net은 반복하지 않는 run과 같이 X(위상 모름)로 봅니다.
+   결과는 loop 모양(gate 묶음의 진리표, 배선, clock 위상) 기준으로 실행 내내 캐시합니다(`analysis::SimCache`): `--hier`에서 같은
+   cell을 round마다, 인스턴스마다, clock context마다 다시 분석해도 같은 loop는 한 번만 시뮬레이션합니다.
 7. Latch 분류(R6): 저장 core에 clock이 들어가면 latch. data가 한 위상에서 저장 net을 정하고 다른 위상에서 loop가 닫히면
    `TransparentLatch`(transparent 위상 포함), 그 밖은 `ClockedOther`, clock이 없으면 `UnclockedBistable`.
 8. 동적 latch(`Report::dyn_latches`, class `DynamicLatch`): loop 없는 CCC 출력 중 한 phase에서는 모든 data 값에 떠 있고 다른 phase에서는
@@ -127,6 +130,9 @@ latch 목록 (`tests/hier.rs`, `redteam/tests/redteam.rs`의 `hier_matches_full`
 `--timing`은 단계별 시간, RSS(현재 / peak, MB), `[hier]` 진행 줄(10초마다 현재 cell, 2초 넘는 cell 요약과 5초 넘는 cell 분석은 따로 한 줄,
 소자 20만 개 이상이거나 닫힌 child 2만 개 이상인 층은 분석 시작 전에 이름과 크기)을 출력하고, 끝에 `[hier] steps:`(flatten / build / analyze /
 opens / children / finish 합계)와 자기 시간이 가장 긴 층 12개(소자, net, 닫힌 child, flatten 횟수, 라운드)를 출력합니다.
+`[sim]` 줄은 loop 시뮬레이션에 쓴 시간, run 수, 새로 시뮬레이션한 loop 수와 캐시에서 가져온 수이고, `[hier] cell results kept:`는 실행 끝에
+메모리에 남은 cell 결과의 크기(결과, latch, 자식 사용, port 출력, clock 끝점 수)입니다. 출력할 것(latch, 파생 root, rail, clock 끝점,
+발진기, 경계 메모)이 아래에 하나도 없는 자식은 결과 트리에 남기지 않습니다.
 
 ### `--profile FILE`: 실제 netlist 모양을 숫자로 받아오기
 

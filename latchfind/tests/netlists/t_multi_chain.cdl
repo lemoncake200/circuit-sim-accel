@@ -1,0 +1,19 @@
+* A delay cell made of inverter cells on a clock of two roots (CK and WCK
+* merged by a NAND): the MULTI clock crosses every stage as a child output.
+* Each stage's clock `src` must settle at once, not one stage per round.
+.SUBCKT DLYC a y VDD VSS
+X0 a d0 VDD VSS INV
+X1 d0 d1 VDD VSS INV
+X2 d1 d2 VDD VSS INV
+X3 d2 d3 VDD VSS INV
+X4 d3 d4 VDD VSS INV
+X5 d4 d5 VDD VSS INV
+X6 d5 d6 VDD VSS INV
+X7 d6 y VDD VSS INV
+.ENDS
+.SUBCKT TOP CK WCK D VDD VSS
+XN CK WCK m VDD VSS NAND2
+XD m md VDD VSS DLYC
+XB md mdb VDD VSS INV
+XL D q md mdb VDD VSS TGLAT
+.ENDS

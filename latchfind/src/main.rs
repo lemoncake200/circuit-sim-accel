@@ -255,6 +255,7 @@ fn main() {
         print_ends(&per, ends_max);
     }
     if timing {
+        latchfind::hier::print_sim_stats();
         eprintln!(
             "[cache] {} CCCs: {} hits, {} evaluated, {} shapes ({} loaded from file)",
             ckt.cccs.len(),

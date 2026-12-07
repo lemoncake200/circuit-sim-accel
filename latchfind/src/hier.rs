@@ -36,7 +36,7 @@
 //! not by the flattened size. Output (`--latches`) has the same fields and
 //! flat net names as a flat run; it is written by walking the instance tree.
 
-use crate::analysis::{analyze_structured, Clk, Derived, Report, Seeds, Structure, MULTI};
+use crate::analysis::{analyze_structured, Clk, Derived, Report, Seeds, SimCache, Structure, MULTI};
 use crate::cache::CccCache;
 use crate::cdl::{DevKind, Library, Name, Open};
 use crate::circuit::Circuit;
@@ -289,6 +289,11 @@ struct CellResult {
     rails: Vec<(Name, crate::rails::Need, Name, Name)>,
     /// `rails` here or below (instances without any are not walked).
     any_rail: bool,
+    /// Anything the output walks print from this cell or below: a latch, a
+    /// derived root, a rail, a clock end, a free oscillator, a boundary note.
+    /// A child with none of these is dropped from `boxes` (a plain gate cell
+    /// has nothing, and a big netlist has millions of those instances).
+    any_note: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -313,6 +318,9 @@ pub struct HierStats {
     /// `master/net` of supplies used by a MOS whose rail value a level could
     /// not decide (see `Circuit::unknown_rail_gates`).
     pub unknown_rail_gates: std::collections::BTreeSet<String>,
+    /// What the kept cell results hold at the end of the run (see `Hier::results`):
+    /// results, latch records, box uses, port outputs, clock ends.
+    pub result_sizes: Option<(usize, usize, usize, usize, usize)>,
     /// Seconds in each step over all levels (own time, children excluded):
     /// flatten, build (hints + circuit), analyze, opens, children, finish,
     /// level hook (pulsefind's per-level pulse search).
@@ -362,10 +370,24 @@ impl HierStats {
             "[hier] steps: flatten {:.1} s, build {:.1} s, analyze {:.1} s, opens {:.1} s, children {:.1} s, finish {:.1} s{hook}",
             p[0], p[1], p[2], p[3], p[4], p[5]
         );
+        print_sim_stats();
+        if let Some((n, l, b, o, e)) = self.result_sizes {
+            eprintln!("[hier] cell results kept: {n} results, {l} latch records, {b} box uses, {o} port outputs, {e} clock ends");
+        }
         for (t, m, d, n, c, fl, r) in &self.slowest {
             eprintln!("[hier] own time {t:>7.3} s  {m}: {d} devices, {n} nets, {c} closed children, {fl} flattens, {r} rounds");
         }
     }
+}
+
+/// `--timing`: how much of the run went into loop simulation, and how much the
+/// shared cache saved (see `analysis::SimCache`).
+pub fn print_sim_stats() {
+    let (secs, runs, hits, misses) = crate::analysis::sim_stats();
+    if runs == 0 && hits == 0 {
+        return;
+    }
+    eprintln!("[sim] loop simulation {secs:.1} s, {runs} runs, {misses} simulated, {hits} from the cache");
 }
 
 pub struct Hier<'a> {
@@ -398,6 +420,10 @@ pub struct Hier<'a> {
     hook: Option<&'a dyn LevelHook>,
     /// Wall time spent in `cell` calls so far (for own-time accounting).
     nested: f64,
+    /// Loop simulations, kept for the whole run: the same loop shape in
+    /// another round, another instance or another clock context is simulated
+    /// once (see `analysis::SimCache`).
+    sim: SimCache,
     /// Children expanded in an earlier context of the same master: a later
     /// context starts with them open (each expansion wave costs a flatten, a
     /// build and an analysis of the whole level; opening a small child is never
@@ -654,12 +680,13 @@ fn hook_derive(
     rep: &Report,
     data_roots: &FxHashSet<String>,
     ctrl: &[bool],
+    sim: &mut SimCache,
 ) -> LevelDerived {
     let rep0;
     let search = if derived.is_empty() {
         rep
     } else {
-        rep0 = analyze_structured(ckt, st, seeds, &[]);
+        rep0 = analyze_structured(ckt, st, seeds, &[], sim);
         &rep0
     };
     let fd: Vec<bool> = search.roots.iter().map(|r| data_roots.contains(r)).collect();
@@ -745,6 +772,7 @@ impl<'a> Hier<'a> {
             depth: 0,
             hook,
             nested: 0.0,
+            sim: SimCache::default(),
             open_hint: FxHashMap::default(),
             profile: PROFILE.load(std::sync::atomic::Ordering::Relaxed),
         };
@@ -769,6 +797,13 @@ impl<'a> Hier<'a> {
         h.top = h.cell(top, FxHashSet::default(), vec![], vec![], &|ckt: &Circuit| {
             Seeds::from_specs(ckt, &specs).map_err(|e| format!("{e} (with --hier, --clock names a net of the top cell)"))
         })?;
+        h.stats.result_sizes = Some((
+            h.results.len(),
+            h.results.iter().map(|r| r.latches.len()).sum(),
+            h.results.iter().map(|r| r.boxes.len()).sum(),
+            h.results.iter().map(|r| r.outputs.len()).sum(),
+            h.results.iter().map(|r| r.ends.len()).sum(),
+        ));
         Ok(h)
     }
 
@@ -949,7 +984,7 @@ impl<'a> Hier<'a> {
             let mut seen_states: Vec<u64> = vec![];
             let mut unconv = false;
             let (rep, boxes) = loop {
-                let rep = analyze_structured(&ckt, &st, &lv.seeds, &derived);
+                let rep = analyze_structured(&ckt, &st, &lv.seeds, &derived, &mut self.sim);
                 lap(&mut ph, 2, &mut tp);
                 // the expansions wanted depend only on which nets are clocked or
                 // reached (not on phases or roots): a round that changed neither
@@ -976,7 +1011,7 @@ impl<'a> Hier<'a> {
                 // contexts are still moving and finds what the settled one does.
                 let mut hooked = false;
                 if let (Some(h), 0) = (self.hook, rounds) {
-                    let d = hook_derive(h, master, &ckt, &st, &lv.seeds, &derived, &rep, &data_roots, &ctrl);
+                    let d = hook_derive(h, master, &ckt, &st, &lv.seeds, &derived, &rep, &data_roots, &ctrl, &mut self.sim);
                     lap(&mut ph, 6, &mut tp);
                     hooked = true;
                     if !same_roots(&d, &derived) {
@@ -1020,7 +1055,7 @@ impl<'a> Hier<'a> {
                 }
                 if next == lv.seeds || rounds >= MAX_ROUNDS || cycle {
                     if let (Some(h), false) = (self.hook, hooked) {
-                        let d = hook_derive(h, master, &ckt, &st, &lv.seeds, &derived, &rep, &data_roots, &ctrl);
+                        let d = hook_derive(h, master, &ckt, &st, &lv.seeds, &derived, &rep, &data_roots, &ctrl, &mut self.sim);
                         lap(&mut ph, 6, &mut tp);
                         let same = same_roots(&d, &derived);
                         lvd = d;
@@ -1648,6 +1683,13 @@ impl<'a> Hier<'a> {
         let mut over_reach: FxHashSet<u32> = FxHashSet::default();
         let mut over_org: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
         let mut on_net: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
+        // A clock a child passes on keeps the `src` of the input it came from
+        // (`SrcRef::Ctx`). Taking that input's `src` as the analysis has it
+        // would be one round behind, so a chain of cells would need one round
+        // per stage to agree on a `src` (an 8-stage delay cell: 8 rounds).
+        // Instead the output net points at that input net here, and the chain
+        // is followed once all the children are done (`resolve_src`).
+        let mut src_ref: FxHashMap<u32, u32> = FxHashMap::default();
         for (bi, &i) in f.closed.iter().enumerate() {
             for &(_, p) in &f.instances[i].ports {
                 if !sup[p as usize] {
@@ -1679,6 +1721,8 @@ impl<'a> Hier<'a> {
             let mut slot_idx: FxHashMap<usize, u16> = FxHashMap::default();
             // gated `src` classes of the context, first-seen order
             let mut src_of: Vec<u32> = vec![];
+            // the context port's net each class came from (see `src_ref`)
+            let mut src_net_of: Vec<u32> = vec![];
             let mut src_idx: FxHashMap<u32, u16> = FxHashMap::default();
             let mut ctx: Ctx = vec![];
             let mut any_clock = false;
@@ -1710,6 +1754,7 @@ impl<'a> Hier<'a> {
                     let mut class = |x: u32| {
                         *src_idx.entry(x).or_insert_with(|| {
                             src_of.push(x);
+                            src_net_of.push(p);
                             (src_of.len() - 1) as u16
                         })
                     };
@@ -1810,7 +1855,13 @@ impl<'a> Hier<'a> {
                             PortOut::Clock { root, phase, dynamic, pre, src } => {
                                 let src = match src {
                                     SrcRef::Ungated => crate::analysis::UNGATED,
-                                    SrcRef::Ctx(x) => src_of[x as usize],
+                                    SrcRef::Ctx(x) => {
+                                        let q = src_net_of[x as usize];
+                                        if q != p {
+                                            src_ref.insert(p, q);
+                                        }
+                                        src_of[x as usize]
+                                    }
                                     SrcRef::Local(x) => *local_src.entry(x).or_insert(p),
                                 };
                                 let ri = match root {
@@ -1834,7 +1885,13 @@ impl<'a> Hier<'a> {
                             }
                             PortOut::Multi { src } => Out::Multi(match src {
                                 SrcRef::Ungated => p,
-                                SrcRef::Ctx(x) => src_of[x as usize],
+                                SrcRef::Ctx(x) => {
+                                    let q = src_net_of[x as usize];
+                                    if q != p {
+                                        src_ref.insert(p, q);
+                                    }
+                                    src_of[x as usize]
+                                }
                                 SrcRef::Local(x) => *local_src.entry(x).or_insert(p),
                             }),
                             PortOut::Reached => Out::Reached,
@@ -2013,6 +2070,28 @@ impl<'a> Hier<'a> {
                 }
             })
             .collect();
+        // Follow `src_ref` to the net the `src` really comes from: the chain
+        // ends at a net no child passed a clock on to (a port of this level, a
+        // net driven here), whose `src` the analysis already has. A chain that
+        // closes on itself (a ring of cells) stops at the net it returns to.
+        let resolve_src = |p: u32, src: u32| -> u32 {
+            let mut cur = p;
+            let mut seen = 0usize;
+            while let Some(&q) = src_ref.get(&cur) {
+                cur = q;
+                seen += 1;
+                if cur == p || seen > src_ref.len() {
+                    return src;
+                }
+            }
+            if cur == p {
+                return src;
+            }
+            match rep.clocks.get(&cur).copied().or_else(|| over.get(&cur).map(|x| x.0)) {
+                Some(c) => c.src,
+                None => src,
+            }
+        };
         let mut org: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
         let mut reach_set: FxHashSet<u32> = next.reach.iter().copied().collect();
         let mut dyn_set: FxHashSet<u32> = next.dynamic.iter().copied().collect();
@@ -2045,10 +2124,10 @@ impl<'a> Hier<'a> {
                             }
                         };
                         if !conv[bi].contains(&p) {
-                            next.clocks.push((p, Clk { root: ri, phase, src }));
+                            next.clocks.push((p, Clk { root: ri, phase, src: resolve_src(p, src) }));
                         }
                     }
-                    Out::Multi(src) => next.clocks.push((p, Clk { root: MULTI, phase: None, src })),
+                    Out::Multi(src) => next.clocks.push((p, Clk { root: MULTI, phase: None, src: resolve_src(p, src) })),
                     Out::Reached => {
                         if reach_set.insert(p) {
                             next.reach.push(p);
@@ -2228,7 +2307,7 @@ impl<'a> Hier<'a> {
             }
         }
         let unread_net = |p: u32| !read(p) && chan_here[p as usize] == 0 && !box_pass[p as usize];
-        let mut out_boxes = vec![];
+        let mut out_boxes: Vec<BoxUse> = vec![];
         for (i, r, slot_of) in boxes {
             let inst = &f.instances[i];
             let child = &self.results[r];
@@ -2379,11 +2458,26 @@ impl<'a> Hier<'a> {
         let rails: Vec<(Name, crate::rails::Need, Name, Name)> =
             crate::rails::rail_needs(ckt, rep, &recs).into_iter().map(|r| (nm(r.rail), r.need, nm(r.at), nm(r.by))).collect();
         let any_rail = !rails.is_empty() || out_boxes.iter().any(|b| self.results[b.result].any_rail);
-        let ends = crate::analysis::clock_ends(ckt, rep)
+        let ends: Vec<(Name, Option<RootRef>, u32, crate::analysis::EndInfo)> = crate::analysis::clock_ends(ckt, rep)
             .into_iter()
             .map(|e| (nm(e.net), rref_opt(Some(e.root)), e.depth, crate::analysis::EndInfo::of(ckt, &e)))
             .collect();
+        let any_note = any_latch
+            || any_derived
+            || any_rail
+            || !ends.is_empty()
+            || !free_osc.is_empty()
+            || !boundary.is_empty()
+            || report.is_some()
+            || out_boxes.iter().any(|b| self.results[b.result].any_note);
+        // the instance tree is walked only to print those notes, so a child
+        // with none in its subtree is not kept
+        out_boxes.retain(|b| self.results[b.result].any_note);
+        out_boxes.shrink_to_fit();
+        let mut outputs = outputs;
+        outputs.shrink_to_fit();
         CellResult {
+            any_note,
             ends,
             rails,
             any_rail,
@@ -2982,8 +3076,45 @@ fn round_diag(name: &str, round: usize, ckt: &Circuit, old: &Seeds, new: &Seeds)
         + old.groups.iter().filter(|g| !new.groups.contains(g)).count();
     let rd: usize = new.reach.iter().filter(|n| !old.reach.contains(n)).count() + old.reach.iter().filter(|n| !new.reach.contains(n)).count();
     let dd: usize = new.dynamic.iter().filter(|n| !old.dynamic.contains(n)).count() + old.dynamic.iter().filter(|n| !new.dynamic.contains(n)).count();
+    // which fields of the seeds differ at all (a net whose clock differs only
+    // in its `src` shows up here, not in the counts above)
+    let mut fields: Vec<&str> = vec![];
+    for (f, same) in [
+        ("roots", old.roots == new.roots),
+        ("clocks", old.clocks == new.clocks),
+        ("reach", old.reach == new.reach),
+        ("dynamic", old.dynamic == new.dynamic),
+        ("pre", old.pre == new.pre),
+        ("edges", old.edges == new.edges),
+        ("groups", old.groups == new.groups),
+        ("box_src", old.box_src == new.box_src),
+        ("pinned", old.pinned == new.pinned),
+    ] {
+        if !same {
+            fields.push(f);
+        }
+    }
+    // which fields of the seeds differ at all (a net whose clock differs only
+    // in its `src` shows up here, not in the counts above)
+    let mut fields: Vec<&str> = vec![];
+    for (f, same) in [
+        ("roots", old.roots == new.roots),
+        ("clocks", old.clocks == new.clocks),
+        ("reach", old.reach == new.reach),
+        ("dynamic", old.dynamic == new.dynamic),
+        ("pre", old.pre == new.pre),
+        ("edges", old.edges == new.edges),
+        ("groups", old.groups == new.groups),
+        ("box_src", old.box_src == new.box_src),
+        ("pinned", old.pinned == new.pinned),
+    ] {
+        if !same {
+            fields.push(f);
+        }
+    }
     eprintln!(
-        "[hier] {name} round {round} not settled: {n_ch} clock nets, {n_ed} child edges, {rd} reached, {dd} dynamic changed; e.g. {} | edges {}",
+        "[hier] {name} round {round} not settled: {n_ch} clock nets, {n_ed} child edges, {rd} reached, {dd} dynamic changed; fields [{}]; e.g. {} | edges {}",
+        fields.join(" "),
         ch.join(", "),
         ed.join(", ")
     );
