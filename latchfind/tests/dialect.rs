@@ -19,7 +19,7 @@ fn dir() -> String {
 /// names so that `ck$b` compares with `ckb`.
 fn run(file: &str) -> (Vec<String>, Vec<String>, String) {
     let (texts, mut warn) = cdl::read_netlists(&[format!("{}{file}", dir())]).unwrap();
-    let cfg = models_parse("open_10t = .*\n").unwrap();
+    let cfg = models_parse("").unwrap();
     let lib = cdl::parse_all(&texts, &cfg).unwrap();
     warn.extend(lib.warnings.iter().cloned());
     let clocks = vec!["CK".to_string()];
@@ -55,7 +55,7 @@ fn same_circuit_in_other_syntax() {
         ("pins.cdl", vec![]),
         ("crlf.cdl", vec![]),
         ("ground.cdl", vec![]),
-        ("open_res.cdl", vec!["elements of 10T or more decided by rules: 8 open (open_10t)"]),
+        ("open_res.cdl", vec!["8 element(s) with a resistance of 10T or more read as open (not connected)"]),
         ("ignored.cdl", vec!["element lines not read (no MOS/R/C/X): D 1", "L 1", "Q 1", "directives not read: .connect 1"]),
     ] {
         let (f, h, w) = run(file);

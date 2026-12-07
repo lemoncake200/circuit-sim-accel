@@ -54,7 +54,7 @@ cd latchfind && cargo build --locked --release && cargo test --locked && cd ..
 판정 기준 중 아직 정하지 않은 항목(gate되지 않은 decoder 출력, 출력 형식, review 코드 처리, rail 값 정하는 방법 ...)은
 [user-queries.md](user-queries.md)에 있습니다. 항목의 "물을 때"에 해당하는 상황이면 그 질문을 사용자에게 보여 주고,
 답을 그 문서의 짧은 형식(`T: 의견 | Q<번호> | ...`)으로 출력합니다. 답을 대신 고르거나 답에 맞춰 코드를 바꾸지 않습니다.
-정의 없는 cell, 10T 이상 소자, 값 모름 supply처럼 사용자의 값이 필요한 곳도 추측하지 않고 묻습니다.
+정의 없는 cell, 값 모름 supply처럼 사용자의 값이 필요한 곳도 추측하지 않고 묻습니다.
 
 ## 이슈 만들기 (GitHub 접근이 없는 환경)
 

@@ -93,8 +93,6 @@ cell NAND2X = (A B Y VDD VSS) Y = !(A & B)   # 정의 없는 cell: pin(줄 순�
 cell EFUSE  = short                # 모든 pin을 한 net으로
 cell RSW    = (T1 T2 T3) short T1 T3   # 이 pin들만 한 net으로 (나머지 pin은 연결 없음)
 cell DUMMY_.* = open               # 아무 데도 연결하지 않음
-open_10t  = FUSEBOX/R.*            # 10T 이상 소자: open (CELL/소자 이름, CELL은 그 줄이 있는 subckt, 밖이면 (top))
-short_10t = OPT/XR1                # ... short (처음 두 node를 한 net으로)
 rail_high = VBN|VREF.*             # supply의 high / low를 직접 지정 (원래 이름). R2로 정하지 못하는 bias 등
 rail_low  = VBBN                   # 둘 다 맞으면 값 모름
 ```
@@ -118,12 +116,15 @@ rail_low  = VBBN                   # 둘 다 맞으면 값 모름
   - `open`: 연결 없음. `short`: 모든 pin, 또는 적은 pin(이름이나 1부터 센 위치)만 한 net으로.
 
   맞는 master의 모든 instance에 적용하고 정의가 있어도 내용은 쓰지 않습니다. pin 수가 다른 instance는 그대로 두고 경고합니다.
-  저항 parameter가 10T 이상인 instance는 `open_10t` / `short_10t`로만 정합니다. 옛 `short:..` / `cut` / `switch`는 오류입니다.
+  저항 parameter가 10T 이상인 instance는 `cell` 규칙과 상관없이 항상 open입니다. 옛 `short:..` / `cut` / `switch`는 오류입니다.
+- 10T 이상 소자는 규칙 없이 **항상 open**입니다 (2026-12-07 사용자 결정: 저항이 10T면 무조건 open). 실행을 멈추지 않고
+  `N element(s) with a resistance of 10T or more read as open` 경고 한 줄에 개수와 처음 5개(`CELL/소자=값`)를 적습니다.
+  예전의 `open_10t` / `short_10t` 규칙은 없어졌고, rules 파일에 남아 있으면 그 줄을 지우라는 오류가 납니다.
 - `open`: 항상 펼칠 subckt. `--hier`는 clock이 닿는 PLL(링 VCO)을 이름 없이 찾지만(테스트 t_pll_sub), 소자 256개가 넘고
   clock loop가 지나는 cell이 `boundary_loop` 메모로 남으면 여기에 넣습니다.
 
-**정의 없는 cell은 먼저 묻습니다.** `.SUBCKT` 정의도 규칙도 없는 master, `nmos` / `pmos`에 맞지 않는 MOS model,
-규칙 없는 10T 이상 소자가 top 아래에 있으면 latchfind / pulsefind / amsplan(GUI, mlsweb 포함)은 분석 전에 멈추고
+**정의 없는 cell은 먼저 묻습니다.** `.SUBCKT` 정의도 규칙도 없는 master, `nmos` / `pmos`에 맞지 않는 MOS model이
+top 아래에 있으면 latchfind / pulsefind / amsplan(GUI, mlsweb 포함)은 분석 전에 멈추고
 목록과 규칙 파일 초안을 출력합니다 (종료 코드 3). 내용을 추측해 읽으면 clock이 끊기거나 엉뚱하게 이어져 latch를 조용히 놓치기 때문입니다.
 
 ```
@@ -132,7 +133,7 @@ latchfind $N --check        # 목록과 초안만 출력 (남은 것이 없으�
 
 목록에는 master마다 instance 수, pin 수, parameter 이름, 첫 instance 줄과 `# cell 이름 = (P1 .. Pn) OUT = ...`,
 `# cell 이름 = open`, `# cell 이름 = short` 주석 줄이 나옵니다. 한 줄을 골라(식이면 pin 이름과 식을 채워) 주석을 풀어 rules 파일에 넣거나
-정의가 든 netlist를 추가합니다. 10T 이상 소자는 `CELL/소자`마다 `open_10t` / `short_10t` 초안이 나옵니다. MOS model은 `# nmos = ..` / `# pmos = ..` 초안이 나옵니다 (크기나 연결로 P / N을 추측하지 않음).
+정의가 든 netlist를 추가합니다. MOS model은 `# nmos = ..` / `# pmos = ..` 초안이 나옵니다 (크기나 연결로 P / N을 추측하지 않음).
 `--allow-undefined`를 주면 남은 cell은 black box, 맞지 않는 MOS는 on / off를 모르는 X 소자로 읽고 계속합니다. clock이 들어가는
 black box의 구동원 없는 출력은 `BBOX_<net>` root가 되고 그 뒤 latch는 `blackbox_clock` 저신뢰 후보입니다.
 GUI에서는 같은 목록이 Analyze 아래에 나오고 "black box로 읽기" 체크박스가 `--allow-undefined`입니다.
@@ -260,7 +261,7 @@ netlist로 직접 확인, `코드` = 코드만 읽고 판단.
 
 | 규칙 | 내용 |
 | --- | --- |
-| R1 읽기 | 원래 이름(net을 만든 곳의 이름: TOP의 port와 net, cell 안에서 만든 net, `.GLOBAL`)이 `supply =`(기본 `V.*`)에 맞는 net과 node `0`은 예외 없이 supply. cell port 이름은 따지지 않음 (`--hier`는 모든 instance에서 supply에 연결된 port만 supply). P / N은 `nmos` / `pmos` 규칙으로만 정함. 정의 없는 cell, 규칙에 맞지 않는 MOS model, 규칙 없는 10T 이상 소자는 분석 전에 멈추고 물음. 정의 없는 cell은 사용자가 `cell` 규칙(boolean 식 / open / short)으로 씀. TOP port는 외부 입력 |
+| R1 읽기 | 원래 이름(net을 만든 곳의 이름: TOP의 port와 net, cell 안에서 만든 net, `.GLOBAL`)이 `supply =`(기본 `V.*`)에 맞는 net과 node `0`은 예외 없이 supply. cell port 이름은 따지지 않음 (`--hier`는 모든 instance에서 supply에 연결된 port만 supply). P / N은 `nmos` / `pmos` 규칙으로만 정함. 정의 없는 cell, 규칙에 맞지 않는 MOS model은 분석 전에 멈추고 물음. 10T 이상 저항은 항상 open (묻지 않음). 정의 없는 cell은 사용자가 `cell` 규칙(boolean 식 / open / short)으로 씀. TOP port는 외부 입력 |
 | R2 rail | `rail_high` / `rail_low`가 원래 이름에 맞으면 그 값 (사용자 지정 우선, 둘 다 맞으면 값 모름). 그 밖에는 PMOS bulk에만 쓰이면 high, NMOS bulk에만 쓰이면 low, 둘 다이면 값 모름. bulk에 없으면 PMOS source / drain에만 쓰이면 high, NMOS에만 쓰이면 low, 둘 다이거나 gate에만 쓰이면 값 모름 (channel 양 끝이 모두 supply인 clamp / power switch는 세지 않음). `--hier`도 전체 netlist 기준 같은 값. 값 모름 supply가 gate / source / drain에 닿는 MOS는 X로 읽고 그 supply를 경고 한 줄(`supply net(s) are used by MOS, but neither their MOS bulks nor their MOS sources say ...`)에 나열. bias / 기준 전압이면 `rail_high` / `rail_low`로 지정 (도구가 추측하지 않음) |
 | R3 소자 | 모든 MOS는 같은 세기의 switch (W / L / 배수 등 크기는 쓰지 않음). 10T 미만 저항은 도선, capacitor는 무시. 값은 0 / 1 / X / Z, 서로 다른 값이 싸우면 X (어느 쪽이 이기는지 정하지 않음). 완전한 static gate 출력에서 나가는 pass 소자는 그 출력에서 끊음 |
 | R4 loop | net graph의 SCC가 loop. 짝수 cycle이 있으면 저장 후보. 홀수 loop가 clock 없이 돌거나 clock을 넣어도 안정되지 않으면 발진기: 경고만 하고 root로 쓰지 않음 (그 net을 `--clock`에 주면 root). 예외(recall 우선): pulsefind는 TOP clock이 닿지 않는 자유 발진기를 `FREEOSCk` root로 쓰고 그 latch에 `free_oscillator` review 코드를 붙임 |
@@ -368,7 +369,7 @@ latchfind / pulsefind / amsplan은 같은 reader(`latchfind/src/cdl.rs`)를 씁�
 | `W='2*wp'`, `W=wp`, `W={k*wn}`, `W = 1u`, `.PARAM`, subckt parameter 기본값 | 계산함. 크기는 판정에 쓰지 않고(R3) 저항의 10T 판정과 amsplan 출력에만 씀 | 같은 테스트 (`params.cdl`), 단위 테스트 `numbers_and_expressions` |
 | 노드 `0` | ground (global, supply) | 같은 테스트 (`ground.cdl`) |
 | supply가 아닌 `.GLOBAL` net을 cell 안에서 port 없이 씀 (global clock) | 계층을 따라 port로 넘김 (`--hier`도 이어짐) | 테스트 `global_clock_inside_cells` |
-| 10T 이상 저항, 저항 parameter(`R`, `Rt`, `res`, `resistance`)가 10T 이상인 `X` instance와 `Rt` strap | open / short를 정하지 않고 분석 전에 멈춰 목록과 규칙 초안 출력 (종료 코드 3, `--check`). `open_10t` / `short_10t`만 정함 (`X` instance도 master의 `cell` 규칙과 상관없이, 둘 다 맞으면 오류). `--allow-undefined`면 open으로 읽고 경고 | 단위 테스트 `resistor_of_10t_is_listed`, 테스트 `elements_of_10t_are_decided_by_open_10t_and_short_10t`, `same_circuit_in_other_syntax` (`open_res.cdl`) |
+| 10T 이상 저항, 저항 parameter(`R`, `Rt`, `res`, `resistance`)가 10T 이상인 `X` instance와 `Rt` strap | 항상 open (pin 수, cell 이름, master의 `cell` 규칙과 상관없이). 멈추지 않고 개수 경고 한 줄. 옛 `open_10t` / `short_10t` 규칙은 오류 | 단위 테스트 `resistor_of_10t_is_open`, 테스트 `elements_of_10t_are_always_open`, `same_circuit_in_other_syntax` (`open_res.cdl`) |
 | `Rt` strap만으로 된 cell(EM / metal option)에 닫힌 strap이 여럿 (사슬, 독립 strap 두 개) | 모두 short. port 3개 이상을 한 net으로 묶게 되는 strap만 selector의 선택 안 된 입력으로 보고 open (`Rt`가 같아 정할 수 없으면 닫고 경고) | 테스트 `straps_and_clamps_on_clock_path` |
 | MOS bulk인데 `supply =`에 맞지 않는 net (`GND`, shield / dummy supply) | 경고 한 줄 (bulk 개수 순 5개). 신호로 읽히므로 실제 supply면 그 위 gate가 rail을 잃고 clock이 조용히 멈춤 | 테스트 `bulk_net_outside_supply_rule_is_warned` |
 | 한 cell에 clock buffer와 VDD-VSS 사이 큰 clamp NMOS | rail은 bulk로 먼저 정하므로(R2) 영향 없음 | 테스트 `straps_and_clamps_on_clock_path` |
