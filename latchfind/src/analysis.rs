@@ -539,13 +539,18 @@ pub fn analyze_structured(ckt: &Circuit, st: &Structure, seeds: &Seeds, derived:
     };
     // ------------------------------------------------ clock fixpoint (R5)
     let mut through: HashMap<usize, Vec<Option<Clk>>> = HashMap::default();
+    let mut capped = true;
     for _ in 0..256 {
         propagate(ckt, &mut rep);
         let a = loops_pass_clocks(ckt, &mut rep, &mut through, sim);
         let b = opaque_clock_sources(ckt, &mut rep);
         if !a && !b {
+            capped = false;
             break;
         }
+    }
+    if capped {
+        bump(&FIXPOINT_CAPPED, 1);
     }
     // ------------------------------------------------ loops: oscillators, latches (R4, R6)
     for li in 0..rep.loops.len() {
@@ -640,7 +645,9 @@ struct LoopResponse {
 ///   never a pass stage.
 /// A loop with a CCC without a table, more than [`MAX_LOOP_NETS`] nets or more
 /// than [`MAX_HELD_INPUTS`] held inputs is not simulated: `undecided`, and its
-/// nets follow every entering root with unknown phase.
+/// nets follow every entering root with unknown phase. A net whose run stops
+/// before it knows (`GaveUp`: no repeat within [`MAX_CYCLES`], or the budget
+/// spent) makes the loop `undecided` too, and follows with unknown phase.
 fn loop_response(ckt: &Circuit, rep: &Report, li: usize, sim: &mut SimMemo) -> LoopResponse {
     let l = &rep.loops[li];
     let mut res = LoopResponse::default();
@@ -709,6 +716,14 @@ fn loop_response(ckt: &Circuit, rep: &Report, li: usize, sim: &mut SimMemo) -> L
                     }
                     NetMove::Follows(p) if n == 0 => Some(p),
                     NetMove::Follows(_) => None,
+                    // the run stopped before it knew (no repeat within
+                    // `MAX_CYCLES`, or the loop's budget ran out): not a
+                    // reason to stop the clock here, so the net keeps it with
+                    // unknown phase and the loop is listed for review
+                    NetMove::GaveUp => {
+                        res.undecided = true;
+                        None
+                    }
                     NetMove::Unknown if clock_only => None,
                     // an oscillation is an X too (R4: warned, no root of its own)
                     NetMove::Unsettled => {
@@ -728,7 +743,7 @@ fn loop_response(ckt: &Circuit, rep: &Report, li: usize, sim: &mut SimMemo) -> L
                 });
             }
         }
-        if clock_only && followed && !res.divider && !res.unsettled {
+        if clock_only && followed && !res.divider && !res.unsettled && !res.undecided {
             res.pass = true;
         }
         for (j, f) in follow.into_iter().enumerate() {
@@ -814,6 +829,9 @@ enum NetMove {
     Divides,
     /// X, or no regular pattern.
     Unknown,
+    /// The run stopped before its state repeated ([`MAX_CYCLES`]) or the
+    /// loop's budget ([`MAX_HALF_CYCLES`]) ran out.
+    GaveUp,
     /// The run did not settle in some half cycle.
     Unsettled,
 }
@@ -848,6 +866,19 @@ pub static SIM_MISSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 
 fn bump(c: &std::sync::atomic::AtomicU64, n: u64) {
     c.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Analyses whose clock fixpoint (clocks through loops, R5) still changed
+/// after its 256 passes: clocks there may be incomplete ([`warn_capped`]).
+pub static FIXPOINT_CAPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// stderr: a warning when some analysis stopped its clock fixpoint at the pass
+/// limit (clocks and latches past it may be missing there).
+pub fn warn_capped() {
+    let n = FIXPOINT_CAPPED.load(std::sync::atomic::Ordering::Relaxed);
+    if n > 0 {
+        eprintln!("[warn] clock propagation through loops was still changing after 256 passes in {n} analysis(es): clocks and latches past those loops may be missing");
+    }
 }
 
 /// `(seconds, runs, hits, misses)` of loop simulation so far.
@@ -983,7 +1014,7 @@ fn simulate_loop(ckt: &Circuit, w: &[usize], nets: &[u32], held: &[u32], list: &
         for cyc in 0..MAX_CYCLES {
             for r in [false, true] {
                 if *budget == 0 {
-                    return (vec![NetMove::Unknown; m], None);
+                    return (vec![NetMove::GaveUp; m], None);
                 }
                 *budget -= 1;
                 for (k, &(_, p)) in list.iter().enumerate() {
@@ -1018,7 +1049,7 @@ fn simulate_loop(ckt: &Circuit, w: &[usize], nets: &[u32], held: &[u32], list: &
             }
             at.insert(state, cyc);
         }
-        (vec![NetMove::Unknown; m], Some(val))
+        (vec![NetMove::GaveUp; m], Some(val))
     };
     let start = |v: u64, from: Option<&Vec<Option<bool>>>, init: bool| -> Vec<Option<bool>> {
         let mut val: Vec<Option<bool>> = match from {

@@ -331,3 +331,16 @@ fn pointer_rings_clock_their_fifo_latches() {
         assert!(root.starts_with("DIV"), "{fifo}: latch on the pointer: {root}");
     }
 }
+
+#[test]
+fn long_period_loop_keeps_its_clock() {
+    // a loop whose state does not repeat within the simulated cycles (an LFSR
+    // of period 511) is undecided, not a clock stop: its nets keep the clock
+    // with unknown phase, and the latch they clock is found
+    let (c, r) = run("t_lfsr", &["CK"]);
+    let (l, _) = r.core_of(&c, "XF0/XS/n1").unwrap();
+    assert!(l.undecided, "LFSR loop is listed as undecided");
+    let (_, core) = r.core_of(&c, "XL/n1").unwrap();
+    let core = core.expect("latch core");
+    assert!(!core.clock_inputs.is_empty(), "latch on the LFSR output has a clock input");
+}

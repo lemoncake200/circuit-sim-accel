@@ -1,0 +1,23 @@
+* A 9-bit LFSR (x^9 + x^5 + 1): its state repeats only every 511 clock
+* periods, past the loop simulation's cycle bound. Its last stage clocks a
+* latch, which must still be found (the loop is listed for review).
+.SUBCKT XOR2 a b y VDD VSS
+X0 a b n VDD VSS NAND2
+X1 a n p VDD VSS NAND2
+X2 b n q VDD VSS NAND2
+X3 p q y VDD VSS NAND2
+.ENDS
+.SUBCKT TOP CK DIN VDD VSS
+XF0 f q0 CK VDD VSS DFF
+XF1 q0 q1 CK VDD VSS DFF
+XF2 q1 q2 CK VDD VSS DFF
+XF3 q2 q3 CK VDD VSS DFF
+XF4 q3 q4 CK VDD VSS DFF
+XF5 q4 q5 CK VDD VSS DFF
+XF6 q5 q6 CK VDD VSS DFF
+XF7 q6 q7 CK VDD VSS DFF
+XF8 q7 q8 CK VDD VSS DFF
+XX q8 q4 f VDD VSS XOR2
+XPI q8 pb VDD VSS INV
+XL DIN o q8 pb VDD VSS TGLAT
+.ENDS

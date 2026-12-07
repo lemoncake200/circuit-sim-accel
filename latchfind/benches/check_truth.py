@@ -26,7 +26,7 @@ ap.add_argument("--latches", required=True, help="latchfind --latches output (JS
 ap.add_argument("--pulses", help="pulsefind --hier output (JSONL)")
 ap.add_argument("--json", help="write a summary as JSON here")
 ap.add_argument("--show", type=int, default=6, help="groups to list per tag")
-ap.add_argument("--strict", action="store_true", help="exit 1 when a must-find latch is missed or a must-not latch is reported")
+ap.add_argument("--strict", action="store_true", help="exit 1 when a must-find latch is missed or a must-not latch is reported (by latchfind, or by pulsefind with --pulses)")
 a = ap.parse_args()
 
 T = json.load(open(a.truth))
@@ -146,5 +146,10 @@ if a.json:
 must_miss = sum(v["truth"] - v["reported"] for v in summary["tags"].values() if v["expect"] == "must")
 must_not = sum(v["reported"] for v in summary["tags"].values() if v["expect"] == "must not")
 print(f"\nmust-find missed: {must_miss:,}   must-not reported: {must_not:,}")
-if a.strict and (must_miss or must_not):
+p_miss = p_not = 0
+if a.pulses:
+    p_miss = sum(v["truth"] - v["pulsefind_reported"] for v in summary["tags"].values() if v["expect"] == "must" and "pulsefind_reported" in v)
+    p_not = sum(v["pulsefind_reported"] for v in summary["tags"].values() if v["expect"] == "must not" and "pulsefind_reported" in v)
+    print(f"pulsefind must-find missed: {p_miss:,}   must-not reported: {p_not:,}")
+if a.strict and (must_miss or must_not or p_miss or p_not):
     sys.exit(1)

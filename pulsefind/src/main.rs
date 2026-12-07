@@ -83,6 +83,7 @@ fn main() {
             eprint!("{w}");
         }
     }
+    latchfind::analysis::warn_capped();
     if out.data_skipped > 0 {
         eprintln!(
             "[pulsefind] warning: data-stem pulse search stopped at --data-budget {} ({} data stems skipped); pulses made from data (ATD) may be missing. Raise --data-budget (0 = no limit) to search all",
@@ -281,6 +282,10 @@ fn run_hier(lib: &cdl::Library, t0: std::time::Instant, top: Option<&str>, cfg: 
     if let Some(p) = profile {
         std::fs::write(p, &st.profile).unwrap_or_else(|e| panic!("{p}: {e}"));
         eprintln!("profile -> {p}");
+    }
+    latchfind::analysis::warn_capped();
+    if st.hier.unconverged > 0 && !timing {
+        eprintln!("[warn] {} level(s) did not converge (clock contexts still changing): latches and pulses there may be incomplete", st.hier.unconverged);
     }
     if !st.data_limited.is_empty() {
         eprintln!(
