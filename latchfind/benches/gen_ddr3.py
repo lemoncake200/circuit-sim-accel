@@ -49,7 +49,7 @@ CDL dialect: `.GLOBAL` array rails, `*.PININFO`, `$` comments, `+` continuations
 parameterized cells and instance parameters (variants), `M=`, X-line MOS,
 X-line resistors / capacitors, `R`/`C` lines, BJT `Q` and diode `D` lines
 (read with a warning), metal option / e-fuse cells (undefined masters with
-R=; the rules say `cell .. = short`, and `open_10t` for the 10T ones),
+R=; the rules say `cell .. = short`; the 10T ones are open without a rule),
 bus ports `<n:m>`, `/` before the master, lower-case keywords.
 
 Outputs (PREFIX given with --out):
@@ -1684,8 +1684,7 @@ with open(a.out + ".cdl", "w") as f:
         write_master(f, m)
 
 with open(a.out + ".rules", "w") as f:
-    f.write("supply = V.*\nnmos = nch.*\npmos = pch.*\nres = rpoly.*\ncap = cmim.*\ncell EFUSE|MOPT = short\n"
-            "open_10t = FUSEBOX/XEF.*|PERI/XMO.*\n")
+    f.write("supply = V.*\nnmos = nch.*\npmos = pch.*\nres = rpoly.*\ncap = cmim.*\ncell EFUSE|MOPT = short\n")
 
 clocks = ["CK_T:CK_C"] + [f"{x}DQS_T:{x}DQS_C" for x in LANE]
 ck_args = " ".join(f"--clock {c}" for c in clocks)

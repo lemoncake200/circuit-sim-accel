@@ -100,6 +100,5 @@ XL1 D QB G GB VDD VSS TGLAT
 ([README](../README.md#2-이름-규칙-파일---config----rules)).
 
 - 정의 없는 cell: `cell` 규칙(boolean 식 / open / short) 또는 정의 netlist 추가.
-- 10T 이상 소자: `open_10t` / `short_10t`.
 - 규칙에 맞지 않는 MOS model: `nmos` / `pmos` regex.
 - 값 모름 supply: `rail_high` / `rail_low` (Q4).

@@ -284,24 +284,18 @@ struct ParseStats {
     orphan_plus: usize,
     /// sizes that could not be evaluated: (count, first example)
     size_fail: (usize, String),
+    /// elements of 10T or more, read as open: (count, first examples)
+    open_res: (usize, Vec<String>),
 }
 
-/// An element with a resistance of 10T or more ([`RT_OPEN`]): an `R` line, an
-/// `X ... Rt=` strap or an `X` instance with `R=` / `Rt=` / `res=` /
-/// `resistance=`. The tools do not decide whether it is open or short: a rule
-/// does ([`Library::decide_10t`]), else the run stops and lists it.
-#[derive(Debug, Clone)]
-pub struct Big10T {
-    /// subckt the line is written in, `(top)` outside any
-    pub owner: String,
-    pub name: String,
-    /// the value as written
-    pub value: String,
-    /// `open` / `short` (`open_10t` / `short_10t` rule); `None`: no rule
-    /// (read as open, listed)
-    pub decided: Option<&'static str>,
-    /// the element as read
-    elem: Elem,
+impl ParseStats {
+    /// An element of 10T or more (`CELL/NAME`, value as written): open.
+    fn count_10t(&mut self, owner: &str, name: &str, value: &str) {
+        self.open_res.0 += 1;
+        if self.open_res.1.len() < 5 {
+            self.open_res.1.push(format!("{owner}/{name}={value}"));
+        }
+    }
 }
 
 /// Value of parameter `n` (lower case): the subckt's own default first, then
@@ -324,8 +318,6 @@ pub struct Library {
     /// `.PARAM` values outside any subckt, lower-case keys (later wins).
     params: Vec<(String, String)>,
     stats: ParseStats,
-    /// Elements of 10T or more, in reading order (see [`Big10T`]).
-    pub big_10t: Vec<Big10T>,
     /// Netlist problems found while reading (`parse_all` / `Library::finish`):
     /// undefined masters, pin-count mismatches, duplicate or unterminated
     /// subckts, recursive instances. The run goes on; these are for the user.
@@ -612,7 +604,7 @@ impl Library {
                                 None => self.top_elems.push(e.clone()),
                             }
                         }
-                        self.big_10t.push(Big10T { owner: o, name, value, decided: None, elem: e });
+                        self.stats.count_10t(&o, &name, &value);
                     }
                     Line::Bad(m) => {
                         let o = owner(&cur);
@@ -709,69 +701,17 @@ impl Library {
                 Some(o) => &mut self.subckts.get_mut(o).expect("listed subckt").elems,
                 None => &mut self.top_elems,
             };
-            let mut big = vec![];
+            let o = owner.clone().unwrap_or_else(|| "(top)".into());
             for (k, value) in drop_.into_iter().rev() {
                 let e = elems.remove(k);
                 let name = match &e {
                     Elem::Dev { name, .. } | Elem::Inst { name, .. } => name.to_string(),
                     Elem::Strap { .. } => String::new(),
                 };
-                big.push(Big10T { owner: owner.clone().unwrap_or_else(|| "(top)".into()), name, value, decided: None, elem: e });
+                self.stats.count_10t(&o, &name, &value);
             }
-            self.big_10t.extend(big.into_iter().rev());
         }
         self.stats.size_fail = fail;
-    }
-
-    /// Elements of 10T or more ([`Big10T`], called by [`parse_all`] after
-    /// [`Library::eval_sizes`]): an `open_10t` / `short_10t` rule on
-    /// `CELL/ELEMENT` decides (short: the first two nodes are one net), also
-    /// for an `X` instance whose master has a `cell` rule. Without a rule it stays open and is listed
-    /// by [`Library::undefined_masters`]. A name matching both rules is an error.
-    pub fn decide_10t(&mut self, cfg: &Config) -> Result<(), String> {
-        let mut big = std::mem::take(&mut self.big_10t);
-        for b in &mut big {
-            let key = format!("{}/{}", b.owner, b.name);
-            let (open, short) = (cfg.open_10t.iter().any(|r| r.is_match(&key)), cfg.short_10t.iter().any(|r| r.is_match(&key)));
-            if open && short {
-                return Err(format!("{key} (value {}) matches both an open_10t and a short_10t rule", b.value));
-            }
-            b.decided = if short {
-                Some("short")
-            } else if open {
-                Some("open")
-            } else {
-                None
-            };
-            let elems = if b.owner == "(top)" && !self.subckts.contains_key("(top)") {
-                &mut self.top_elems
-            } else {
-                match self.subckts.get_mut(&b.owner) {
-                    Some(s) => &mut s.elems,
-                    None => continue,
-                }
-            };
-            match (b.decided, &b.elem) {
-                (Some("short"), Elem::Strap { a, b: bb, .. }) => {
-                    if let Some(Elem::Strap { rt, .. }) =
-                        elems.iter_mut().find(|e| matches!(e, Elem::Strap { a: x, b: y, rt } if x == a && y == bb && *rt >= RT_OPEN))
-                    {
-                        *rt = 0.0;
-                    }
-                }
-                (Some("short"), Elem::Dev { nodes, .. } | Elem::Inst { nodes, .. }) if nodes.len() >= 2 => {
-                    elems.push(Elem::Strap { a: nodes[0].clone(), b: nodes[1].clone(), rt: 0.0 });
-                }
-                _ => {}
-            }
-        }
-        let count = |d: Option<&str>| big.iter().filter(|b| b.decided == d).count();
-        let (o, sh) = (count(Some("open")), count(Some("short")));
-        if o + sh > 0 {
-            self.warnings.push(format!("elements of 10T or more decided by rules: {o} open (open_10t), {sh} short (short_10t)"));
-        }
-        self.big_10t = big;
-        Ok(())
     }
 
     /// `cell` rules (called by [`parse_all`] after [`Library::finish`]): every
@@ -973,26 +913,6 @@ impl Library {
         }
         let mut v: Vec<Undefined> = m.into_values().collect();
         v.sort_by(|a, b| b.instances.cmp(&a.instances).then_with(|| a.master.cmp(&b.master)));
-        // elements of 10T or more without a rule, in the cells under the top
-        let top_owner = top.clone().unwrap_or_else(|| "(top)".into());
-        for b in self.big_10t.iter().filter(|b| b.decided.is_none() && (b.owner == top_owner || seen.contains(b.owner.as_str()))) {
-            let nodes: Vec<&str> = match &b.elem {
-                Elem::Dev { nodes, .. } | Elem::Inst { nodes, .. } => nodes.iter().map(|n| &**n).collect(),
-                Elem::Strap { a, b, .. } => vec![&**a, &**b],
-            };
-            let master = match &b.elem {
-                Elem::Inst { master, .. } => format!(" {master}"),
-                _ => String::new(),
-            };
-            v.push(Undefined {
-                master: format!("{}/{}", b.owner, b.name),
-                ten_t: true,
-                instances: 1,
-                params: vec![b.value.clone()],
-                example: format!("in {}: {} {}{master} = {}", b.owner, b.name, nodes.join(" "), b.value),
-                ..Default::default()
-            });
-        }
         let mut vm: Vec<Undefined> = models.into_values().collect();
         vm.sort_by(|a, b| b.instances.cmp(&a.instances).then_with(|| a.master.cmp(&b.master)));
         v.extend(vm);
@@ -1275,6 +1195,10 @@ impl Library {
         }
         if st.orphan_plus > 0 {
             w.push(format!("{} '+' continuation line(s) at the start of a file continue nothing: dropped", st.orphan_plus));
+        }
+        if st.open_res.0 > 0 {
+            let more = if st.open_res.0 > st.open_res.1.len() { ", ..." } else { "" };
+            w.push(format!("{} element(s) with a resistance of 10T or more read as open (not connected): {}{more}", st.open_res.0, st.open_res.1.join(", ")));
         }
         if st.size_fail.0 > 0 {
             w.push(format!(
@@ -2400,9 +2324,6 @@ pub struct Undefined {
     /// A MOS model that neither `nmos` nor `pmos` matches (R1: P / N come
     /// from the model rules only); `instances` counts its device lines.
     pub model: bool,
-    /// An element of 10T or more without a rule ([`Big10T`]): `master` is
-    /// `CELL/ELEMENT`, `params` holds its value.
-    pub ten_t: bool,
     /// instance lines under the top cell
     pub instances: usize,
     /// pin counts seen (sorted)
@@ -2430,19 +2351,8 @@ pub fn gate_undefined(lib: &Library, top: Option<&str>, cfg: &Config, allow: boo
 /// The one-line warning when undefined masters are read as black boxes
 /// (`--allow-undefined`): most instances first, the first five by name.
 pub fn undefined_warning(u: &[Undefined]) -> String {
-    let (ut, u): (Vec<&Undefined>, Vec<&Undefined>) = u.iter().partition(|x| x.ten_t);
-    let tw = if ut.is_empty() {
-        String::new()
-    } else {
-        let ex: Vec<String> = ut.iter().take(5).map(|x| x.master.clone()).collect();
-        format!("{} element(s) of 10T or more without an open_10t / short_10t rule read as open: {}{}", ut.len(), ex.join(", "), if ut.len() > 5 { ", ..." } else { "" })
-    };
-    let w = undefined_warning_rest(&u);
-    match (w.is_empty(), tw.is_empty()) {
-        (_, true) => w,
-        (true, false) => tw,
-        (false, false) => format!("{w}; {tw}"),
-    }
+    let u: Vec<&Undefined> = u.iter().collect();
+    undefined_warning_rest(&u)
 }
 
 fn undefined_warning_rest(u: &[&Undefined]) -> String {
@@ -2471,35 +2381,8 @@ fn undefined_warning_rest(u: &[&Undefined]) -> String {
 /// looks like, then a rules-file stub with one commented line per choice, to
 /// copy into `--config` and uncomment.
 pub fn undefined_report(u: &[Undefined]) -> String {
-    use std::fmt::Write;
-    let (ut, u): (Vec<&Undefined>, Vec<&Undefined>) = u.iter().partition(|x| x.ten_t);
-    let mut s = String::new();
-    if !ut.is_empty() {
-        let _ = writeln!(s, "{} element(s) with a resistance of 10T or more: the tool does not decide whether each is open or short:", ut.len());
-        for x in &ut {
-            let _ = writeln!(s, "  {:<32} {}", x.master, x.example);
-        }
-        let _ = writeln!(s);
-        let _ = writeln!(s, "Decide each in the --config file, open or short (CELL/ELEMENT, regexes matching the whole name):");
-        let mut by_cell: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
-        for x in &ut {
-            let (c, e) = x.master.rsplit_once('/').unwrap_or(("", &x.master));
-            by_cell.entry(c).or_default().push(e);
-        }
-        for (c, es) in &by_cell {
-            let names: Vec<String> = es.iter().map(|e| regex::escape(e)).collect();
-            let re = if names.len() == 1 { format!("{}/{}", regex::escape(c), names[0]) } else { format!("{}/({})", regex::escape(c), names.join("|")) };
-            let _ = writeln!(s, "# open_10t = {re}");
-            let _ = writeln!(s, "# short_10t = {re}");
-        }
-        let _ = writeln!(s);
-        if u.is_empty() {
-            let _ = write!(s, "Or pass --allow-undefined to read them as open.");
-            return s;
-        }
-    }
-    s.push_str(&undefined_report_rest(&u));
-    s
+    let u: Vec<&Undefined> = u.iter().collect();
+    undefined_report_rest(&u)
 }
 
 fn undefined_report_rest(u: &[&Undefined]) -> String {
@@ -2564,7 +2447,6 @@ pub fn parse_all(texts: &[String], cfg: &Config) -> Result<Library, String> {
         lib.parse(t)?;
     }
     lib.eval_sizes();
-    lib.decide_10t(cfg)?;
     lib.resolve_x_mos(cfg);
     lib.finish();
     lib.resolve_selectors();
@@ -2636,7 +2518,8 @@ enum Line {
     /// malformed line (skipped)
     Bad(String),
     /// element of [`RT_OPEN`] or more: name, value as written, the element
-    /// (a strap is kept, open; anything else dropped until a rule decides)
+    /// (always open: a strap is kept with its Rt, which no step closes;
+    /// anything else is dropped)
     Big(String, String, Elem),
 }
 
@@ -3281,10 +3164,10 @@ XB2 a VDD VSS B M=2
     }
 
     /// A resistor or an instance whose resistance-like parameter (`R`, `Rt`,
-    /// `res`, `resistance`, any pin count) is 10T or more is listed for the
-    /// user (open until a rule decides); smaller ones stay.
+    /// `res`, `resistance`, any pin count) is 10T or more is open, always:
+    /// no rule, no stop, one warning with the count; smaller ones stay.
     #[test]
-    fn resistor_of_10t_is_listed() {
+    fn resistor_of_10t_is_open() {
         let t = "\
 .PARAM rbig=10T rsm=1k
 .SUBCKT T a b c
@@ -3313,29 +3196,18 @@ R1 a b 1k
 .ENDS
 ";
         let lib = super::parse_all(&[t.to_string()], &Config::default()).unwrap();
-        let u = lib.undefined_masters(Some("T"), &Config::default()).unwrap();
-        let mut listed: Vec<&str> = u.iter().filter(|x| x.ten_t).map(|x| x.master.as_str()).collect();
-        listed.sort_unstable();
-        assert_eq!(listed, ["T/R1", "T/R2", "T/R3", "T/XE1", "T/XE2", "T/XE3", "T/XE4", "T/XE5", "T/XE6", "T/XR7", "T/XR8"]);
-        let rep = super::undefined_report(&u);
-        assert!(rep.contains("# open_10t = T/(") && rep.contains("# short_10t = T/("), "{rep}");
-        // read as open meanwhile (--allow-undefined)
+        assert!(lib.undefined_masters(Some("T"), &Config::default()).unwrap().is_empty());
+        let w = lib.warnings.join("\n");
+        assert!(w.contains("11 element(s) with a resistance of 10T or more read as open (not connected): T/R1=10T, "), "{w}");
         let f = lib.flatten(Some("T"), &Config::default()).unwrap();
         let names: Vec<&str> = f.devices.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, ["R4", "R5", "R6", "XR9/R1"]);
         // XE7 (Rt=1) is a closed strap: a and b are one net
         assert_eq!(f.net("a"), f.net("b"));
-
-        // rules decide: XE1 short (its first two nodes a, b), the rest open
-        let cfg = Config::parse("open_10t = T/(R[123]|XR.*|XE[2-6])\nshort_10t = T/XE1").unwrap();
-        let lib = super::parse_all(&[t.replace("XE7 a b RM2 Rt=1\n", "")], &cfg).unwrap();
-        assert!(lib.undefined_masters(Some("T"), &cfg).unwrap().iter().all(|x| !x.ten_t));
-        assert!(lib.warnings.join("\n").contains("10 open (open_10t), 1 short (short_10t)"), "{:?}", lib.warnings);
-        let f = lib.flatten(Some("T"), &cfg).unwrap();
-        assert_eq!(f.net("a"), f.net("b"));
+        // without it, nothing joins a and b (XE1 / XR7 etc. are open)
+        let lib = super::parse_all(&[t.replace("XE7 a b RM2 Rt=1\n", "")], &Config::default()).unwrap();
+        let f = lib.flatten(Some("T"), &Config::default()).unwrap();
+        assert_ne!(f.net("a"), f.net("b"));
         assert_ne!(f.net("a"), f.net("c"));
-        // a name under both rules is an error
-        let both = Config::parse("open_10t = T/R1\nshort_10t = T/R.*").unwrap();
-        assert!(super::parse_all(&[t.to_string()], &both).unwrap_err().contains("T/R1"));
     }
 }

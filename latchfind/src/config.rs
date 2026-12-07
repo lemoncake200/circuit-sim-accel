@@ -18,8 +18,6 @@
 //! cell EFUSE   = short                         # all pins one net
 //! cell RSW     = (T1 T2 T3) short T1 T3         # these pins one net, the rest not connected
 //! cell DUMMY.* = open                          # not connected at all
-//! open_10t       = FUSEBOX/R.*        # elements of 10T or more: open (CELL/ELEMENT)
-//! short_10t      = OPT/XR1            # ... short (first two nodes are one net)
 //! rail_high      = VBN|VREF.*         # supply nets that are high / low (original
 //! rail_low       = VBBN               #   names), when R2 cannot tell (gate only)
 //! ```
@@ -30,11 +28,9 @@
 //! and reference rails that only reach MOS gates, which R2 leaves unknown (X).
 //!
 //! An element with a resistance of 10T or more (`R` line, `X .. Rt=` strap,
-//! `X` instance with `R=` / `Rt=` / `res=` / `resistance=`) is not read as open
-//! or short by the tools: an `open_10t` / `short_10t` rule on `CELL/ELEMENT`
-//! (the subckt the line is written in, `(top)` outside any) decides, also for
-//! an `X` instance whose master has a `cell` rule; otherwise the tools stop and list
-//! it like an undefined cell (`--allow-undefined`: read as open).
+//! `X` instance with `R=` / `Rt=` / `res=` / `resistance=`) is always open:
+//! no rule decides it (not even a `cell` rule on its master), and the run does
+//! not stop; one warning gives the count.
 //!
 //! `cell` rules say what a cell is, by master name (a regex), for a master
 //! with no `.SUBCKT` definition (or to replace one): a boolean expression per
@@ -44,7 +40,7 @@
 //! pins as the instance; pins an expression does not use are not connected.
 //! An expression becomes complementary CMOS transistors in a generated subckt
 //! (see `cellexpr`). An instance with a resistance parameter of 10T or more
-//! is not decided by its cell rule: `open_10t` / `short_10t` decide it. A
+//! is open whatever its cell rule says. A
 //! master that is neither defined nor covered by a rule makes the tools stop
 //! and list it with a stub of `cell` lines to fill in (`latchfind --check`),
 //! unless `--allow-undefined` is given.
@@ -81,9 +77,6 @@ pub struct Config {
     pub open: Vec<Regex>,
     /// `cell` rules (expression / open / short), first match wins.
     pub cells: Vec<CellRule>,
-    /// Elements of 10T or more by `CELL/ELEMENT`: open / short.
-    pub open_10t: Vec<Regex>,
-    pub short_10t: Vec<Regex>,
     /// Supply levels given by the user (original net names).
     pub rail_high: Vec<Regex>,
     pub rail_low: Vec<Regex>,
@@ -104,7 +97,7 @@ fn whole(p: &str) -> Result<Regex, String> {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { supply: vec![whole("[Vv].*").unwrap()], nmos: vec![], pmos: vec![], std_cell: vec![], blackbox: vec![], res: vec![], cap: vec![], open: vec![], cells: vec![], open_10t: vec![], short_10t: vec![], rail_high: vec![], rail_low: vec![] }
+        Config { supply: vec![whole("[Vv].*").unwrap()], nmos: vec![], pmos: vec![], std_cell: vec![], blackbox: vec![], res: vec![], cap: vec![], open: vec![], cells: vec![], rail_high: vec![], rail_low: vec![] }
     }
 }
 
@@ -135,8 +128,12 @@ impl Config {
                 "res" => c.res.push(re),
                 "cap" => c.cap.push(re),
                 "open" => c.open.push(re),
-                "open_10t" => c.open_10t.push(re),
-                "short_10t" => c.short_10t.push(re),
+                "open_10t" | "short_10t" => {
+                    return Err(format!(
+                        "line {}: `{k}` was removed: an element with a resistance of 10T or more is always open, without a rule (delete this line)",
+                        no + 1
+                    ))
+                }
                 "rail_high" => c.rail_high.push(re),
                 "rail_low" => c.rail_low.push(re),
                 k if k.starts_with("std_cell.") => c.std_cell.push((k["std_cell.".len()..].to_string(), re)),

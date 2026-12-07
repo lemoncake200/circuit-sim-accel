@@ -1,7 +1,7 @@
 //! Cells without a definition: the tools stop and list them (`--check`), the
 //! user says what each one is in the rules file (`cell NAME = ` a boolean
-//! expression, `open` or `short`), elements of 10T or more are decided by
-//! `open_10t` / `short_10t`, and `--allow-undefined` reads the rest as black
+//! expression, `open` or `short`), elements of 10T or more are always open
+//! (no rule, no stop), and `--allow-undefined` reads the rest as black
 //! boxes. Flat and `--hier` give the same latches.
 use latchfind::{analysis, cache::CccCache, cdl, circuit::Circuit, cone::ConeState, config::Config, hier::Hier, latches};
 
@@ -216,30 +216,34 @@ fn latch_written_as_an_expression() {
 }
 
 #[test]
-fn elements_of_10t_are_decided_by_open_10t_and_short_10t() {
+fn elements_of_10t_are_always_open() {
     // a cell rule makes an instance short, whatever its resistance below 10T
     let r = parse(&switch_net("EMS R=1"), &format!("{BASE}cell EMS = short\n"));
     assert!(r.undefined().is_empty());
     assert_eq!(same(&r).len(), 1);
-    // without a rule: listed for the user (the line is not guessed to be a
-    // switch); at 10T or more the element itself is listed (open or short?)
+    // without a rule: listed for the user (the line is not guessed to be a switch)
     assert_eq!(parse(&switch_net("EMS R=1"), BASE).undefined(), ["EMS"]);
-    assert_eq!(parse(&switch_net("EMS R=10T"), BASE).undefined(), ["TOP/XS"]);
-    // its cell rule does not decide it: only open_10t / short_10t do
-    assert_eq!(parse(&switch_net("EMS R=10T"), &format!("{BASE}cell EMS = short\n")).undefined(), ["TOP/XS"]);
-    for (tail, rule, n) in [("EMS R=10T", "open_10t = TOP/XS", 0), ("EMS res=2e13", "short_10t = TOP/XS", 1), ("EMS Rt=20T", "open_10t = TOP/X.*", 0)] {
-        let r = parse(&switch_net(tail), &format!("{BASE}{rule}\n"));
-        assert!(r.undefined().is_empty(), "{tail} {rule}: {:?}", r.undefined());
-        assert_eq!(same(&r).len(), n, "{tail} {rule}");
-    }
-    // three pins: short_10t joins the first two
+    // at 10T or more: open, without a rule and without stopping (the clock is
+    // cut, so no latch), whatever the pin count, the parameter name or the
+    // master's cell rule
     let three = |tail: &str| switch_net(tail).replace("XS ckm ckr", "XS ckm ckr VSS");
-    let r = parse(&three("EMSEL R=10T"), &format!("{BASE}short_10t = TOP/XS\n"));
-    assert_eq!(same(&r).len(), 1);
-    // both rules on one element is an error
-    let texts = vec![std::fs::read_to_string(format!("{DIR}cells.cdl")).unwrap(), switch_net("EMS R=10T")];
-    let cfg = models_parse("open_10t = TOP/XS\nshort_10t = TOP/.*\n").unwrap();
-    assert!(cdl::parse_all(&texts, &cfg).is_err());
+    for (net, rules) in [
+        (switch_net("EMS R=10T"), BASE.to_string()),
+        (switch_net("EMS res=2e13"), BASE.to_string()),
+        (switch_net("EMS Rt=20T"), BASE.to_string()),
+        (switch_net("EMS R=10T"), format!("{BASE}cell EMS = short\n")),
+        (three("EMSEL R=10T"), BASE.to_string()),
+    ] {
+        let r = parse(&net, &rules);
+        assert!(r.undefined().is_empty(), "{net}: {:?}", r.undefined());
+        assert!(r.warnings().contains("1 element(s) with a resistance of 10T or more read as open (not connected): TOP/XS="), "{}", r.warnings());
+        assert_eq!(same(&r).len(), 0, "{net}");
+    }
+    // the removed rules are an error that says so
+    for k in ["open_10t", "short_10t"] {
+        let e = models_parse(&format!("{k} = TOP/XS\n")).unwrap_err();
+        assert!(e.contains(&format!("`{k}` was removed")) && e.contains("always open"), "{e}");
+    }
 }
 
 #[test]
