@@ -13,8 +13,9 @@
 //!   function of one net ([`Clk::src`]: the root itself, or one gated clock
 //!   net and its copies), so moving them together loses nothing: CK & D and
 //!   CK & !D are not (a gated D latch).
-//!   A loop whose output repeats every 2, 3 or 4 clock periods is a divider:
-//!   its nets get a root of their own.
+//!   A loop whose output repeats every 2 or more clock periods (any period:
+//!   a divider, a FIFO pointer ring) is a divider: its nets get a root of
+//!   their own.
 //! - Latches (R6): a loop that can store with a clock entering. Not a latch
 //!   when its inputs are one root's clocks only and it follows that clock
 //!   (level shifter, SR pulse generator: the clock is an input, not a
@@ -73,7 +74,7 @@ pub struct Loop {
     pub oscillator: bool,
     /// Reached from a given clock through any logic.
     pub osc_from_top: bool,
-    /// Its output repeats every 2, 3 or 4 clock periods: a root of its own (`DIV<n>`).
+    /// Its output repeats every 2 or more clock periods: a root of its own (`DIV<n>`).
     pub divider: bool,
     /// One root's clocks are its only inputs and it follows that clock (level
     /// shifter, SR pulse generator): the clock is an input, not a control, so
@@ -580,7 +581,7 @@ struct LoopResponse {
     /// Loop nets that follow the clock: (net, root, phase relative to the
     /// root, `src`).
     follow: Vec<(u32, usize, Option<bool>, u32)>,
-    /// Some loop net repeats every 2, 3 or 4 clock periods (a divider).
+    /// Some loop net repeats every 2 or more clock periods (a divider).
     divider: bool,
     /// The loop's inputs are this root's clocks with one `src` only, and it
     /// follows them.
@@ -595,17 +596,18 @@ struct LoopResponse {
 
 /// R5 / R6 on one loop. Its clock inputs are grouped by root (several roots
 /// or an unknown root: one group `MULTI`). For each group, those inputs move
-/// together through 12 clock cycles (a clock input of unknown phase: each
-/// relative phase is tried, at most 2^3 per group) while every other input
-/// of the loop's CCCs is held at each of its values, from an all-0 and an
-/// all-1 start. The loop nets are read after each half cycle; over the last 8
-/// cycles a net
+/// together, cycle after cycle until the loop's state repeats (at most
+/// [`MAX_CYCLES`]; a clock input of unknown phase: each relative phase is
+/// tried, at most 2^3 per group) while every other input of the loop's CCCs
+/// is held at each of its values, from an all-0 and an all-1 start and from
+/// the state left by one held input at its other value (a released reset).
+/// The loop nets are read after each half cycle; over the repeating part a
+/// net
 /// - with the same value throughout does not follow;
 /// - that alternates every half cycle follows the clock (phase from its value
 ///   while the root is 1);
-/// - that repeats every 2, 3 or 4 cycles and is not constant makes the loop a
-///   divider;
-/// - that is X or irregular, or in a run that does not settle (an
+/// - that repeats every 2 or more cycles makes the loop a divider;
+/// - that is X, or no repeat within [`MAX_CYCLES`], or in a run that does not settle (an
 ///   oscillation inside the loop: the loop is also an oscillator, never a
 ///   root of its own, R4), follows (phase unknown) only when the loop's
 ///   inputs are the group's clocks alone, all with one [`Clk::src`] (a
@@ -771,10 +773,14 @@ fn simulate_memo(ckt: &Circuit, w: &[usize], nets: &[u32], held: &[u32], list: &
 /// Runs the loop's CCCs (`w`) with the clock inputs `list` (net, value when
 /// the root is 0) moving and each assignment of `held`; per loop net and
 /// run, how it moved (see [`loop_response`]).
+///
+/// A run goes until the state after a full clock cycle repeats (at most
+/// [`MAX_CYCLES`]): from then on it repeats forever, so a net's move is read
+/// over that repeating part, whatever its length (a divider by 5 or more, a
+/// pointer ring). Starts: all 0 and all 1, and for each held input the state
+/// the run ends in with that input at its other value (a reset or enable
+/// released once: a one-hot ring loaded by its reset).
 fn simulate_loop(ckt: &Circuit, w: &[usize], nets: &[u32], held: &[u32], list: &[(u32, bool)]) -> Vec<(usize, NetMove)> {
-    const CYCLES: usize = 12;
-    // half cycles read at the end; periods up to 8 (divide by 4) are seen
-    const TAIL: usize = 16;
     let mut slot: HashMap<u32, usize> = HashMap::default();
     for &i in held.iter().chain(list.iter().map(|(n, _)| n)) {
         let k = slot.len();
@@ -794,53 +800,99 @@ fn simulate_loop(ckt: &Circuit, w: &[usize], nets: &[u32], held: &[u32], list: &
     // per loop net, the kinds of move seen (each once: the caller merges
     // them as a set)
     let mut seen: Vec<Vec<NetMove>> = vec![vec![]; nets.len()];
-    for v in 0..1u64 << held.len() {
-        for init in [false, true] {
-            let mut val: Vec<Option<bool>> = vec![Some(init); nslots];
-            for b in 0..held.len() {
-                val[b] = Some(v >> b & 1 == 1);
-            }
-            let mut trace: Vec<Vec<Option<bool>>> = vec![];
-            let mut settled_all = true;
-            'cycles: for _ in 0..CYCLES {
-                for r in [false, true] {
-                    for (k, &(_, p)) in list.iter().enumerate() {
-                        val[held.len() + k] = Some(r ^ p);
-                    }
-                    if !settle(ckt, w, &slot, &mut val, nslots - first_state) {
-                        settled_all = false;
-                        break 'cycles;
-                    }
-                    trace.push(loop_slots.iter().map(|&k| val[k]).collect());
+    let mut add = |j: usize, m: NetMove| {
+        if !seen[j].contains(&m) {
+            seen[j].push(m);
+        }
+    };
+    let nheld = held.len();
+    // one run from `val` (held inputs set): per loop net its move, and the
+    // state it ends in (None: it did not settle)
+    let run = |mut val: Vec<Option<bool>>| -> (Vec<NetMove>, Option<Vec<Option<bool>>>) {
+        // state after each full cycle -> its cycle number
+        let mut at: HashMap<Vec<Option<bool>>, usize> = HashMap::default();
+        let mut trace: Vec<Vec<Option<bool>>> = vec![];
+        for cyc in 0..MAX_CYCLES {
+            for r in [false, true] {
+                for (k, &(_, p)) in list.iter().enumerate() {
+                    val[nheld + k] = Some(r ^ p);
                 }
+                if !settle(ckt, w, &slot, &mut val, nslots - first_state) {
+                    return (vec![NetMove::Unsettled; nets.len()], None);
+                }
+                trace.push(loop_slots.iter().map(|&k| val[k]).collect());
             }
-            for j in 0..nets.len() {
-                let m = if !settled_all {
-                    NetMove::Unsettled
-                } else {
-                    let t: Vec<Option<bool>> = trace[trace.len() - TAIL..].iter().map(|s| s[j]).collect();
-                    let period = |p: usize| (0..TAIL - p).all(|i| t[i] == t[i + p]);
-                    if t.iter().any(|x| x.is_none()) {
-                        NetMove::Unknown
-                    } else if t.iter().all(|&x| x == t[0]) {
-                        NetMove::Const
-                    } else if period(2) {
-                        // t[1] is the value while the root is 1
-                        NetMove::Follows(t[1] == Some(false))
-                    } else if [4, 6, 8].into_iter().any(period) {
-                        NetMove::Divides
-                    } else {
-                        NetMove::Unknown
-                    }
-                };
-                if !seen[j].contains(&m) {
-                    seen[j].push(m);
+            let state = val[first_state..].to_vec();
+            if let Some(&c0) = at.get(&state) {
+                // half cycles c0+1 ..= cyc repeat forever; t[1] is a value
+                // while the root is 1
+                let rep = &trace[2 * (c0 + 1)..];
+                let n = rep.len();
+                let moves = (0..nets.len())
+                    .map(|j| {
+                        let t: Vec<Option<bool>> = rep.iter().map(|s| s[j]).collect();
+                        if t.iter().any(|x| x.is_none()) {
+                            NetMove::Unknown
+                        } else if t.iter().all(|&x| x == t[0]) {
+                            NetMove::Const
+                        } else if (0..n).all(|i| t[i] == t[(i + 2) % n]) {
+                            NetMove::Follows(t[1] == Some(false))
+                        } else {
+                            NetMove::Divides
+                        }
+                    })
+                    .collect();
+                return (moves, Some(val));
+            }
+            at.insert(state, cyc);
+        }
+        (vec![NetMove::Unknown; nets.len()], Some(val))
+    };
+    let start = |v: u64, from: Option<&Vec<Option<bool>>>, init: bool| -> Vec<Option<bool>> {
+        let mut val: Vec<Option<bool>> = match from {
+            Some(f) => f.clone(),
+            None => vec![Some(init); nslots],
+        };
+        for b in 0..nheld {
+            val[b] = Some(v >> b & 1 == 1);
+        }
+        val
+    };
+    // end states of the uniform starts, per assignment and start
+    let mut ends: Vec<[Option<Vec<Option<bool>>>; 2]> = vec![];
+    for v in 0..1u64 << nheld {
+        let mut e: [Option<Vec<Option<bool>>>; 2] = [None, None];
+        for init in [false, true] {
+            let (m, end) = run(start(v, None, init));
+            for (j, m) in m.into_iter().enumerate() {
+                add(j, m);
+            }
+            e[init as usize] = end;
+        }
+        ends.push(e);
+    }
+    for v in 0..1u64 << nheld {
+        let mut tried: Vec<Vec<Option<bool>>> = vec![];
+        for b in 0..nheld {
+            for e in ends[(v ^ 1 << b) as usize].iter().flatten() {
+                let s = start(v, Some(e), false);
+                if tried.contains(&s) {
+                    continue;
+                }
+                let (m, _) = run(s.clone());
+                tried.push(s);
+                for (j, m) in m.into_iter().enumerate() {
+                    add(j, m);
                 }
             }
         }
     }
     seen.into_iter().enumerate().flat_map(|(j, v)| v.into_iter().map(move |m| (j, m))).collect()
 }
+
+/// Clock cycles a loop run goes before its state must repeat; beyond, its
+/// nets read as unknown.
+const MAX_CYCLES: usize = 256;
 
 /// Relax the window CCCs to a settled state (one changed net at a time, in a
 /// fixed order, with a rotation when one net keeps changing). False when it

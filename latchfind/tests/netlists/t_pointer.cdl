@@ -1,0 +1,76 @@
+* FIFO pointers (issue #94): a 4-stage Johnson counter (repeats every 8
+* clock periods) and a 5-stage one-hot ring loaded by its reset (stage 0
+* set, the others cleared; it moves only after the reset is released).
+* Each pointer output clocks a FIFO latch.
+.SUBCKT JPTR clk rstb p0 p1 p2 p3 VDD VSS
+XC0 clk clkb VDD VSS INV
+XC1 clkb clkd VDD VSS INV
+XM0 kb3 m0 clkb clkd VDD VSS TGLAT
+XR0 m0 rstb rb0 VDD VSS NAND2
+XRI0 rb0 r0 VDD VSS INV
+XS0 r0 k0 clkd clkb VDD VSS TGLAT
+XKB0 k0 kb0 VDD VSS INV
+XD0 kb0 p0 VDD VSS INV
+XM1 k0 m1 clkb clkd VDD VSS TGLAT
+XR1 m1 rstb rb1 VDD VSS NAND2
+XRI1 rb1 r1 VDD VSS INV
+XS1 r1 k1 clkd clkb VDD VSS TGLAT
+XKB1 k1 kb1 VDD VSS INV
+XD1 kb1 p1 VDD VSS INV
+XM2 k1 m2 clkb clkd VDD VSS TGLAT
+XR2 m2 rstb rb2 VDD VSS NAND2
+XRI2 rb2 r2 VDD VSS INV
+XS2 r2 k2 clkd clkb VDD VSS TGLAT
+XKB2 k2 kb2 VDD VSS INV
+XD2 kb2 p2 VDD VSS INV
+XM3 k2 m3 clkb clkd VDD VSS TGLAT
+XR3 m3 rstb rb3 VDD VSS NAND2
+XRI3 rb3 r3 VDD VSS INV
+XS3 r3 k3 clkd clkb VDD VSS TGLAT
+XKB3 k3 kb3 VDD VSS INV
+XD3 kb3 p3 VDD VSS INV
+.ENDS
+.SUBCKT RPTR clk rstb p0 p1 p2 p3 p4 VDD VSS
+XC0 clk clkb VDD VSS INV
+XC1 clkb clkd VDD VSS INV
+XM0 k4 m0 clkb clkd VDD VSS TGLAT
+XMI0 m0 mb0 VDD VSS INV
+XR0 mb0 rstb r0 VDD VSS NAND2
+XS0 r0 k0 clkd clkb VDD VSS TGLAT
+XKB0 k0 kb0 VDD VSS INV
+XD0 kb0 p0 VDD VSS INV
+XM1 k0 m1 clkb clkd VDD VSS TGLAT
+XR1 m1 rstb rb1 VDD VSS NAND2
+XRI1 rb1 r1 VDD VSS INV
+XS1 r1 k1 clkd clkb VDD VSS TGLAT
+XKB1 k1 kb1 VDD VSS INV
+XD1 kb1 p1 VDD VSS INV
+XM2 k1 m2 clkb clkd VDD VSS TGLAT
+XR2 m2 rstb rb2 VDD VSS NAND2
+XRI2 rb2 r2 VDD VSS INV
+XS2 r2 k2 clkd clkb VDD VSS TGLAT
+XKB2 k2 kb2 VDD VSS INV
+XD2 kb2 p2 VDD VSS INV
+XM3 k2 m3 clkb clkd VDD VSS TGLAT
+XR3 m3 rstb rb3 VDD VSS NAND2
+XRI3 rb3 r3 VDD VSS INV
+XS3 r3 k3 clkd clkb VDD VSS TGLAT
+XKB3 k3 kb3 VDD VSS INV
+XD3 kb3 p3 VDD VSS INV
+XM4 k3 m4 clkb clkd VDD VSS TGLAT
+XR4 m4 rstb rb4 VDD VSS NAND2
+XRI4 rb4 r4 VDD VSS INV
+XS4 r4 k4 clkd clkb VDD VSS TGLAT
+XKB4 k4 kb4 VDD VSS INV
+XD4 kb4 p4 VDD VSS INV
+.ENDS
+.SUBCKT FIFO in pin VDD VSS
+XPI pin pinb VDD VSS INV
+XL in q pin pinb VDD VSS TGLAT
+.ENDS
+.SUBCKT TOP CK RSTB DIN VDD VSS
+XJ CK RSTB j0 j1 j2 j3 VDD VSS JPTR
+XR CK RSTB r0 r1 r2 r3 r4 VDD VSS RPTR
+XFJ DIN j2 VDD VSS FIFO
+XFR DIN r3 VDD VSS FIFO
+.ENDS
