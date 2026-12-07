@@ -64,6 +64,33 @@ XS4 r4 k4 clkd clkb VDD VSS TGLAT
 XKB4 k4 kb4 VDD VSS INV
 XD4 kb4 p4 VDD VSS INV
 .ENDS
+* A 4-stage one-hot ring whose stage 0 is set from the reset through its own
+* buffer (rsb = !!rstb): the window holds rstb and rsb apart, and a reset
+* released once must release both.
+.SUBCKT RPTR2 clk rstb p3 VDD VSS
+XC0 clk clkb VDD VSS INV
+XC1 clkb clkd VDD VSS INV
+XRS rstb rs VDD VSS INV
+XRSB rs rsb VDD VSS INV
+XM0 k3 m0 clkb clkd VDD VSS TGLAT
+XMI0 m0 mb0 VDD VSS INV
+XR0 mb0 rsb r0 VDD VSS NAND2
+XS0 r0 k0 clkd clkb VDD VSS TGLAT
+XM1 k0 m1 clkb clkd VDD VSS TGLAT
+XR1 m1 rstb rb1 VDD VSS NAND2
+XRI1 rb1 r1 VDD VSS INV
+XS1 r1 k1 clkd clkb VDD VSS TGLAT
+XM2 k1 m2 clkb clkd VDD VSS TGLAT
+XR2 m2 rstb rb2 VDD VSS NAND2
+XRI2 rb2 r2 VDD VSS INV
+XS2 r2 k2 clkd clkb VDD VSS TGLAT
+XM3 k2 m3 clkb clkd VDD VSS TGLAT
+XR3 m3 rstb rb3 VDD VSS NAND2
+XRI3 rb3 r3 VDD VSS INV
+XS3 r3 k3 clkd clkb VDD VSS TGLAT
+XKB3 k3 kb3 VDD VSS INV
+XD3 kb3 p3 VDD VSS INV
+.ENDS
 .SUBCKT FIFO in pin VDD VSS
 XPI pin pinb VDD VSS INV
 XL in q pin pinb VDD VSS TGLAT
@@ -73,4 +100,6 @@ XJ CK RSTB j0 j1 j2 j3 VDD VSS JPTR
 XR CK RSTB r0 r1 r2 r3 r4 VDD VSS RPTR
 XFJ DIN j2 VDD VSS FIFO
 XFR DIN r3 VDD VSS FIFO
+XR2 CK RSTB s3 VDD VSS RPTR2
+XFS DIN s3 VDD VSS FIFO
 .ENDS
