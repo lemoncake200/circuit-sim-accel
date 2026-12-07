@@ -192,7 +192,13 @@ pub struct OpaqueLatch {
 pub const MULTI: usize = usize::MAX;
 
 pub(crate) fn tarjan(adj: &[Vec<u32>]) -> Vec<Vec<u32>> {
-    let n = adj.len();
+    tarjan_with(adj.len(), |v| &adj[v], 1)
+}
+
+/// Strongly connected components of the graph on `0..n` with successors
+/// `adj(v)`, in [`tarjan`]'s order; components smaller than `min` are
+/// skipped (without building them: a big level has a singleton per net).
+pub(crate) fn tarjan_with<'g>(n: usize, adj: impl Fn(usize) -> &'g [u32], min: usize) -> Vec<Vec<u32>> {
     let (mut index, mut low, mut on) = (vec![u32::MAX; n], vec![0u32; n], vec![false; n]);
     let (mut st, mut out, mut idx) = (vec![], vec![], 0u32);
     let mut call: Vec<(usize, usize)> = vec![];
@@ -207,9 +213,10 @@ pub(crate) fn tarjan(adj: &[Vec<u32>]) -> Vec<Vec<u32>> {
         on[s] = true;
         call.push((s, 0));
         while let Some(&(v, i)) = call.last() {
-            if i < adj[v].len() {
+            let a = adj(v);
+            if i < a.len() {
                 call.last_mut().unwrap().1 += 1;
-                let w = adj[v][i] as usize;
+                let w = a[i] as usize;
                 if index[w] == u32::MAX {
                     index[w] = idx;
                     low[w] = idx;
@@ -226,16 +233,15 @@ pub(crate) fn tarjan(adj: &[Vec<u32>]) -> Vec<Vec<u32>> {
                     low[p] = low[p].min(low[v]);
                 }
                 if low[v] == index[v] {
-                    let mut comp = vec![];
-                    loop {
-                        let w = st.pop().unwrap();
+                    // the component is the stack from `v` up, listed from the top
+                    let pos = st.iter().rposition(|&x| x == v).unwrap();
+                    for &w in &st[pos..] {
                         on[w] = false;
-                        comp.push(w as u32);
-                        if w == v {
-                            break;
-                        }
                     }
-                    out.push(comp);
+                    if st.len() - pos >= min {
+                        out.push(st[pos..].iter().rev().map(|&w| w as u32).collect());
+                    }
+                    st.truncate(pos);
                 }
             }
         }
@@ -366,6 +372,18 @@ fn root_index(roots: &mut Vec<String>, name: String) -> usize {
 pub struct Structure {
     loops: Vec<Loop>,
     loop_of: Vec<Option<usize>>,
+    /// [`split_cores`] per loop, with what it read: a level is analyzed once
+    /// per round with the same structure, and a loop's cores depend only on
+    /// the clocks (root, phase) on the inputs of its CCCs.
+    cores: std::cell::RefCell<HashMap<usize, CoreMemo>>,
+}
+
+struct CoreMemo {
+    /// Inputs of the loop's CCCs.
+    inputs: Vec<u32>,
+    /// Their clocks when `cores` was found.
+    key: Vec<Option<(usize, Option<bool>)>>,
+    cores: Vec<Core>,
 }
 
 impl Structure {
@@ -374,24 +392,31 @@ impl Structure {
         // loops are cut at nets a flat build puts in an opaque CCC through
         // closed children or outside this cell (`Circuit::hint_analog`), as
         // that CCC cuts them there
-        let adj: Vec<Vec<u32>> = (0..nn)
-            .map(|n| {
-                if ckt.hint_analog.get(n).copied().unwrap_or(false) {
-                    return vec![];
+        // successors per net in one array (a big level has a few hundred
+        // thousand nets)
+        let mut off: Vec<usize> = Vec::with_capacity(nn + 1);
+        let mut to: Vec<u32> = Vec::with_capacity(ckt.edges.len());
+        off.push(0);
+        for n in 0..nn {
+            if !ckt.hint_analog.get(n).copied().unwrap_or(false) {
+                let k = to.len();
+                to.extend(ckt.out_adj[n].iter().filter(|&&e| !ckt.influence_only[e]).map(|&e| ckt.edges[e].to));
+                to[k..].sort_unstable();
+                let mut w = k;
+                for r in k..to.len() {
+                    if r == k || to[r] != to[w - 1] {
+                        to[w] = to[r];
+                        w += 1;
+                    }
                 }
-                let mut v: Vec<u32> =
-                    ckt.out_adj[n].iter().filter(|&&e| !ckt.influence_only[e]).map(|&e| ckt.edges[e].to).collect();
-                v.sort();
-                v.dedup();
-                v
-            })
-            .collect();
+                to.truncate(w);
+            }
+            off.push(to.len());
+        }
         let mut loops = vec![];
         let mut loop_of = vec![None; nn];
-        for comp in tarjan(&adj) {
-            if comp.len() < 2 {
-                continue; // a net on its own CCC's gate (diode, mirror): not a loop
-            }
+        // a net on its own CCC's gate (diode, mirror) is not a loop
+        for comp in tarjan_with(nn, |v| &to[off[v]..off[v + 1]], 2) {
             let mut nets = comp;
             nets.sort();
             for &n in &nets {
@@ -411,7 +436,7 @@ impl Structure {
                 cores: vec![],
             });
         }
-        Structure { loops, loop_of }
+        Structure { loops, loop_of, cores: Default::default() }
     }
 }
 
@@ -544,7 +569,7 @@ pub fn analyze_structured(ckt: &Circuit, st: &Structure, seeds: &Seeds, derived:
             continue;
         }
         let odd = l.parity == Parity::Odd;
-        let cores: Vec<Core> = split_cores(ckt, &rep, li).into_iter().filter(|c| !odd || parity(ckt, &c.nets) != Parity::Odd).collect();
+        let cores: Vec<Core> = split_cores_memo(ckt, st, &rep, li).into_iter().filter(|c| !odd || parity(ckt, &c.nets) != Parity::Odd).collect();
         let l = &mut rep.loops[li];
         l.even = !cores.is_empty();
         l.cores = if l.pass { vec![] } else { cores };
@@ -870,53 +895,52 @@ fn simulate_loop(ckt: &Circuit, w: &[usize], nets: &[u32], held: &[u32], list: &
     }
     let nslots = slot.len();
     let loop_slots: Vec<usize> = nets.iter().map(|n| slot[n]).collect();
+    let win = Window::new(ckt, w, &slot);
+    let mut evals = EvalMemo::default();
     // per loop net, the kinds of move seen (each once: the caller merges
     // them as a set)
     let mut seen: Vec<Vec<NetMove>> = vec![vec![]; nets.len()];
-    let mut add = |j: usize, m: NetMove| {
-        if !seen[j].contains(&m) {
-            seen[j].push(m);
-        }
-    };
     let nheld = held.len();
+    let m = nets.len();
     // half cycles left for this loop (see `MAX_HALF_CYCLES`)
-    let budget = std::cell::Cell::new(MAX_HALF_CYCLES);
+    let mut budget = MAX_HALF_CYCLES;
     // one run from `val` (held inputs set): per loop net its move, and the
     // state it ends in (None: it did not settle)
-    let run = |mut val: Vec<Option<bool>>| -> (Vec<NetMove>, Option<Vec<Option<bool>>>) {
+    let mut run = |mut val: Vec<Option<bool>>, budget: &mut usize| -> (Vec<NetMove>, Option<Vec<Option<bool>>>) {
         bump(&SIM_RUNS, 1);
         // state after each full cycle -> its cycle number
         let mut at: HashMap<Vec<Option<bool>>, usize> = HashMap::default();
-        let mut trace: Vec<Vec<Option<bool>>> = vec![];
+        // loop net values after each half cycle, `m` per half cycle
+        let mut trace: Vec<Option<bool>> = vec![];
         for cyc in 0..MAX_CYCLES {
             for r in [false, true] {
-                if budget.get() == 0 {
-                    return (vec![NetMove::Unknown; nets.len()], None);
+                if *budget == 0 {
+                    return (vec![NetMove::Unknown; m], None);
                 }
-                budget.set(budget.get() - 1);
+                *budget -= 1;
                 for (k, &(_, p)) in list.iter().enumerate() {
                     val[nheld + k] = Some(r ^ p);
                 }
-                if !settle(ckt, w, &slot, &mut val, nslots - first_state) {
-                    return (vec![NetMove::Unsettled; nets.len()], None);
+                if !settle(ckt, &win, &mut val, nslots - first_state, &mut evals) {
+                    return (vec![NetMove::Unsettled; m], None);
                 }
-                trace.push(loop_slots.iter().map(|&k| val[k]).collect());
+                trace.extend(loop_slots.iter().map(|&k| val[k]));
             }
             let state = val[first_state..].to_vec();
             if let Some(&c0) = at.get(&state) {
                 // half cycles c0+1 ..= cyc repeat forever; t[1] is a value
                 // while the root is 1
-                let rep = &trace[2 * (c0 + 1)..];
-                let n = rep.len();
-                let moves = (0..nets.len())
+                let rep = &trace[2 * (c0 + 1) * m..];
+                let n = rep.len() / m.max(1);
+                let moves = (0..m)
                     .map(|j| {
-                        let t: Vec<Option<bool>> = rep.iter().map(|s| s[j]).collect();
-                        if t.iter().any(|x| x.is_none()) {
+                        let t = |i: usize| rep[i * m + j];
+                        if (0..n).any(|i| t(i).is_none()) {
                             NetMove::Unknown
-                        } else if t.iter().all(|&x| x == t[0]) {
+                        } else if (0..n).all(|i| t(i) == t(0)) {
                             NetMove::Const
-                        } else if (0..n).all(|i| t[i] == t[(i + 2) % n]) {
-                            NetMove::Follows(t[1] == Some(false))
+                        } else if (0..n).all(|i| t(i) == t((i + 2) % n)) {
+                            NetMove::Follows(t(1) == Some(false))
                         } else {
                             NetMove::Divides
                         }
@@ -926,7 +950,7 @@ fn simulate_loop(ckt: &Circuit, w: &[usize], nets: &[u32], held: &[u32], list: &
             }
             at.insert(state, cyc);
         }
-        (vec![NetMove::Unknown; nets.len()], Some(val))
+        (vec![NetMove::Unknown; m], Some(val))
     };
     let start = |v: u64, from: Option<&Vec<Option<bool>>>, init: bool| -> Vec<Option<bool>> {
         let mut val: Vec<Option<bool>> = match from {
@@ -938,14 +962,29 @@ fn simulate_loop(ckt: &Circuit, w: &[usize], nets: &[u32], held: &[u32], list: &
         }
         val
     };
+    // A net that divides in one run makes the loop a divider, and a divider's
+    // other moves are not used (`loop_response`): the rest is not run.
+    let mut add = |moves: Vec<NetMove>| -> bool {
+        for (j, mv) in moves.into_iter().enumerate() {
+            if !seen[j].contains(&mv) {
+                seen[j].push(mv);
+            }
+            if mv == NetMove::Divides {
+                return true;
+            }
+        }
+        false
+    };
+    let done = |seen: Vec<Vec<NetMove>>| -> Vec<(usize, NetMove)> { seen.into_iter().enumerate().flat_map(|(j, v)| v.into_iter().map(move |m| (j, m))).collect() };
     // end states of the uniform starts, per assignment and start
     let mut ends: Vec<[Option<Vec<Option<bool>>>; 2]> = vec![];
     for v in 0..1u64 << nheld {
         let mut e: [Option<Vec<Option<bool>>>; 2] = [None, None];
         for init in [false, true] {
-            let (m, end) = run(start(v, None, init));
-            for (j, m) in m.into_iter().enumerate() {
-                add(j, m);
+            let (mv, end) = run(start(v, None, init), &mut budget);
+            if add(mv) {
+                drop(add);
+                return done(seen);
             }
             e[init as usize] = end;
         }
@@ -959,15 +998,17 @@ fn simulate_loop(ckt: &Circuit, w: &[usize], nets: &[u32], held: &[u32], list: &
                 if tried.contains(&s) {
                     continue;
                 }
-                let (m, _) = run(s.clone());
+                let (mv, _) = run(s.clone(), &mut budget);
                 tried.push(s);
-                for (j, m) in m.into_iter().enumerate() {
-                    add(j, m);
+                if add(mv) {
+                    drop(add);
+                    return done(seen);
                 }
             }
         }
     }
-    seen.into_iter().enumerate().flat_map(|(j, v)| v.into_iter().map(move |m| (j, m))).collect()
+    drop(add);
+    done(seen)
 }
 
 /// Clock cycles a loop run goes before its state must repeat; beyond, its
@@ -981,34 +1022,119 @@ const MAX_CYCLES: usize = 256;
 /// loop keeps its clocks with unknown phase and is listed for review.
 const MAX_HALF_CYCLES: usize = 1 << 20;
 
+/// The window CCCs of one [`simulate_loop`], in slot terms: per CCC the
+/// slots its evaluation reads (gates and sources with a slot; every other
+/// net it reads is a rail or X, the same in every evaluation) and its outputs
+/// (index in [`Circuit::eval`]'s result, slot).
+struct Window {
+    cccs: Vec<WinCcc>,
+}
+
+struct WinCcc {
+    c: usize,
+    reads: Vec<usize>,
+    /// The net of each read slot.
+    nets: Vec<u32>,
+    outs: Vec<(usize, usize)>,
+}
+
+impl Window {
+    fn new(ckt: &Circuit, w: &[usize], slot: &HashMap<u32, usize>) -> Window {
+        let devs = &ckt.flat.devices;
+        let sup = &ckt.flat.is_supply;
+        let cccs = w
+            .iter()
+            .map(|&c| {
+                let cc = &ckt.cccs[c];
+                let mut reads: Vec<usize> = vec![];
+                let mut nets: Vec<u32> = vec![];
+                let mut read = |n: u32, gate: bool| {
+                    if sup[n as usize] || (!gate && cc.local.contains_key(&n)) {
+                        return;
+                    }
+                    if let Some(&k) = slot.get(&n) {
+                        if !reads.contains(&k) {
+                            reads.push(k);
+                            nets.push(n);
+                        }
+                    }
+                };
+                for &d in &cc.devs {
+                    let dv = &devs[d];
+                    match dv.kind {
+                        crate::cdl::DevKind::Mos => {
+                            read(dv.pins[1], true);
+                            read(dv.pins[0], false);
+                            read(dv.pins[2], false);
+                        }
+                        crate::cdl::DevKind::Res => {
+                            read(dv.pins[0], false);
+                            read(dv.pins[1], false);
+                        }
+                        crate::cdl::DevKind::Cap => {}
+                    }
+                }
+                let outs = cc.outputs.iter().map(|o| (cc.local[o], slot[o])).collect();
+                WinCcc { c, reads, nets, outs }
+            })
+            .collect();
+        Window { cccs }
+    }
+}
+
+/// [`Circuit::eval`] results of one [`simulate_loop`] by window CCC and the
+/// values it reads (two bits per read slot): a run evaluates the same few
+/// input patterns over and over. Per output: 0 / 1, 2 = X, 3 = Z.
+#[derive(Default)]
+struct EvalMemo {
+    map: HashMap<(u32, u128), Box<[u8]>>,
+}
+
+/// Reads with more slots than fit the key are evaluated every time.
+const EVAL_KEY_SLOTS: usize = 64;
+
 /// Relax the window CCCs to a settled state (one changed net at a time, in a
 /// fixed order, with a rotation when one net keeps changing). False when it
 /// does not settle.
-fn settle(ckt: &Circuit, w: &[usize], slot: &HashMap<u32, usize>, val: &mut [Option<bool>], state: usize) -> bool {
+fn settle(ckt: &Circuit, win: &Window, val: &mut [Option<bool>], state: usize, memo: &mut EvalMemo) -> bool {
+    let w = &win.cccs;
     let mut start = 0usize;
     let mut last: (usize, u32) = (usize::MAX, 0);
     for _ in 0..64 * (state + 1) {
         let mut commit: Option<(usize, Option<bool>)> = None;
         'scan: for k in 0..w.len() {
             let wi = (start + k) % w.len();
-            let c = w[wi];
-            let cc = &ckt.cccs[c];
-            let get = |n: u32| -> Option<bool> {
-                if ckt.flat.is_supply[n as usize] {
-                    ckt.rail[n as usize]
-                } else {
-                    slot.get(&n).and_then(|&k| val[k])
+            let wc = &w[wi];
+            let fresh: Box<[u8]>;
+            let cached = if wc.reads.len() <= EVAL_KEY_SLOTS {
+                let mut key: u128 = 0;
+                for &s in &wc.reads {
+                    key = key << 2 | val[s].map_or(2, |b| b as u128);
+                }
+                match memo.map.get(&(wi as u32, key)) {
+                    Some(r) => Some(&**r),
+                    None => {
+                        let r = eval_outs(ckt, wc, val);
+                        Some(&**memo.map.entry((wi as u32, key)).or_insert(r))
+                    }
+                }
+            } else {
+                None
+            };
+            let out: &[u8] = match cached {
+                Some(r) => r,
+                None => {
+                    fresh = eval_outs(ckt, wc, val);
+                    &fresh
                 }
             };
-            let res = ckt.eval(c, &get);
-            for &o in &cc.outputs {
-                let nv = match res[cc.local[&o]] {
-                    Val::One => Some(true),
-                    Val::Zero => Some(false),
-                    Val::Z => continue,
-                    Val::X => None,
+            for (oi, &(_, k)) in wc.outs.iter().enumerate() {
+                let nv = match out[oi] {
+                    1 => Some(true),
+                    0 => Some(false),
+                    3 => continue,
+                    _ => None,
                 };
-                let k = slot[&o];
                 if val[k] != nv {
                     commit = Some((k, nv));
                     last = if last.0 == k { (k, last.1 + 1) } else { (k, 1) };
@@ -1023,6 +1149,29 @@ fn settle(ckt: &Circuit, w: &[usize], slot: &HashMap<u32, usize>, val: &mut [Opt
         }
     }
     false
+}
+
+/// One window CCC's outputs under `val` (codes as in [`EvalMemo`]).
+fn eval_outs(ckt: &Circuit, wc: &WinCcc, val: &[Option<bool>]) -> Box<[u8]> {
+    // every net the evaluation reads that has a slot is in `reads`; the
+    // others read as X (supplies are handled by `eval`)
+    let get = |n: u32| -> Option<bool> {
+        if ckt.flat.is_supply[n as usize] {
+            ckt.rail[n as usize]
+        } else {
+            wc.nets.iter().position(|&x| x == n).and_then(|i| val[wc.reads[i]])
+        }
+    };
+    let r = ckt.eval(wc.c, &get);
+    wc.outs
+        .iter()
+        .map(|&(l, _)| match r[l] {
+            Val::Zero => 0,
+            Val::One => 1,
+            Val::X => 2,
+            Val::Z => 3,
+        })
+        .collect()
 }
 
 /// Applies [`loop_response`] to every loop whose clock inputs changed since
@@ -1876,6 +2025,42 @@ fn clock_inputs(ckt: &Circuit, rep: &Report, set: &HashSet<u32>, nets: &[u32]) -
 /// in either phase is split again the same way by the clocks entering it (from
 /// the rest of the SCC too: a ripple counter, a flop whose clock is made from a
 /// loop). A loop no clock cuts is a core.
+/// [`split_cores`] through [`Structure::cores`].
+fn split_cores_memo(ckt: &Circuit, st: &Structure, rep: &Report, li: usize) -> Vec<Core> {
+    let t0 = std::time::Instant::now();
+    let mut memo = st.cores.borrow_mut();
+    let e = memo.entry(li).or_insert_with(|| {
+        let mut inputs: Vec<u32> = loop_cccs(ckt, &rep.loops[li].nets).iter().flat_map(|&c| ckt.cccs[c].inputs.iter().copied()).collect();
+        inputs.sort_unstable();
+        inputs.dedup();
+        CoreMemo { inputs, key: vec![], cores: vec![] }
+    });
+    let key: Vec<Option<(usize, Option<bool>)>> = e.inputs.iter().map(|i| rep.clocks.get(i).map(|c| (c.root, c.phase))).collect();
+    // `split_cores` gives one core at least: none = not split yet
+    if e.cores.is_empty() || e.key != key {
+        e.cores = split_cores(ckt, rep, li);
+        e.key = key;
+        bump(&CORE_MISSES, 1);
+    } else {
+        bump(&CORE_HITS, 1);
+    }
+    let r = e.cores.clone();
+    bump(&CORE_USECS, t0.elapsed().as_micros() as u64);
+    r
+}
+
+/// Core splitting so far (`--timing`): wall time in microseconds, loops
+/// split, and loops whose cores came from [`Structure::cores`].
+pub static CORE_USECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static CORE_MISSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static CORE_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `(seconds, loops split, from the memo)` of core splitting so far.
+pub fn core_stats() -> (f64, u64, u64) {
+    let g = |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Relaxed);
+    (g(&CORE_USECS) as f64 / 1e6, g(&CORE_MISSES), g(&CORE_HITS))
+}
+
 fn split_cores(ckt: &Circuit, rep: &Report, li: usize) -> Vec<Core> {
     let l = &rep.loops[li];
     let mut sp = Splitter { ckt, rep, budget: 64 * l.nets.len() + 4096, cores: vec![] };
@@ -1903,27 +2088,28 @@ impl Splitter<'_> {
     fn sccs(&mut self, part: &[u32], fixed: &[(u32, bool)]) -> Vec<Vec<u32>> {
         self.budget = self.budget.saturating_sub(part.len());
         let idx: HashMap<u32, usize> = part.iter().enumerate().map(|(i, &n)| (n, i)).collect();
-        let mut adj = vec![vec![]; part.len()];
-        for (k, &n) in part.iter().enumerate() {
+        let mut off: Vec<usize> = Vec::with_capacity(part.len() + 1);
+        let mut to: Vec<u32> = vec![];
+        off.push(0);
+        for &n in part {
             for &e in &self.ckt.out_adj[n as usize] {
                 let ed = &self.ckt.edges[e];
                 let Some(&j) = idx.get(&ed.to) else { continue };
                 let c = self.ckt.ccc_of[ed.to as usize].unwrap();
                 if fixed.is_empty() || self.ckt.sens(c, ed.to, ed.from, fixed) {
-                    adj[k].push(j as u32);
+                    to.push(j as u32);
                 }
             }
+            off.push(to.len());
         }
-        let mut out = vec![];
-        for comp in tarjan(&adj) {
-            if comp.len() < 2 {
-                continue;
-            }
-            let mut v: Vec<u32> = comp.iter().map(|&i| part[i as usize]).collect();
-            v.sort();
-            out.push(v);
-        }
-        out
+        tarjan_with(part.len(), |v| &to[off[v]..off[v + 1]], 2)
+            .into_iter()
+            .map(|comp| {
+                let mut v: Vec<u32> = comp.iter().map(|&i| part[i as usize]).collect();
+                v.sort();
+                v
+            })
+            .collect()
     }
 
     fn refine(&mut self, part: Vec<u32>, fixed: &mut Vec<(u32, bool)>, by: Option<&[(u32, bool)]>) {
