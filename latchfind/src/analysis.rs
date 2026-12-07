@@ -696,7 +696,11 @@ fn loop_response(ckt: &Circuit, rep: &Report, li: usize, sim: &mut SimMemo) -> L
                 })
                 .collect();
             let held: Vec<u32> = inputs.iter().copied().filter(|i| !list.iter().any(|(n, _)| n == i)).collect();
-            for &(j, kind) in simulate_memo(ckt, &w, &l.nets, &held, &list, sim).iter() {
+            let rr = match merge_held(ckt, rep, &w, &held, &list) {
+                Some((wx, hx)) => simulate_memo(ckt, &wx, &l.nets, &hx, &list, sim),
+                None => simulate_memo(ckt, &w, &l.nets, &held, &list, sim),
+            };
+            for &(j, kind) in rr.iter() {
                 let p = match kind {
                     NetMove::Const => continue,
                     NetMove::Divides => {
@@ -734,6 +738,70 @@ fn loop_response(ckt: &Circuit, rep: &Report, li: usize, sim: &mut SimMemo) -> L
         }
     }
     res
+}
+
+/// Held inputs of a loop window that are gates of one another (`RS` and
+/// `RSTB` with `RS = !RSTB`) are not independent: holding them apart
+/// simulates states the circuit never reaches, and a reset released once
+/// ([`simulate_loop`]'s third start) flips only one of them. Such a held net's
+/// gate is taken into the window, its inputs held in its place, while that
+/// adds no held input (an inverter or buffer chain, a gate of nets already
+/// held). Only gates outside every loop, with a table, at least one input,
+/// and no clock input or other loop's net among them (a source with no input,
+/// such as a reference divider, stays held at both values).
+/// Returns the wider window and its held inputs when they are fewer than
+/// `held`, else None (the window as it was).
+fn merge_held(ckt: &Circuit, rep: &Report, w: &[usize], held: &[u32], list: &[(u32, bool)]) -> Option<(Vec<usize>, Vec<u32>)> {
+    if held.len() < 2 {
+        return None;
+    }
+    let sup = &ckt.flat.is_supply;
+    let mut ext: Vec<usize> = w.to_vec();
+    let mut cur: BTreeSet<u32> = held.iter().copied().collect();
+    loop {
+        let mut changed = false;
+        for h in cur.clone() {
+            if !cur.contains(&h) || ext.len() >= w.len() + MAX_LOOP_NETS {
+                continue;
+            }
+            let Some(c) = ckt.ccc_of[h as usize] else { continue };
+            if ext.contains(&c) || ckt.tables[c].is_none() {
+                continue;
+            }
+            let cc = &ckt.cccs[c];
+            if cc.nets.iter().any(|&n| rep.loop_of[n as usize].is_some()) {
+                continue;
+            }
+            let ins: Vec<u32> = cc.inputs.iter().copied().filter(|&i| !sup[i as usize] && !cc.nets.contains(&i)).collect();
+            if ins.is_empty() || ins.iter().any(|i| rep.clocks.contains_key(i) || list.iter().any(|(n, _)| n == i)) {
+                continue;
+            }
+            let inside = |i: u32| ext.iter().any(|&e| ckt.cccs[e].nets.contains(&i));
+            // another loop's net is state of its own: it stays a held input
+            if ins.iter().any(|&i| rep.loop_of[i as usize].is_some() && !inside(i)) {
+                continue;
+            }
+            let mut next: BTreeSet<u32> = cur.iter().copied().filter(|n| !cc.nets.contains(n)).collect();
+            for &i in &ins {
+                if !inside(i) {
+                    next.insert(i);
+                }
+            }
+            if next.len() <= cur.len() {
+                ext.push(c);
+                cur = next;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    if cur.len() >= held.len() {
+        return None;
+    }
+    ext.sort();
+    Some((ext, cur.into_iter().collect()))
 }
 
 /// How one loop net moved over the last cycles of [`simulate_loop`].

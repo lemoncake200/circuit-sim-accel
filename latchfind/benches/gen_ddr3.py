@@ -105,11 +105,25 @@ ap.add_argument("--red-rows", type=int, default=4, help="redundant row fuse sets
 ap.add_argument("--test-modes", type=int, default=128, help="test mode latches (multiple of 32)")
 ap.add_argument("--rx-tail", choices=["bias", "enable"], default="bias",
                 help="input receiver tail gate: bias rail VBN (default) or enable signal RXEN")
+ap.add_argument("--pipe", type=int, default=8, choices=[2, 4, 8, 16],
+                help="read pipe entries per DQ bit (default 8: Johnson in-pointer, binary out-pointer; 2: one toggle flop)")
+ap.add_argument("--wfifo", type=int, default=4, choices=[0, 2, 4, 8],
+                help="write FIFO entries per DQ bit, DQS domain (default 4; 0: none)")
+ap.add_argument("--wptr", choices=["ring", "johnson"], default="ring",
+                help="write FIFO in-pointer: one-hot ring loaded by reset (default) or Johnson counter of "
+                     "wfifo / 2 flops decoded to one-hot")
+ap.add_argument("--wl-chain", type=int, default=8,
+                help="unit delay cells (two inverter cells each) on the write-leveling monitor clock, which carries "
+                     "CK or DQS (default 8; 0: none)")
+ap.add_argument("--custom", default="DLL",
+                help="masters written at transistor level (gate cells dissolved into one level, comma list; "
+                     "default DLL; '' for none)")
 ap.add_argument("--seed", type=int, default=1)
 a = ap.parse_args()
 rnd = random.Random(a.seed)
 fmt_rnd = random.Random(a.seed * 7 + 3)
 
+LOG2 = {0: 0, 2: 1, 4: 2, 8: 3, 16: 4}
 IO = a.io
 IOC = max(IO, 8)  # core organization: x4 reads / writes x8 wide, A11 picks the half
 NM = 2 * IOC  # mats along a word line (4 GIO bits per mat column per CSL)
@@ -317,6 +331,28 @@ def or2(x, y, o=None):
     return inv(nor2(x, y), o)
 
 
+def johnson(ck, n, q, o, tag):
+    """One-hot pointer of `n` entries: a Johnson counter of n / 2 flops on `ck`
+    (cleared by RSTB, repeats every n clocks), each entry decoded from two
+    neighboring flops. Returns the entry nets `o`0 .. `o`n-1."""
+    J = n // 2
+    jq = [f"{q}{i}" for i in range(J)]
+    for i in range(J):
+        dff(inv(jq[J - 1]) if i == 0 else jq[i - 1], ck, jq[i], "RSTB", tag=tag)
+    out = []
+    for k in range(n):
+        if k == 0:
+            x, y = inv(jq[0]), inv(jq[J - 1])
+        elif k < J:
+            x, y = jq[k - 1], inv(jq[k])
+        elif k == J:
+            x, y = jq[0], jq[J - 1]
+        else:
+            x, y = inv(jq[k - J - 1]), jq[k - J]
+        out.append(and2(x, y, f"{o}{k}"))
+    return out
+
+
 def mux2(x0, x1, s, y=None):
     y = y or n_()
     X(i_(), "MUX2", [x0, x1, s, y] + SUP)
@@ -512,6 +548,22 @@ def stdcells():
             prev = f"D{i}"
         X("XN", "NAND2", ["A", prev, "PB", "VDD", "VSS"])
         X("XO", "INV", ["PB", "P", "VDD", "VSS"])
+    # delay made of cells: a unit of two inverter cells, a chain of units
+    sub("DLYU", ["A", "Y", "VDD", "VSS"], note="unit delay: two inverter cells")
+    X("XI0", "INV", ["A", "M", "VDD", "VSS"], {"l": "0.2u"})
+    X("XI1", "INV", ["M", "Y", "VDD", "VSS"], {"l": "0.2u"})
+    if a.wl_chain:
+        sub("DLYCH", ["A", "Y", "VDD", "VSS"], note=f"delay chain of {a.wl_chain} unit cells")
+        prev = "A"
+        for i in range(a.wl_chain):
+            nxt = "Y" if i == a.wl_chain - 1 else f"D{i}"
+            X(f"XU{i}", "DLYU", [prev, nxt, "VDD", "VSS"])
+            prev = nxt
+    # metal option strap on a signal path: a defined cell of resistor segments (below 10T: a connection)
+    sub("SWRES", ["A", "Y"], note="option strap: three resistor segments")
+    res("R1", "A", "T1", "20")
+    res("R2", "T1", "T2", "20")
+    res("R3", "T2", "Y", "20")
     sub("TIEH", ["Y", "VDD", "VSS"])
     mos("MN0", "T", "T", "VSS", "VSS", "nch_svt", "0.2u", "0.05u")
     mos("MP0", "Y", "T", "VDD", "VDD", "pch_svt", "0.2u", "0.05u")
@@ -893,6 +945,13 @@ def clkgen():
     buf(lsx, "RSTB", strong=True)
     dff("CKERX", "CLKRX", "CKEQ", "RSTB", tag="clock:CK")
     icg("CLKRX", "CKEQ", "ICLK0", tag="clock:CK")
+    # power-down exit flop clocked through an option strap cell; the strap's output carries MOS
+    # capacitors (gate on it; drain tied to source) and a mux with a static select
+    X("XSW", "SWRES", [nand2("ICLK0", "CKEQ"), "FTB"])
+    mos("MCF0", "VSS", "FTB", "VSS", "VSS", "nch_svt", "2u", "1u")
+    mos("MCF1", "VPERI", "FTB", "VPERI", "VPERI", "pch_svt", "2u", "1u")
+    ftm = mux2("FTB", g("TIEL", []), g("TIEL", []), "FTBM")
+    dff("CKERX", inv(ftm), "PDXQ", "RSTB", tag="clock:CK")
     buf(buf("ICLK0", strong=True), "ICLK", strong=True)
     buf(buf("CLKRX"), "CLKIN", strong=True)
     dcap(6)
@@ -1211,7 +1270,9 @@ def fusebox():
 
 
 def dqslice():
-    ports = (["DQ", "VREFDQ", RXB, "DQSI", "DQSIB", "WALIGN", "WALIGNB", "PIN0", "PIN0B", "PIN1", "PIN1B", "POUT",
+    P, W = a.pipe, a.wfifo
+    ports = (["DQ", "VREFDQ", RXB, "DQSI", "DQSIB", "WALIGN", "WALIGNB"] + bus("PIN", P) + bus("PINB", P) + bus("POUT", LOG2[P])
+             + bus("WP", W) + bus("WPB", W) + bus("WSEL", LOG2[W]) + [
               "RSEL0", "RSEL1", "RSEL2", "FSEL0", "FSEL1", "FSEL2", "DLLCLK_R", "DLLCLK_F", "OE", "OEB", "ODTEN", "DODT", "GIOWEN", "GIOWENB", "GIOWENH",
               "GIOWENHB", "WLVL", "WLQ", "MPREN", "ODS0"] + bus("RTTN", 3) + bus("RTTW", 2) + ["RSTB"]
              + bus("PCODE", 5) + bus("NCODE", 5) + bus("GIO", 8) + ["VDDQ", "VSSQ", "VPERI", "VSS"])
@@ -1224,15 +1285,21 @@ def dqslice():
         rs.append(dff(rs[-1], "DQSI", f"R{i}", "RSTB", tag="clock:DQS"))
         fs.append(dff(fs[-1], "DQSIB", f"F{i}", "RSTB", tag="clock:DQS"))
     burst = [rs[4], fs[4], rs[3], fs[3], rs[2], fs[2], rs[1], fs[1]]
+    if W:
+        # write FIFO (DQS -> CK crossing): entry k is open while the DQS-domain ring pointer is on it;
+        # the CK side reads the entry its own counter selects
+        ent = [[lat(burst[j], f"WP<{k}>", f"WPB<{k}>", f"WF{k}_{j}", "RSTB", tag="clock:DQS") for j in range(8)]
+               for k in range(W)]
+        burst = [mux_tree([ent[k][j] for k in range(W)], bus("WSEL", LOG2[W])) for j in range(8)]
     for j in range(8):
         w = lat(burst[j], "WALIGN", "WALIGNB", f"W{j}", "RSTB", tag="pulse:CK")
         # BC4 writes only the first four beats
         tinv(w, f"GIO<{j}>", *(("GIOWEN", "GIOWENB") if j < 4 else ("GIOWENH", "GIOWENHB")))
     rdq = []
     for j in range(8):
-        p0 = lat(f"GIO<{j}>", "PIN0", "PIN0B", f"P0_{j}", "RSTB", tag="pulse:CK")
-        p1 = lat(f"GIO<{j}>", "PIN1", "PIN1B", f"P1_{j}", "RSTB", tag="pulse:CK")
-        m = mux2(p0, p1, "POUT")
+        # entry k is written while the in-pointer is on it
+        ps = [lat(f"GIO<{j}>", f"PIN<{k}>", f"PINB<{k}>", f"P{k}_{j}", "RSTB", tag="pulse:CK") for k in range(P)]
+        m = mux_tree(ps, bus("POUT", LOG2[P]))
         # MPR (MR3 A2): the predefined pattern 0101... instead of the array data
         rdq.append(or2(m, "MPREN") if j % 2 else and2(m, inv("MPREN")))
     # column of the rising / falling beat (burst order, see DQBLK)
@@ -1303,14 +1370,26 @@ def dqblk():
     gwh = and2(gw, inv("BC4"), "GIOWENH")
     gwhb = inv(gwh, "GIOWENHB")
     # read pipe pointers (pulse domain) and serializer counter (DLL clock domain)
-    ptr = tff("PINP", "RSTB", "PTR", tag="pulse:CK")
-    pin0 = and2("PINP", inv(ptr), "PIN0")
-    pin1 = and2("PINP", ptr, "PIN1")
-    pin0b, pin1b = inv(pin0, "PIN0B"), inv(pin1, "PIN1B")
+    P, W = a.pipe, a.wfifo
+    if P == 2:
+        ptr = tff("PINP", "RSTB", "PTR", tag="pulse:CK")
+        pins = [and2("PINP", inv(ptr), "PIN0"), and2("PINP", ptr, "PIN1")]
+    else:
+        # in-pointer: Johnson counter of P / 2 flops on the read pulse (period P), decoded to one-hot;
+        # the pipe latches are enabled by the decoded pointer itself
+        pins = johnson("PINP", P, "JP", "PIN", "pulse:CK")
+    pinbs = [inv(x, f"{x}B") for x in pins]
     sck = icg("DLLCLK_R", "OE", "SCK", tag="clock:CK")
     bs0 = tff(sck, "OE", "BS0", tag="clock:CK")
     bs1 = tff(inv(bs0), "OE", "BS1", tag="clock:CK")
-    pout = tff(inv(bs1), "RSTB", "POUT", tag="clock:CK")
+    # out-pointer: binary counter, one step per burst
+    pout = [tff(inv(bs1), "RSTB", "POUT0", tag="clock:CK")]
+    for i in range(1, LOG2[P]):
+        pout.append(tff(inv(pout[-1]), "RSTB", f"POUT{i}", tag="clock:CK"))
+    # write FIFO read side (CK domain): binary counter on the write align pulse
+    wsel = []
+    for i in range(LOG2[W]):
+        wsel.append(tff(wal if i == 0 else inv(wsel[-1]), "RSTB", f"WSEL{i}", tag="pulse:CK"))
     # burst order from the start column CA<2:0> (MR0 A3: 0 sequential, 1 interleave), taken into the
     # serializer clock domain. Beat i = 2 * (2 * BS1 + BS0) + (0 rise / 1 fall) reads column
     # 4 * (C2 ^ BS1) + low, low = C1C0 + (i mod 4) (sequential) or C1C0 ^ (i mod 4) (interleave)
@@ -1332,6 +1411,24 @@ def dqblk():
         dg = and2(rx, or2(en, "WLVL"))
         dqsi = buf(buf(dg, strong=True), f"DQSI{l}", strong=True)
         dqsib = buf(inv(dg), f"DQSIB{l}", strong=True)
+        wps = []
+        if W:
+            # write FIFO in-pointer: one step per BL8 burst (DQS / 4), a ring of W flops loaded with a
+            # single 1 by reset (stage 0 is set while RSTB is low, the others are cleared)
+            wck = tff(inv(tff(dqsi, "RSTB", f"WD{l}", tag="clock:DQS")), "RSTB", f"WCK{l}", tag="clock:DQS")
+            if a.wptr == "johnson":
+                wps = johnson(wck, W, f"WJ{l}_", f"WP{l}_", "clock:DQS")
+            else:
+                wps = [f"WP{l}_{k}" for k in range(W)]
+                dff(or2(wps[W - 1], inv("RSTB")), wck, wps[0], tag="clock:DQS")
+                for k in range(1, W):
+                    dff(wps[k - 1], wck, wps[k], "RSTB", tag="clock:DQS")
+        wpbs = [inv(x) for x in wps]
+        if l == 0 and a.wl_chain:
+            # write-leveling monitor: CK or DQS (static select) through a delay made of cells; its flop
+            # sees a clock of two roots, passed from cell to cell
+            wlck = g("DLYCH", [mux2("ICLK", dqsi, "WLVL")])
+            dff(rx, wlck, "WLMON", "RSTB", tag="clock:CK")
         # DQS output: toggles with the DLL clock in the data window, driven low (DQS_C high) in the
         # preamble / postamble, off otherwise
         dqsoeb = inv("DQSOE")
@@ -1342,7 +1439,7 @@ def dqblk():
             mos(i_("MQN"), pin, pdh, "VSSQ", "VSSQ", "nch_svt", "20u", "0.05u")
         for b in range(LW):
             k = 8 * l + b
-            X(f"XDQ{k}", "DQSLICE", [f"DQ<{k}>", "VREFDQ", RXB, dqsi, dqsib, wal, walb, pin0, pin0b, pin1, pin1b, pout,
+            X(f"XDQ{k}", "DQSLICE", [f"DQ<{k}>", "VREFDQ", RXB, dqsi, dqsib, wal, walb] + pins + pinbs + pout + wps + wpbs + wsel + [
                                      *rsel, *fsel, "DLLCLK_R", "DLLCLK_F", "OE", oeb, "ODTEN", "DODT", gw, gwb, gwh, gwhb,
                                      "WLVL", wlq, "MPREN", "ODS<0>"] + bus("RTTN", 3) + bus("RTTW", 2) + ["RSTB"]
               + bus("PCODE", 5) + bus("NCODE", 5) + [f"GIO<{8 * k + j}>" for j in range(7, -1, -1)]
@@ -1542,6 +1639,66 @@ peri()
 pwrgen()
 chip()
 
+
+
+# ------------------------------------------------------------------ custom (transistor-level) blocks
+def dissolve(mname):
+    """Write master `mname` at transistor level: every instance in it is replaced by its devices
+    (recursively), nets inside named `<instance>_<net>`, parameters evaluated, truth latches moved up."""
+    m = LIB[mname]
+    items, latches, ndev = [], list(m.latches), 0
+
+    def inline(child, iname, nets, params, tag, env_up):
+        nonlocal ndev
+        cm = LIB[child]
+        pmap = dict(zip(cm.ports, nets))
+        env = dict(cm.params)
+        env.update({k: env_up.get(v, v) for k, v in (params or {}).items()})
+
+        def nm(x):
+            if x in pmap:
+                return pmap[x]
+            if x in RAILS or x in ("VBB", "VCP", "VBLP"):
+                return x
+            return f"{iname}_{x}"
+
+        for net, t, note in cm.latches:
+            latches.append((nm(net), t or tag, note))
+        for it in cm.items:
+            k = it[0]
+            if k == "M":
+                _, d_, d, gt, s_, b, model, w, l, mult = it
+                items.append(("M", f"{d_}_{iname}", nm(d), nm(gt), nm(s_), nm(b), model, env.get(w, w), env.get(l, l), mult))
+                ndev += 1
+            elif k in ("R", "C"):
+                items.append((k, f"{it[1]}_{iname}", nm(it[2]), nm(it[3]), it[4]))
+                ndev += 1
+            elif k in ("XR", "XC"):
+                items.append((k, f"{it[1]}_{iname}", nm(it[2]), nm(it[3])) + tuple(it[4:]))
+                ndev += 1
+            elif k in ("Q", "D"):
+                items.append((k, f"{it[1]}_{iname}") + tuple(nm(x) if j < (3 if k == "Q" else 2) else x
+                                                               for j, x in enumerate(it[2:])))
+            elif k == "XS":
+                items.append(("XS", f"{it[1]}_{iname}", nm(it[2]), nm(it[3]), it[4], it[5]))
+            elif k == "X":
+                _, ci, cmaster, cnets, cparams, ctag, _note = it
+                inline(cmaster, f"{iname}_{ci}", [nm(x) for x in cnets], cparams, ctag or tag, env)
+
+    for it in m.items:
+        if it[0] == "X":
+            _, iname, master, nets, params, tag, _note = it
+            inline(master, iname, nets, params, tag, dict(m.params))
+        else:
+            items.append(it)
+            ndev += it[0] in ("M", "R", "C", "XR", "XC")
+    m.items, m.latches, m.ndev = items, latches, ndev
+    m.note = (m.note or "") + " (transistor level)"
+
+
+for _m in filter(None, a.custom.split(",")):
+    dissolve(_m)
+
 # ------------------------------------------------------------------ sizes
 size = {}
 
@@ -1685,6 +1842,9 @@ with open(a.out + ".cdl", "w") as f:
 
 with open(a.out + ".rules", "w") as f:
     f.write("supply = V.*\nnmos = nch.*\npmos = pch.*\nres = rpoly.*\ncap = cmim.*\ncell EFUSE|MOPT = short\n")
+    if RXB == "VBN":
+        # the receivers' tail bias: on (without it the clock stops at the receiver and the tools ask)
+        f.write("rail_high = VBN\n")
 
 clocks = ["CK_T:CK_C"] + [f"{x}DQS_T:{x}DQS_C" for x in LANE]
 ck_args = " ".join(f"--clock {c}" for c in clocks)

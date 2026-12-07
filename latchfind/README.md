@@ -299,7 +299,7 @@ DDR3 규격(JESD79-3의 명령, mode register, 기능)과 대조 (2026-12-05, �
 | `none`, `por` | 보고하면 안 됨 | 정적 신호의 level shifter / power-on에서 읽는 fuse latch |
 
 ```
-python3 benches/gen_ddr3.py --out chip                     # 64 Mb x8 (기본): subckt 69, flatten 소자 1억 3,500만
+python3 benches/gen_ddr3.py --out chip                     # 64 Mb x8 (기본): subckt 72, flatten 소자 1억 3,500만
 python3 benches/gen_ddr3.py --out chip --density 512       # 512 Mb x8: flatten 소자 10억 8,000만
 python3 benches/gen_ddr3.py --out t --density 1 --rows 128 --mat-bl 16 --mat-wl 64   # 작은 칩 (flat과 비교용)
 sh chip.run        # chip.run에 latchfind / pulsefind / check_truth 명령이 들어 있음 (--clock CK_T:CK_C --clock DQS_T:DQS_C)
@@ -379,6 +379,28 @@ simulation을 loop마다 약 0.1 s 하고 같은 PERI 층을 여는 단계마다
    입력 → hub → 출력으로 이어 같은 도달 관계를 선형 간선으로 나타냅니다. 또 BANK 층이 clock이 닿는 loop(MIO를 지남)를 온전히
    보려고 sense amp 자식 6만 개를 펼치던 것(층 하나에 소자 55만)은, 펼쳐도 CCC가 opaque로 남는 경우라 이제 펼치지 않습니다
    (위 "펼쳐도 표를 만들 수 없는 CCC").
+
+이슈로 들어온 문제가 합성 칩에서 보이지 않았던 이유와 보강 (2026-12-07, 합성에서만 확인):
+
+| 이슈 | 합성 칩에 없던 것 | 보강 (옵션) |
+| --- | --- | --- |
+| #94 FIFO pointer | pipe가 2칸(toggle flop 하나)뿐이라 Johnson / one-hot pointer가 없었음 | read pipe 8칸 Johnson pointer(`--pipe`), DQS domain write FIFO(`--wfifo`, pointer는 `--wptr ring`(reset으로 1 하나를 넣는 ring) / `johnson`). latch의 clock이 pointer뿐인 구조 |
+| 큰 cell에서 loop simulation 시간 | 모든 master가 소자 256개 이하이고 loop가 작은 std cell 안에만 있어 서로 다른 simulation이 100개 정도 | DLL을 transistor 수준 한 층으로 풀어 씀(`--custom`, gate cell을 한 층에 녹임) |
+| "not settled" (변화 0) | 두 root의 clock이 cell 사슬을 지나는 곳이 없었음 | write leveling monitor clock: CK / DQS를 고른 clock이 지연 cell 사슬(`--wl-chain`)을 지나 flop으로 |
+| #96 저항 cell | clock 경로에 정의된 저항 strap cell이 없었음 | CLKGEN에 저항 3개 직렬 cell(`SWRES`)과 그 뒤 MOS cap. 보고된 netlist로는 아직 재현하지 못함 |
+| 공통 | 생성된 rules로 기본 실행이 멈춤(10T 질문, 지금은 VBN `[rail]`)이라 아무도 결과를 보지 않았고, CI에서 돌리지 않았음 | rules에 `rail_high = VBN`을 쓰고, CI가 작은 칩(`--rows 64 --mat-bl 16 --mat-wl 64`)을 `--hier`로 돌려 `check_truth.py --strict`(놓침이나 보고하면 안 되는 latch가 있으면 실패) |
+
+예전 버전으로 확인한 것: `--wptr johnson --wfifo 8`(4단 Johnson)은 #95 이전에서 write FIFO latch 512개를 놓치고 #95부터 찾습니다.
+`--wl-chain`의 지연 cell 사슬은 #97 이전에서 `DLYCH round 8 not settled`를 냅니다(기존 DLL의 `DLY8`도 같았지만 실행이 rail에서
+멈춰 보지 못했습니다). 큰 cell 한 개의 시간과 출력 줄 수는 합성 칩 규모(64 Mb에서 수천 줄)로는 재현되지 않습니다.
+
+이 보강으로 새로 드러난 놓침 (고침): reset이 자기 inverter / buffer를 거쳐 첫 단에 들어가는 one-hot ring(`RS = !RSTB`로 첫 단을
+set, 나머지는 `RSTB`로 clear)은 loop window가 `RSTB`와 `RS`를 서로 다른 입력으로 고정해, reset을 한 번 푼 시작 상태가 나오지
+않아 분주기가 아니었습니다(write FIFO latch 256개 놓침, main에서). 이제 고정 입력을 만드는 gate가 loop 밖에 있고 표가 있으며,
+입력이 하나 이상이고 그 입력에 clock이나 다른 loop의 net이 없으면, 그 gate를 window에 넣어 계산하고 대신 그 입력을 고정합니다.
+고정 입력 수가 늘지 않는 동안 반복하고, 끝에 고정 입력이 처음보다 줄었을 때만 넓힌 window를 씁니다(`merge_held`). 입력이 없는
+source(기준 전압 분압기 등)는 전처럼 두 값으로 고정합니다. 테스트 `t_pointer`의 `RPTR2`. 기존 합성 입력(stress, stress x2,
+loopsim, rows, 이전 DDR3 64 Mb 두 종류)의 출력은 byte 단위로 같습니다.
 
 ### flat (`benches/gen_shiftreg.py`)
 

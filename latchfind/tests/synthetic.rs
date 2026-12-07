@@ -321,9 +321,10 @@ fn pointer_rings_clock_their_fifo_latches() {
     // issue #94: a FIFO pointer generator repeats every 2N (Johnson) or N
     // (one-hot ring) clock periods: a divider whatever the period, so the
     // FIFO latch its output clocks is found. The one-hot ring moves only from
-    // the state its reset leaves (all-0 / all-1 starts stay put).
+    // the state its reset leaves (all-0 / all-1 starts stay put), also when
+    // the reset reaches stage 0 through its own buffer (XR2).
     let (c, r) = run("t_pointer", &["CK"]);
-    for (gen, fifo) in [("XJ/XS0/n1", "XFJ/XL/n1"), ("XR/XS0/n1", "XFR/XL/n1")] {
+    for (gen, fifo) in [("XJ/XS0/n1", "XFJ/XL/n1"), ("XR/XS0/n1", "XFR/XL/n1"), ("XR2/XS0/n1", "XFS/XL/n1")] {
         let (l, _) = r.core_of(&c, gen).unwrap();
         assert!(l.divider, "{gen}: pointer loop is a divider");
         let (root, _) = latch(&c, &r, fifo);
