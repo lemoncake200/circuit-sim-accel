@@ -19,8 +19,12 @@ cargo test
      생기면 그 조건(예: `EN=1`)을 기록합니다. stem은 data net도 됩니다 (`--data-depth`, address-transition detector 등). mux select, tri-state enable처럼
      latchfind가 극성 edge를 주지 않는 입력 → 출력도 binate edge로 따라갑니다. 게이트 모양에 대한 특례는 없고, stem의 edge에 pulse가 생기면 폭이나
      stem 종류와 상관없이 root입니다. side 입력은 작은 앞단 logic을 region에 넣어 정하므로 clock과 그 반전 같은 묶인 net에 불가능한 값을 주지 않습니다.
-     극성이 다른 가지가 만나도 unit delay에서 pulse가 없으면(같은 길이) root가 아니고 latch에 `possible_glitch`만 붙습니다.
+     극성이 다른 가지가 만나도 unit delay에서 pulse가 없으면(같은 길이) 확정 pulse는 아닙니다. 그 net에 clock이 없으면 `GLITCHk` root가 되고
+     그 뒤 latch에 `possible_glitch`가 붙습니다(실제 지연 차이로 glitch가 생길 수 있음). 한도(side 입력 6개 초과, 표 없는 CCC, 안정되지 않음) 때문에
+     어느 side 입력 조합에서도 R이 0/1로 정해지지 않고 R에 clock이 없으면 `PULSEUk` root(`size_limited`, confidence `unknown`)로 냅니다
+     (2026-12-07부터, 놓침보다 과검출). R에 clock이 이미 있으면(clock select mux 등) latchfind가 그 clock으로 latch를 찾으므로 내지 않습니다.
    - **self-timed one-shot**: 홀수 cycle loop로, 모든 상수 입력에서 안정되고(여러 지연 배정, inertial) clock 입력이 토글하면 pulse를 내는 것.
+     clock이 닿는 홀수 loop인데 pulse도 발진도 확인되지 않으면(너무 큼, 또는 clock 하나를 토글해서는 pulse가 안 남) `ODDLOOPk` root(`unclassified_odd_loop`).
    - TOP clock이 닿지 않는 free-running **oscillator**.
    - 같은 parity의 재수렴(stretcher), binate logic: 보고만 하고 root로 쓰지 않습니다.
 3. pulse generator / one-shot / free oscillator 출력을 파생 root(`PULSEk`, `ONESHOTk`, `FREEOSCk`)로 넣고 latchfind를 다시 돌립니다 (`analyze_with`).
@@ -36,8 +40,9 @@ cargo test
    - `unknown_rail`: storage의 CCC에 X 소자 (latchfind와 같음).
    - `size_limited`: side 입력이 너무 많아 열거하지 못함.
    - `free_oscillator`: TOP clock과 무관한 발진기.
-   - `possible_glitch` / `unclassified_odd_loop`: root로 쓰지 않은 애매한 검출 결과가 storage를 거치지 않고 ctrl net에 닿음 (예: gated clock의
-     enable에서 만나는 같은 길이의 가지). `unclassified_odd_loop`는 clock이 닿지만 너무 커서 확인하지 못한 홀수 loop에도 붙고, 그 loop는 `ODDLOOPk` root가 됩니다.
+   - `possible_glitch` / `unclassified_odd_loop`: `GLITCHk` / `ODDLOOPk` root가 제어하는 latch, 또는 root로 쓰지 않은 같은 판정(그 net에 이미
+     clock이 있음)이 storage를 거치지 않고 ctrl net에 닿는 latch.
+   - `ctrl_in_own_loop`: ctrl net이 모두 그 latch 자신의 loop 안에서 만들어짐 (스스로 clock을 끄는 counter, PLL 귀환 안의 flop; flat 실행만).
    - `opaque_ccc`, `blackbox_clock`: latchfind와 같음.
    - gated 조건, 폭, ctrl phase를 모르는 것은 review 사유가 아닙니다 (목표는 어느 latch가 clock / pulse로 제어되는가). 조건과 폭은 `root` record에,
      모르는 phase는 ctrl의 `inverted: null`로만 나옵니다.
@@ -106,5 +111,5 @@ net 이름은 flat 이름입니다 (각 net의 가장 위쪽 이름, instance �
 
 - pulse 폭은 ps가 아니라 단 수입니다. 짧은 pulse가 살아남는지는 시뮬레이션이 필요합니다 (소자 크기는 보지 않음, R3).
 - domino / precharge 노드로 만든 pulse, 지연 경로 안의 loop(Schmitt), ratioed 소자의 싸움(X, R3), RC 등 analog 지연(capacitor 무시, R3)으로 만든 pulse는 다루지 않습니다.
-- 진리표가 없는 큰 CCC, 입력 4개 초과 side logic CCC, 6개 초과 side 입력은 `size_limited`로 끊깁니다.
+- 진리표가 없는 큰 CCC, 입력 4개 초과 side logic CCC, 6개 초과 side 입력은 `size_limited`입니다. 그 net에 clock이 없으면 `PULSEUk` 후보로 냅니다.
 - flat 실행 속도 참고: buffer tree 위 latch instance 400개에 약 0.34 s (driver 하나가 latch 8개를 구동해도 모두 찾음).

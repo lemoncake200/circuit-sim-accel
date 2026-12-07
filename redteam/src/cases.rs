@@ -747,7 +747,7 @@ pub fn all() -> Vec<Case> {
         Case { name: "unclocked_neighbours", area: Latch, source: "one DFF beside 20 SR latches and 5 free rings (cone size)", top: "K_UNCLOCKED", clocks: &["CK"], rules: None, status: Pass,
             check: |c| vec![c.latch("XF/XM/N1", Some("CK"), None)] },
         Case { name: "oneshot_xor_reset", area: Pulse, source: "self-reset one-shot with an XOR (polarity select) in the reset path", top: "K_XORSRC", clocks: &["CK"], rules: None,
-            status: Known("ratio로 동작하는 one-shot(CK NMOS가 keeper / reset PMOS를 이겨야 함): 싸움은 X(크기 비교 안 함)라 pulse가 나오지 않고 그 뒤 latch를 놓침"),
+            status: Pass, // ratio로 동작해 pulse는 확인 못 하지만 ODDLOOP root(unclassified_odd_loop)로 뒤 latch를 후보로 냄
             check: |c| vec![c.latch("XL/N1", None, None)] },
         Case { name: "burst_ring_big_cell", area: Clock, source: "CK-gated burst ring through a >256-device delay cell", top: "K_CKBIGRING", clocks: &["CK"], rules: None, status: Pass,
             check: |c| vec![c.latch("XL/N1", None, None)] },

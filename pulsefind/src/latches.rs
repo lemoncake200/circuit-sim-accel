@@ -79,7 +79,14 @@ pub fn extract(ckt: &Circuit, rep: &Report) -> Vec<LatchIo> {
                     }
                 }
             }
-            if ctrl.is_empty() {
+            let mut key = core.nets.clone();
+            key.sort_unstable();
+            let rec = recs.get(&(li, key));
+            // a core whose only clocks are made inside its own loop (a
+            // self-timed latch, a counter stage of a clock that stops itself):
+            // latchfind's record names them; without one the core has no
+            // control to report
+            if ctrl.is_empty() && rec.is_none() {
                 continue;
             }
             let ctrl_set: HashSet<u32> = ctrl.iter().map(|c| c.net).collect();
@@ -100,12 +107,7 @@ pub fn extract(ckt: &Circuit, rep: &Report) -> Vec<LatchIo> {
                     data.insert(i);
                 }
             }
-            if ctrl.is_empty() {
-                continue;
-            }
-            let mut key = core.nets.clone();
-            key.sort_unstable();
-            if let Some(r) = recs.get(&(li, key)) {
+            if let Some(r) = rec {
                 // every clocked gate input of the core is a ctrl net (a second
                 // root's clock gating a pass device is a ctrl, not data), and data
                 // is where data enters: a mux's output in front of a TG, not its

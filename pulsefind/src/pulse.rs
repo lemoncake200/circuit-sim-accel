@@ -458,9 +458,13 @@ impl<'a> Detector<'a> {
         let mut enables: BTreeSet<String> = BTreeSet::new();
         let mut cond_sets: BTreeSet<Vec<(u32, bool)>> = BTreeSet::new();
         let mut arrivals: Vec<(u32, u32)> = vec![];
+        // a mode that did not settle (a limit, not an answer)
+        let mut unsettled = false;
         for sa in 0..combos {
-            let Some(s0) = settle(Val::Zero, sa) else { continue };
-            let Some(s1) = settle(Val::One, sa) else { continue };
+            let (Some(s0), Some(s1)) = (settle(Val::Zero, sa), settle(Val::One, sa)) else {
+                unsettled = true;
+                continue;
+            };
             let (r0, r1) = (s0.get(r), s1.get(r));
             if !r0.is_bin() || !r1.is_bin() {
                 continue;
@@ -497,7 +501,33 @@ impl<'a> Detector<'a> {
             }
         }
         if binary_modes == 0 {
-            return None;
+            // no side-input mode gave R a 0/1 value: branches of opposite parity meet,
+            // so it may be a pulse generator; a root flagged `size_limited`
+            // rather than nothing
+            // only when a limit decided it: side inputs not enumerated (X), a
+            // CCC without a table, a mode that did not settle; an X the logic
+            // itself gives (a tri-state output while it is off) is an answer
+            // ... and only where no clock already gets through (latchfind
+            // carries the clock on: the latches there are found, a clock-select
+            // mux is not a pulse)
+            let limit = !enumerate || unsettled || region.iter().any(|&c| ckt.tables[c].is_none());
+            if !opposite || !limit || self.rep.clocks.contains_key(&r) {
+                return None;
+            }
+            return Some(Finding {
+                kind: Kind::PulseGen,
+                net: r,
+                stem: Some(s),
+                root: self.root_name(s),
+                stem_stage: self.stage[s as usize],
+                from_clock: self.is_clock(s),
+                condition: None,
+                cond: vec![],
+                pulses: vec![],
+                confidence: "unknown",
+                detail: format!("{} side input(s), no mode with a 0/1 output: pulse not confirmed", side.len()),
+                limited: true,
+            });
         }
         let pulse_modes = enables.len();
         let conditional = !enables.is_empty() && pulse_modes < combos;
