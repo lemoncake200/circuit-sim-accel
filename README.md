@@ -249,7 +249,7 @@ CDL, TOP clock, rules 파일을 넣고 Analyze → target instance를 고르면 
 GitHub에 접근할 수 없는 환경에서도 손으로 옮겨 적을 수 있게 이슈는 **20줄 이하**의 한 글자 키 형식
 (`T` 도구와 증상, `C` 명령, `G` 실제 결과, `W` 기대 결과, `N` 합성 netlist ...)입니다.
 형식과 예: [docs/issue-guide.md](docs/issue-guide.md) (GitHub "New issue" → "문제 보고" 양식도 같음).
-판정 기준 중 아직 정하지 않은 항목(질문과 답 형식): [docs/user-queries.md](docs/user-queries.md).
+사용자에게 묻는 것(정하지 않은 판정 기준, 고친 뒤 실제 회로에서 확인할 것)과 답 형식: [docs/user-queries.md](docs/user-queries.md).
 
 ## 탐지 규칙과 한계
 

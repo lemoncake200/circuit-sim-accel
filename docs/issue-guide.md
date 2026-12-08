@@ -26,8 +26,8 @@ N:
 X: <추가 정보: --hier / --cone 여부, review 코드, 규모, 시간, peak RSS>
 ```
 
-도구: `latchfind`, `pulsefind`, `amsplan`, `mlsgui`, `skillview`, `SKILL`. 판정 기준에 대한 의견은 `T: 의견 | Q<번호> | ...`
-([user-queries.md](user-queries.md)).
+도구: `latchfind`, `pulsefind`, `amsplan`, `mlsgui`, `skillview`, `SKILL`. 판정 기준에 대한 의견은 `T: 의견 | Q<번호> | ...`,
+확인 요청에 대한 답은 `T: 확인 | K<번호> | ...` ([user-queries.md](user-queries.md)).
 
 ## 예 (가상의 문제)
 
