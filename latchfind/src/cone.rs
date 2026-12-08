@@ -372,7 +372,8 @@ fn loop_cells(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>, reach: &[boo
     let (comp, mut odd) = g.odd_components();
     // only loops a TOP clock reaches
     let mut hit = vec![false; odd.len()];
-    for (n, &r) in reach.iter().enumerate() {
+    // `reach` also has nodes past the nets (hubs of `reach_graph`): not in `g`
+    for (n, &r) in reach.iter().enumerate().take(comp.len() / 2) {
         if r && comp[2 * n] != u32::MAX {
             hit[comp[2 * n] as usize] = true;
         }

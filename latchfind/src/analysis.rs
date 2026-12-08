@@ -1724,16 +1724,74 @@ fn opaque_clock_sources(ckt: &Circuit, rep: &mut Report) -> bool {
     let f = &ckt.flat;
     let sup = &f.is_supply;
     let clk = |rep: &Report, n: u32| rep.clocks.get(&n).is_some_and(|k| k.root != MULTI);
-    // nets a MOS channel touches (driven at this level)
-    let mos_chan = |n: u32| ckt.in_adj[n as usize].iter().any(|&e| !ckt.influence_only[e]) || ckt.ccc_of[n as usize].is_some();
+    // Nets a pull-up / pull-down drives at this level: a MOS channel (or
+    // resistor) path to a supply, through nets that only channels touch (a
+    // series stack). A
+    // channel that only passes the net on (a flop's D through a pass gate, a
+    // TG into a latch) does not drive it: such a net is still undriven here.
+    let mut chan: Option<HashMap<u32, Vec<u32>>> = None;
+    let mut gate_of: Option<Vec<bool>> = None;
+    let mut box_port: Option<Vec<bool>> = None;
     let mut add: Vec<(u32, &str)> = vec![];
     for &(_, inst) in &f.blackboxes {
         let ports = &f.instances[inst].ports;
         if !ports.iter().any(|&(_, p)| !sup[p as usize] && clk(rep, p)) {
             continue;
         }
+        let chan = chan.get_or_insert_with(|| {
+            // MOS channels and resistors (a driver through a series resistor)
+            let mut m: HashMap<u32, Vec<u32>> = HashMap::default();
+            for dv in &f.devices {
+                let (a, b) = match dv.kind {
+                    crate::cdl::DevKind::Mos => (dv.pins[0], dv.pins[2]),
+                    crate::cdl::DevKind::Res => (dv.pins[0], dv.pins[1]),
+                    crate::cdl::DevKind::Cap => continue,
+                };
+                if a != b {
+                    m.entry(a).or_default().push(b);
+                    m.entry(b).or_default().push(a);
+                }
+            }
+            m
+        });
+        let gate_of = gate_of.get_or_insert_with(|| {
+            let mut g = vec![false; f.net_names.len()];
+            for dv in f.devices.iter().filter(|dv| dv.kind == crate::cdl::DevKind::Mos) {
+                g[dv.pins[1] as usize] = true;
+            }
+            g
+        });
+        let box_port = box_port.get_or_insert_with(|| {
+            let mut b = vec![false; f.net_names.len()];
+            for &i in f.blackboxes.iter().map(|x| &x.1).chain(f.closed.iter()) {
+                for &(_, p) in &f.instances[i].ports {
+                    b[p as usize] = true;
+                }
+            }
+            for &p in &f.top_ports {
+                b[p as usize] = true;
+            }
+            b
+        });
+        let mos_chan = |n: u32| -> bool {
+            let mut seen = vec![n];
+            let mut st = vec![n];
+            while let Some(x) = st.pop() {
+                for &y in chan.get(&x).into_iter().flatten() {
+                    if sup[y as usize] {
+                        return true;
+                    }
+                    // only on through series-stack nodes, a few levels deep
+                    if seen.len() < 16 && !gate_of[y as usize] && !box_port[y as usize] && !seen.contains(&y) {
+                        seen.push(y);
+                        st.push(y);
+                    }
+                }
+            }
+            false
+        };
         for &(_, q) in ports {
-            if !sup[q as usize] && !rep.clocks.contains_key(&q) && !mos_chan(q) && !f.top_ports.contains(&q) {
+            if !sup[q as usize] && !rep.clocks.contains_key(&q) && !mos_chan(q) && (f.sub_level || !f.top_ports.contains(&q)) {
                 add.push((q, BBOX_ROOT));
             }
         }
@@ -2895,6 +2953,14 @@ impl EndInfo {
                 dev: p(dev),
                 outs: outs.iter().map(p).collect(),
             },
+        }
+    }
+
+    /// The first device of the gates that stop the clock, when that is the reason.
+    pub fn gate(&self) -> Option<&str> {
+        match self {
+            EndInfo::NotPropagated { dev, .. } if !dev.is_empty() => Some(dev),
+            _ => None,
         }
     }
 

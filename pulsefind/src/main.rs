@@ -19,12 +19,12 @@ fn main() {
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--clock" => clocks.push(args.next().expect("--clock NET")),
-            "--top" => top = Some(args.next().expect("--top SUBCKT")),
+            "--clock" => clocks.push(val(&mut args, "--clock NET")),
+            "--top" => top = Some(val(&mut args, "--top SUBCKT")),
             "--config" => {
-                let p = args.next().expect("--config FILE");
-                let t = std::fs::read_to_string(&p).expect("read config");
-                cfg = Config::parse(&t).unwrap_or_else(|e| panic!("{p}: {e}"));
+                let p = val(&mut args, "--config FILE");
+                let t = std::fs::read_to_string(&p).unwrap_or_else(|e| fail(&format!("--config {p}: {e}")));
+                cfg = Config::parse(&t).unwrap_or_else(|e| fail(&format!("--config {p}: {e}")));
             }
             "--jsonl" => jsonl = true,
             "--all-findings" => {
@@ -35,20 +35,28 @@ fn main() {
             "--timing" => timing = true,
             "--hier-open-all" => open_all = true,
             "--allow-undefined" => allow_undefined = true,
-            "--profile" => profile = Some(args.next().expect("--profile FILE")),
-            "--data-depth" => opt.data_depth = args.next().expect("--data-depth N").parse().expect("number"),
-            "--data-budget" => opt.data_budget = args.next().expect("--data-budget N").parse().expect("number"),
+            "--profile" => profile = Some(val(&mut args, "--profile FILE")),
+            "--data-depth" => opt.data_depth = val(&mut args, "--data-depth N").parse().unwrap_or_else(|_| fail("--data-depth N: a number")),
+            "--data-budget" => opt.data_budget = val(&mut args, "--data-budget N").parse().unwrap_or_else(|_| fail("--data-budget N: a number")),
+            "-h" | "--help" => {
+                files.clear();
+                clocks.clear();
+                break;
+            }
+            o if o.starts_with("--") => fail(&format!("unknown option {o} (see --help)")),
             _ => files.push(a),
         }
     }
     if files.is_empty() || clocks.is_empty() {
         eprintln!("usage: pulsefind FILE.cdl... [--top SUBCKT] [--config rules.cfg] --clock CK [--clock WCK] [--jsonl] [--all-findings] [--data-depth N (0 = pulses from clock nets only)] [--data-budget N (default 20000, 0 = no limit)] [--hier [--hier-open-all] [--timing] [--profile FILE]] [--allow-undefined]");
-        eprintln!("  --hier: analyze each subckt once per clock context (full chip); JSONL output, --clock names a top-cell net");
+        eprintln!("  --hier: analyze each subckt once per clock context (full chip); JSONL output");
+        eprintln!("  --clock: a net of the top cell or one inside a cell by its instance path (XB/XC/CK), any case; CK_T:CK_C = differential pair");
         eprintln!("  --hier-open-all: also expand small cells no clock reaches (pulses made from data nets)");
         eprintln!("  --profile FILE: per-cell sizes, time and RSS as JSON lines, no names (see latchfind --profile)");
         eprintln!("  --allow-undefined: read masters without a definition or a rule as black boxes (default: stop and list them, see latchfind --check)");
         std::process::exit(2);
     }
+    let args_top = top.clone();
     let (texts, read_warn) = cdl::read_netlists(&files).unwrap_or_else(|e| {
         eprintln!("pulsefind: {e}");
         std::process::exit(1)
@@ -56,9 +64,23 @@ fn main() {
     cdl::print_warnings(&read_warn, 40);
     let t0 = std::time::Instant::now();
     latchfind::cone::PROGRESS.store(timing, std::sync::atomic::Ordering::Relaxed);
-    let lib = cdl::parse_all(&texts, &cfg).unwrap_or_else(|e| panic!("{e}"));
+    let lib = cdl::parse_all(&texts, &cfg).unwrap_or_else(|e| fail(&e));
     drop(texts);
     cdl::print_warnings(&lib.warnings, 40);
+    let top = lib.resolve_top(top.as_deref()).unwrap_or_else(|e| fail(&e));
+    if let Some(t) = &top {
+        note_top(&args_top, t);
+    }
+    let clocks = {
+        let r = lib.resolve_clocks(top.as_deref(), &cfg, &clocks).unwrap_or_else(|e| {
+            eprintln!("pulsefind: {e}");
+            std::process::exit(2)
+        });
+        for n in &r.notes {
+            eprintln!("[clock] {n}");
+        }
+        r.specs
+    };
     match cdl::gate_undefined(&lib, top.as_deref(), &cfg, allow_undefined) {
         Ok(Some(w)) => eprintln!("[netlist] warning: {w}"),
         Ok(None) => {}
@@ -74,9 +96,9 @@ fn main() {
         std::mem::forget(lib);
         return;
     }
-    let flat = lib.flatten(top.as_deref(), &cfg).unwrap_or_else(|e| panic!("{e}"));
+    let flat = lib.flatten(top.as_deref(), &cfg).unwrap_or_else(|e| fail(&e));
     let ckt = Circuit::build(flat, &cfg);
-    let out = run(&ckt, &clocks, opt).unwrap_or_else(|e| panic!("{e}"));
+    let out = run(&ckt, &clocks, opt).unwrap_or_else(|e| fail(&e));
     if !ckt.unknown_rail_gates.is_empty() {
         let needs = latchfind::rails::rail_needs(&ckt, &out.report, &latchfind::latches::latches(&ckt, &out.report, false));
         if let Some(w) = latchfind::rails::Asks::of_circuit(&ckt, &needs).render(true) {
@@ -94,6 +116,28 @@ fn main() {
         print!("{}", render_jsonl(&ckt, &out, all));
     } else {
         print!("{}", render_text(&ckt, &out, all));
+    }
+}
+
+/// Exit with a message (no panic backtrace for input errors).
+fn fail(e: &str) -> ! {
+    eprintln!("pulsefind: {e}");
+    std::process::exit(1)
+}
+
+/// The value after an option, or a message and exit.
+fn val(args: &mut impl Iterator<Item = String>, what: &str) -> String {
+    match args.next() {
+        Some(v) if !v.starts_with("--") => v,
+        _ => fail(&format!("{} needs a value: {what}", what.split(' ').next().unwrap_or(what))),
+    }
+}
+
+fn note_top(typed: &Option<String>, t: &str) {
+    if let Some(x) = typed {
+        if x != t {
+            eprintln!("[top] --top {x}: read as {t}");
+        }
     }
 }
 
@@ -283,7 +327,7 @@ fn run_hier(lib: &cdl::Library, t0: std::time::Instant, top: Option<&str>, cfg: 
         eprintln!("[time] total {:.3} s, peak RSS {} MB", t0.elapsed().as_secs_f64(), latchfind::cone::rss_mb().1);
     }
     if let Some(p) = profile {
-        std::fs::write(p, &st.profile).unwrap_or_else(|e| panic!("{p}: {e}"));
+        std::fs::write(p, &st.profile).unwrap_or_else(|e| fail(&format!("--profile {p}: {e}")));
         eprintln!("profile -> {p}");
     }
     latchfind::analysis::warn_capped();

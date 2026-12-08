@@ -16,6 +16,14 @@ const USAGE: &str = "usage: skillview FILE.cdl... [--top SUBCKT] [--config rules
              (one subckt level at a time), so it works on a full chip
 Use the same CDL files, --top and --config as the latchfind / pulsefind run.";
 
+/// Exit with a message (no panic backtrace for input errors).
+macro_rules! die {
+    ($($t:tt)*) => {{
+        eprintln!("skillview: {}", format!($($t)*));
+        std::process::exit(1)
+    }};
+}
+
 fn main() {
     let mut files = vec![];
     let mut clocks: Vec<String> = vec![];
@@ -26,21 +34,22 @@ fn main() {
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--clock" => clocks.push(args.next().expect("--clock NET")),
-            "--top" => top = Some(args.next().expect("--top SUBCKT")),
+            "--clock" => clocks.push(args.next().filter(|v| !v.starts_with("--")).unwrap_or_else(|| die!("--clock needs a value: NET"))),
+            "--top" => top = Some(args.next().filter(|v| !v.starts_with("--")).unwrap_or_else(|| die!("--top needs a value: SUBCKT"))),
             "--config" => {
-                let p = args.next().expect("--config FILE");
-                let t = std::fs::read_to_string(&p).expect("read config");
-                cfg = Config::parse(&t).unwrap_or_else(|e| panic!("{p}: {e}"));
+                let p = args.next().filter(|v| !v.starts_with("--")).unwrap_or_else(|| die!("--config needs a value: FILE"));
+                let t = std::fs::read_to_string(&p).unwrap_or_else(|e| die!("--config {p}: {e}"));
+                cfg = Config::parse(&t).unwrap_or_else(|e| die!("{p}: {e}"));
             }
-            "--latches" => latches = Some(args.next().expect("--latches FILE")),
-            "--pulses" => pulses = Some(args.next().expect("--pulses FILE")),
-            "-o" => out = Some(args.next().expect("-o FILE")),
-            "--margins" => margins = Some(args.next().expect("--margins FILE")),
+            "--latches" => latches = Some(args.next().filter(|v| !v.starts_with("--")).unwrap_or_else(|| die!("--latches needs a value: FILE"))),
+            "--pulses" => pulses = Some(args.next().filter(|v| !v.starts_with("--")).unwrap_or_else(|| die!("--pulses needs a value: FILE"))),
+            "-o" => out = Some(args.next().filter(|v| !v.starts_with("--")).unwrap_or_else(|| die!("-o needs a value: FILE"))),
+            "--margins" => margins = Some(args.next().filter(|v| !v.starts_with("--")).unwrap_or_else(|| die!("--margins needs a value: FILE"))),
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return;
             }
+            o if o.starts_with("--") => die!("unknown option {o} (see --help)"),
             _ => files.push(a),
         }
     }
@@ -52,7 +61,7 @@ fn main() {
         eprintln!("{USAGE}");
         std::process::exit(2);
     }
-    let read = |p: &str| std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{p}: {e}"));
+    let read = |p: &str| std::fs::read_to_string(p).unwrap_or_else(|e| die!("{p}: {e}"));
     if let Some(m) = &margins {
         let Some(src) = pulses.as_ref().or(latches.as_ref()) else {
             eprintln!("skillview: --margins needs --pulses or --latches");
@@ -62,15 +71,16 @@ fn main() {
             eprintln!("skillview: {e}");
             std::process::exit(1)
         });
-        let lib = cdl::parse_all(&texts, &cfg).unwrap_or_else(|e| panic!("{e}"));
+        let lib = cdl::parse_all(&texts, &cfg).unwrap_or_else(|e| die!("{e}"));
         drop(texts);
+        let top = lib.resolve_top(top.as_deref()).unwrap_or_else(|e| die!("{e}"));
         let mut lv =
-            margin::Levels::new(&lib, &cfg, top.as_deref()).unwrap_or_else(|e| panic!("{e}"));
+            margin::Levels::new(&lib, &cfg, top.as_deref()).unwrap_or_else(|e| die!("{e}"));
         let mut w: Box<dyn std::io::Write> = if m == "-" {
             Box::new(std::io::BufWriter::new(std::io::stdout().lock()))
         } else {
             Box::new(std::io::BufWriter::new(
-                std::fs::File::create(m).unwrap_or_else(|e| panic!("{m}: {e}")),
+                std::fs::File::create(m).unwrap_or_else(|e| die!("{m}: {e}")),
             ))
         };
         let mut err: Option<std::io::Error> = None;
@@ -86,7 +96,7 @@ fn main() {
             }
             n += 1;
         })
-        .unwrap_or_else(|e| panic!("{src}: {e}"));
+        .unwrap_or_else(|e| die!("{src}: {e}"));
         if let Some(e) = err.or_else(|| w.flush().err()) {
             eprintln!("skillview: {m}: {e}");
             std::process::exit(1);
@@ -102,8 +112,19 @@ fn main() {
         }
     }
     let Some(out) = out else { return };
-    let texts: Vec<String> = files.iter().map(|f| read(f)).collect();
-    let flat = cdl::load(&texts, top.as_deref(), &cfg).unwrap_or_else(|e| panic!("{e}"));
+    let (texts, _) = cdl::read_netlists(&files).unwrap_or_else(|e| die!("{e}"));
+    let lib = cdl::parse_all(&texts, &cfg).unwrap_or_else(|e| die!("{e}"));
+    drop(texts);
+    let top = lib.resolve_top(top.as_deref()).unwrap_or_else(|e| die!("{e}"));
+    let clocks = {
+        let r = lib.resolve_clocks(top.as_deref(), &cfg, &clocks).unwrap_or_else(|e| die!("{e}"));
+        for n in &r.notes {
+            eprintln!("[clock] {n}");
+        }
+        r.specs
+    };
+    let flat = lib.flatten(top.as_deref(), &cfg).unwrap_or_else(|e| die!("{e}"));
+    drop(lib);
     // the clock analysis needs the Circuit (which owns the Flat); otherwise skip building it
     let (ckt, flat) = if clocks.is_empty() {
         (None, Some(flat))
@@ -116,14 +137,14 @@ fn main() {
     if let Some(p) = &latches {
         items.extend(
             ex.latchfind_items(&read(p))
-                .unwrap_or_else(|e| panic!("{p}: {e}")),
+                .unwrap_or_else(|e| die!("{p}: {e}")),
         );
     }
     let mut derived = vec![];
     if let Some(p) = &pulses {
         let (it, roots) = ex
             .pulsefind_items(&read(p))
-            .unwrap_or_else(|e| panic!("{p}: {e}"));
+            .unwrap_or_else(|e| die!("{p}: {e}"));
         items.extend(it);
         for (name, net, kind) in roots {
             if let Some(id) = ex.net_id(&net) {
@@ -136,7 +157,7 @@ fn main() {
         }
     }
     if let Some(ckt) = &ckt {
-        let rep = analyze_with(ckt, &clocks, &derived).unwrap_or_else(|e| panic!("{e}"));
+        let rep = analyze_with(ckt, &clocks, &derived).unwrap_or_else(|e| die!("{e}"));
         let clk = ex.clock_items(&rep, &items);
         // clock trees first: they are the review entry point
         items.splice(0..0, clk);
@@ -152,7 +173,7 @@ fn main() {
     if out == "-" {
         print!("{s}");
     } else {
-        std::fs::write(&out, s).unwrap_or_else(|e| panic!("{out}: {e}"));
+        std::fs::write(&out, s).unwrap_or_else(|e| die!("{out}: {e}"));
         eprintln!("{} items -> {out}", items.len());
     }
 }
