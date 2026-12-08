@@ -266,7 +266,10 @@ fn during_pulse(o: &Output, root: &str, tw: Option<bool>) -> Option<bool> {
 fn run_hier(lib: &cdl::Library, t0: std::time::Instant, top: Option<&str>, cfg: &Config, clocks: &[String], opt: Options, open_all: bool, all: bool, timing: bool, profile: Option<&str>) {
     let so = std::io::stdout();
     let mut out = std::io::BufWriter::new(so.lock());
-    let st = pulsefind::hier::run(lib, top, cfg, clocks, opt, open_all, all, &mut out).unwrap_or_else(|e| panic!("{e}"));
+    let st = pulsefind::hier::run(lib, top, cfg, clocks, opt, open_all, all, &mut out).unwrap_or_else(|e| {
+        eprintln!("pulsefind: {e}");
+        std::process::exit(2)
+    });
     let _ = out.flush();
     if let Some(w) = st.rails.render(!st.hier.unknown_rail_gates.is_empty()) {
         eprint!("{w}");

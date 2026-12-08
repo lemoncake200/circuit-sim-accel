@@ -128,8 +128,10 @@ fn main() {
         };
         let want_report = report || latch_out.is_none();
         hier::PROFILE.store(profile.is_some(), std::sync::atomic::Ordering::Relaxed);
-        let h = hier::Hier::run(&lib, top.as_deref(), &cfg, &clocks, &mut cache, &mut state, all, want_report)
-            .unwrap_or_else(|e| panic!("{e}"));
+        let h = hier::Hier::run(&lib, top.as_deref(), &cfg, &clocks, &mut cache, &mut state, all, want_report).unwrap_or_else(|e| {
+            eprintln!("latchfind: {e}");
+            std::process::exit(2)
+        });
         lap("hier", &mut t);
         let st = h.stats.clone();
         if timing {

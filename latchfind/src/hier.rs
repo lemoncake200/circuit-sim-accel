@@ -432,6 +432,10 @@ pub struct Hier<'a> {
     /// build and an analysis of the whole level; opening a small child is never
     /// less exact than keeping it closed).
     open_hint: FxHashMap<String, FxHashSet<String>>,
+    /// Instances the top level opens from the start: every instance path on
+    /// the way to a `--clock` net given by path (`XB/XC/CK`), so that net is
+    /// a net of the top level.
+    top_open: FxHashSet<String>,
     /// Keep a [`LevelRec`] per level (`--profile`).
     pub profile: bool,
 }
@@ -1043,9 +1047,18 @@ impl<'a> Hier<'a> {
             nested: 0.0,
             sim: SimCache::default(),
             open_hint: FxHashMap::default(),
+            top_open: FxHashSet::default(),
             profile: PROFILE.load(std::sync::atomic::Ordering::Relaxed),
         };
         h.top_roots = clocks.iter().map(|s| s.split(':').next().unwrap_or("").to_string()).collect();
+        // a clock net inside a cell, given by its instance path (`XB/XC/CK`):
+        // the instances on the way are opened in the top level
+        for name in clocks.iter().flat_map(|s| s.split(':')) {
+            let parts: Vec<&str> = name.split('/').collect();
+            for k in 1..parts.len() {
+                h.top_open.insert(parts[..k].join("/"));
+            }
+        }
         // masters under the top only
         if let Ok(Some(t)) = lib.top_choice(top) {
             let mut seen: FxHashSet<String> = FxHashSet::default();
@@ -1064,7 +1077,7 @@ impl<'a> Hier<'a> {
         }
         let specs = clocks.to_vec();
         h.top = h.cell(top, FxHashSet::default(), vec![], vec![], &|ckt: &Circuit| {
-            Seeds::from_specs(ckt, &specs).map_err(|e| format!("{e} (with --hier, --clock names a net of the top cell)"))
+            Seeds::from_specs(ckt, &specs).map_err(|e| format!("{e} (with --hier, --clock names a net of the top cell, or a net inside a cell by its instance path: XB/XC/CK)"))
         })?;
         h.stats.result_sizes = Some((
             h.results.len(),
@@ -1147,6 +1160,9 @@ impl<'a> Hier<'a> {
         self.depth += 1;
         let mut flattens = 0usize;
         let mut open: FxHashSet<String> = master.and_then(|m| self.open_hint.get(m).cloned()).unwrap_or_default();
+        if self.depth == 1 {
+            open.extend(self.top_open.iter().cloned());
+        }
         // what closed children drove before the last expansion, by name (see `Carry`)
         let mut carry = Carry::default();
         // per-step time of this level (children's own steps are counted in theirs)
