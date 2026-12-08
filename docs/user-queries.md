@@ -134,43 +134,6 @@ XL1 D QB G GB VDD VSS TGLAT
 - **선택지**: A. 쓰지 않음. B. 쓰임 (어느 회로, 대략 몇 곳인지 `X:`에). C. 모름.
 - **물을 때**: 사용자가 결과에 없는 latch를 말했는데 위 회로에 해당할 때.
 
-## Q6. sense amp latch의 data를 어느 net으로 낼지
-
-- **배경**: StrongARM, sense amp flip-flop의 sense 쌍은 clock으로 열리는 latch로 나옴. 이때 `data`는 clock gate
-  소자의 반대쪽 node, 즉 입력 쌍과 tail 사이의 공통 node(예: `S`)로 나옴. 입력 MOS의 gate(D / DB)가 아님.
-- **지금**: 다른 latch와 같은 규칙이라 바꾸지 않음. margin point의 data가 stack 중간 node가 됨.
-- **선택지**:
-  - A. 지금대로 공통 node.
-  - B. 입력 쌍 MOS의 gate(D / DB).
-  - C. 둘 다 냄.
-- **물을 때**: 결과의 `data`가 sense amp 안의 stack 중간 node일 때, 사용자가 그 latch의 data 이름이 이상하다고 할 때,
-  K2를 물을 때 함께.
-
-## K1. black box 출력에 `BBOX_` root가 생기지 않음 (#96)
-
-- **배경**: rules `blackbox`로 닫은 cell에 clock 입력이 있으면, 그 cell의 구동원 없는 출력은 `BBOX_<net>`
-  root가 되고 그 뒤 latch는 `blackbox_clock` 후보로 나와야 함. 신고: 저항으로 된 switch cell을 black box로 닫았더니
-  그 출력 net에 `BBOX_<net>` root가 생기지 않음.
-- **지금**: 재현하지 못함. switch cell 안 저항 두 개, 출력 net에 drain = source인 MOS cap 두 개(X 줄 / M 줄 모두)로
-  만든 합성 회로에서는 `BBOX_<net>`가 생김. 원인 모름.
-- **모을 것** (그 출력 net 하나에 대해, 이름은 바꿔서):
-  1. 그 net에 연결된 것 전부: 같은 층의 다른 instance 핀(무슨 종류의 cell인지와 핀 역할), MOS 단자, 상위로 나가는 port인지.
-  2. `--report`의 `clock roots:` 줄.
-  3. stderr의 `[clock-end]` 줄 중 그 net 근처.
-- **물을 때**: rules에 `blackbox`가 있을 때, black box로 닫은 cell 뒤의 latch가 결과에 없다고 할 때.
-
-## K2. 스스로 reset하는 sense amp flip-flop (#96, 9e868cb에서 고침)
-
-- **배경**: sense 쌍 → NAND → reset SR 쌍 → 그 reset이 tail을 끊고 sense 쌍을 다시 precharge하는 flip-flop. 전체가
-  홀수 loop 하나라, 9e868cb 전에는 clock이 그 loop에서 멈추고 latch 0개.
-- **지금**: 같은 구조의 합성 회로에서 latch 3개(flat과 `--hier` 같음): 출력 SR(ctrl = sense 쌍 출력), sense 쌍과 reset
-  쌍(ctrl CK, review `self_timed_loop`). 실제 셀이 이 구조와 같은지는 모름.
-- **모을 것**: 9e868cb 이후 버전으로 그 셀이 있는 블록을 돌린 결과.
-  1. 그 셀 안 latch 수와 각 latch의 `class`, `ctrl`, `review`.
-  2. `--report`의 그 셀 부분 `loop#` / core 줄.
-  3. 고치기 전 버전의 latch 수(알면).
-- **물을 때**: 결과에 `self_timed_loop`가 있을 때, sense amp flip-flop의 latch가 빠졌거나 수가 이상하다고 할 때.
-
 ## K3. `--clock`에 instance 경로를 줄 때의 시간 / RSS (#96, #105)
 
 - **배경**: `--hier`에서 `--clock XB/XC/CK`처럼 cell 안 net을 root로 줄 수 있음. 경로 위 instance(`XB`, `XB/XC`)는
@@ -179,6 +142,12 @@ XL1 D QB G GB VDD VSS TGLAT
 - **모을 것**: 같은 블록을 경로 root로 돌린 `--timing` 출력과 peak RSS, 경로 위 cell의 직속 MOS 수(알면). 같은 root를
   subtree를 top으로 돌렸을 때의 시간 / RSS가 있으면 함께.
 - **물을 때**: `--clock`에 `/`가 들어갈 때, 그 run이 느리거나 메모리가 크다고 할 때.
+
+## 정리된 항목 (다시 묻지 않음, 번호도 다시 쓰지 않음)
+
+- Q6 sense amp latch의 data net: 지금대로 (margin point 대조가 instance 경로 기준이라 바꿀 필요 없음, #96).
+- K1 black box 출력의 `BBOX_` root: 증상 없음 (신고 정정, root가 만들어짐, #96).
+- K2 스스로 reset하는 sense amp flip-flop: 9e868cb 이후 sense 쌍과 reset 쌍이 `self_timed_loop` latch로 나옴 (#96).
 
 ## 정해진 절차 (의견이 아니라 사용자의 값이 필요한 것)
 
