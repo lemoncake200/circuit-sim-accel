@@ -51,6 +51,8 @@ jobs:
           key: backend-v2-${{ hashFiles('ci/env.sh', '**/Cargo.lock', '**/Cargo.toml') }}
           restore-keys: backend-v2-
       - run: ci/crates.sh backend
+      - name: Issue text checker (tools/leakcheck.py)
+        run: python3 tools/test_leakcheck.py
       - name: Synthetic DDR3 chip (small), latchfind / pulsefind against its truth file
         run: |
           d=$(mktemp -d)
