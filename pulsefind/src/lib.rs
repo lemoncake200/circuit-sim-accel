@@ -267,6 +267,9 @@ fn review(ckt: &Circuit, g: &Graph, rep: &Report, findings: &[Finding], derived:
         if l.loop_idx.is_some_and(|li| rep.loops[li].undecided) {
             t.push("undecided_loop: latch loop too wide to simulate (R8)".into());
         }
+        if l.loop_idx.is_some_and(|li| rep.loops[li].self_timed) {
+            t.push("self_timed_loop: in an odd loop a clock enters that settles (self reset): its nets keep the clock with unknown phase".into());
+        }
         let made = |p: &str| std::iter::once(l.root.as_str()).chain(l.ctrl.iter().map(|c| c.root.as_str())).any(|n| n.rsplit('/').next().unwrap_or("").starts_with(p));
         if made(latchfind::analysis::BBOX_ROOT) {
             t.push("blackbox_clock: controlled by a black box output whose input is a clock (give the real clock with --clock)".into());

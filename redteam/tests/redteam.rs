@@ -48,7 +48,11 @@ fn cone_leaves_unclocked_logic_closed() {
 }
 
 /// Cases where `--hier` differs from the full flattening, with the reason.
-const HIER_KNOWN: &[(&str, &str)] = &[];
+const HIER_KNOWN: &[(&str, &str)] = &[
+    ("oneshot_xor_reset", "the one-shot's keeper pair (dn / P) drives the clock pin of the closed TG latch cell: --hier names that reader by the cell's output port (Q), the flat run by the net inside it (XL/N1); only `out` differs"),
+    ("oneshot_xor_9_static", "as oneshot_xor_reset"),
+    ("oneshot_xor_13_static", "as oneshot_xor_reset"),
+];
 
 /// `--hier` must give the same latch list as the full flattening.
 #[test]
@@ -70,8 +74,6 @@ fn hier_matches_full() {
 /// original, with the reason. A fix makes the test fail here: remove the entry.
 const SPLIT_KNOWN: &[(&str, &str, &str)] = &[
     ("redteam/quadrature_pulse", "loop2", "P = J0 & !J1 of a Johnson divider: the DIV root's phase reference is one loop net picked by net order (flat changes too)"),
-    ("redteam/clock_path_family_single", "loop2", "the /2 flop's CKB / CKI (phase unknown after the LS) are held together because CKI is an inverter of CKB; with the flop loop alone in a cell the two arrive as separate ports and are not tied, so its master / slave are not split"),
-    ("redteam/clock_path_family_diff", "loop2", "as clock_path_family_single"),
 ];
 
 /// Sources whose flat run cannot be regrouped (black box: the regrouped

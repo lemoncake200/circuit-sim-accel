@@ -290,12 +290,15 @@ fn diff_receiver_with_mirror_load_passes_clock() {
 }
 
 #[test]
-fn one_shot_is_not_a_clock_here() {
-    // a self-reset loop makes a pulse, which no settled value shows: pulses
-    // are R7 (pulsefind); latchfind alone leaves XL unclocked
+fn one_shot_passes_the_clock_with_unknown_phase() {
+    // a self-reset loop makes a pulse, which no settled value shows (its
+    // width and polarity are R7, pulsefind): the clock entering it still does
+    // not stop there, so XL is clocked, phase unknown, and the loop is listed
     for case in ["t_xorsrc", "t_xor9"] {
         let (c, r) = run(case, &["CK"]);
-        assert_eq!(r.core_of(&c, "XL/n1").unwrap().1.unwrap().class, CoreClass::UnclockedBistable, "{case}");
+        let (l, _) = r.core_of(&c, "dn").unwrap();
+        assert!(l.self_timed, "{case}");
+        assert_eq!(r.core_of(&c, "XL/n1").unwrap().1.unwrap().class, CoreClass::ClockedOther, "{case}");
     }
 }
 
@@ -343,4 +346,27 @@ fn long_period_loop_keeps_its_clock() {
     let (_, core) = r.core_of(&c, "XL/n1").unwrap();
     let core = core.expect("latch core");
     assert!(!core.clock_inputs.is_empty(), "latch on the LFSR output has a clock input");
+}
+
+#[test]
+fn self_resetting_sense_amp_keeps_its_clock() {
+    // a clock entering an odd loop that settles (a sense pair that resets
+    // itself) does not stop there: the pair's nets keep it with unknown phase,
+    // so the output latch they drive is clocked; the even parts inside the odd
+    // loop (the sense pair, the reset SR pair) are latches for review
+    let (c, r) = run("t_saff_selfreset", &["CK"]);
+    let (l, _) = r.core_of(&c, "XS/A").unwrap();
+    assert!(l.self_timed, "self-reset loop is listed");
+    let recs = latchfind::latches::latches(&c, &r, false);
+    let sorted = |v: &[u32]| {
+        let mut n = rec_names(&c, v);
+        n.sort();
+        n
+    };
+    let names: Vec<Vec<String>> = recs.iter().map(|x| sorted(&x.storage)).collect();
+    for want in [["Q", "QB"], ["XS/A", "XS/AB"], ["XS/RST", "XS/RSTB"]] {
+        assert!(names.iter().any(|n| n == &want), "{want:?} in {names:?}");
+    }
+    let sa = recs.iter().find(|x| sorted(&x.storage) == ["XS/A", "XS/AB"]).unwrap();
+    assert!(sa.review.iter().any(|t| t == "self_timed_loop"), "{:?}", sa.review);
 }

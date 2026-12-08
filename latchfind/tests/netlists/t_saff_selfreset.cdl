@@ -1,0 +1,39 @@
+* sense-amp flip-flop whose sense pair resets itself: once a side falls, NO
+* sets the RST / RSTB pair, which cuts the tail and precharges the pair again.
+* A, AB, NO, SETB, RST, RSTB are one odd loop (the self reset); with the clock
+* held, A and AB settle back high (their low is a pulse unit delays cannot
+* show). Inside it: the sense pair A / AB and the RST / RSTB pair.
+.SUBCKT NOR2 a b y VDD VSS
+MP1 m a VDD VDD pch
+MP2 y b m VDD pch
+MN1 y a VSS VSS nch
+MN2 y b VSS VSS nch
+.ENDS
+.SUBCKT SAFF CK D DB Q QB VDD VSS
+MP1 A CK VDD VDD pch
+MP2 AB CK VDD VDD pch
+MP8 A RSTB VDD VDD pch
+MP9 AB RSTB VDD VDD pch
+MP3 A AB VDD VDD pch
+MP4 AB A VDD VDD pch
+MN3 A AB X VSS nch
+MN4 AB A XB VSS nch
+MN1 X D S VSS nch
+MN2 XB DB S VSS nch
+MN0 S CK T VSS nch
+MN5 T RSTB VSS VSS nch
+XNO A AB NO VDD VSS NAND2
+XSB NO CK SETB VDD VSS NAND2
+XR1 SETB RSTB RST VDD VSS NAND2
+XR2 RST CK RSTB VDD VSS NAND2
+XAD A AD VDD VSS INV
+XADB AB ADB VDD VSS INV
+XQ AD QB Q VDD VSS NOR2
+XQB ADB Q QB VDD VSS NOR2
+.ENDS
+.SUBCKT TOP CK DIN Q QB VDD VSS
+XN CK VDD N1 VDD VSS NAND2
+XI N1 CK2 VDD VSS INV
+XD DIN DB VDD VSS INV
+XS CK2 DIN DB Q QB VDD VSS SAFF
+.ENDS
