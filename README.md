@@ -149,7 +149,7 @@ latchfind $N --clock CK --latches latches.jsonl --hier --cache chip.cache --timi
 
 | 옵션 | 뜻 |
 | --- | --- |
-| `--clock NET` | TOP clock net (반복 가능). `CK_t:CK_c`는 차동 쌍 (root 하나, `CK_c`는 반전). cell 안의 net은 instance 경로로 (`XB/XC/BUF_CK`, 2026-12-08부터 `--hier`도): analog buffer 뒤처럼 TOP에서 이을 수 없는 clock을 그 instance에서만 root로 둠. `--hier`는 그 경로의 instance를 TOP 층에서 펼침 (같은 master의 다른 instance는 그대로) |
+| `--clock NET` | TOP clock net (반복 가능). `CK_t:CK_c`는 차동 쌍 (root 하나, `CK_c`는 반전). cell 안의 net은 instance 경로로 (`XB/XC/SCK`, 2026-12-08부터 `--hier`도): analog buffer 뒤처럼 TOP에서 이을 수 없는 clock을 그 instance에서만 root로 둠. `--hier`는 그 경로의 instance를 TOP 층에서 펼침 (같은 master의 다른 instance는 그대로) |
 | `--check` / `--allow-undefined` | 정의 없는 cell 목록만 출력 / black box로 읽고 계속 (위) |
 | `--latches FILE` | clock되는 latch마다 한 줄: `ctrl`(net, root, inverted), `data`, `storage`, `out`, `class`, `transparent_when`, `review` |
 | `--all` | clock 없는 bistable(SR latch)도 `--latches`에 포함 |
@@ -249,7 +249,7 @@ CDL, TOP clock, rules 파일을 넣고 Analyze → target instance를 고르면 
 GitHub에 접근할 수 없는 환경에서도 손으로 옮겨 적을 수 있게 이슈는 **20줄 이하**의 한 글자 키 형식
 (`T` 도구와 증상, `C` 명령, `G` 실제 결과, `W` 기대 결과, `N` 합성 netlist ...)입니다.
 형식과 예: [docs/issue-guide.md](docs/issue-guide.md) (GitHub "New issue" → "문제 보고" 양식도 같음).
-판정 기준 중 아직 정하지 않은 항목(질문과 답 형식): [docs/user-queries.md](docs/user-queries.md).
+사용자에게 묻는 것(정하지 않은 판정 기준, 고친 뒤 실제 회로에서 확인할 것)과 답 형식: [docs/user-queries.md](docs/user-queries.md).
 
 ## 탐지 규칙과 한계
 

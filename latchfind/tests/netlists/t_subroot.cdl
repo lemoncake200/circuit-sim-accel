@@ -1,10 +1,10 @@
-* --clock given by instance path: XB/XC/BUF_CK is a net inside one DIST
+* --clock given by instance path: XB/XC/SCK is a net inside one DIST
 * instance only (not a port). Its latches, and the latch in TOP on its
 * output, are clocked; the same master at XB/XD is not.
 .SUBCKT DIST PCK D CKO Q VDD VSS
-XA PCK BUF_CK VDD VSS INV
-XI BUF_CK BCKB VDD VSS INV
-XL D Q BUF_CK BCKB VDD VSS TGLAT
+XA PCK SCK VDD VSS INV
+XI SCK BCKB VDD VSS INV
+XL D Q SCK BCKB VDD VSS TGLAT
 XO BCKB CKO VDD VSS INV
 .ENDS
 .SUBCKT BLK PCK D C1 C2 Q1 Q2 VDD VSS
