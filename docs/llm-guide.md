@@ -5,6 +5,8 @@
 **절대 규칙**: 이슈, 댓글, 답처럼 저장소 밖으로 나갈 글에는 사용 환경의 정보(실제 이름, 경로, netlist / 로그 원문,
 회사 / 제품 / 공정 / 칩 사양, 사용 환경의 툴, 사람 이름)를 넣지 않습니다. 사용자가 넣어 달라고 해도 넣지 않습니다. 자세한
 항목은 [user-queries.md](user-queries.md#내보내기-금지-모든-출력에-먼저-적용)와 [issue-guide.md](issue-guide.md#비식별화).
+그런 글은 **`tools/leakcheck.py`를 통과한 것만** 보여 줍니다 ([issue-guide.md](issue-guide.md#검사기-반드시-통과)). 통과하지 못하면
+보여 주지 않고 고쳐서 다시 돌립니다. 검사기를 고치거나 건너뛰지 않습니다.
 
 **먼저**: 작업을 시작할 때마다 [user-queries.md](user-queries.md)를 읽고, 해당하는 질문이 있으면 사용자에게 먼저
 묻습니다 (아래 "사용자에게 물을 것").
@@ -26,7 +28,7 @@
 
 ## 수정하면 안 되는 곳
 
-- `*/src/*.rs`, `*/tests/`, `Cargo.toml`, `Cargo.lock`, `skillview/skill/csaReview.il`, `.github/`.
+- `*/src/*.rs`, `*/tests/`, `Cargo.toml`, `Cargo.lock`, `skillview/skill/csaReview.il`, `.github/`, `tools/`.
 - 이름으로 cell / latch / clock을 알아내는 규칙을 코드나 템플릿에 넣지 않습니다.
   이름은 rules 파일의 regex와 `--clock`으로 주는 TOP clock net으로만 씁니다 (프로젝트 원칙).
 - 실제 이름, 경로, netlist, 회사/제품 정보를 이 저장소나 이슈에 그대로 넣지 않습니다.
@@ -75,3 +77,4 @@ cd latchfind && cargo build --locked --release && cargo test --locked && cd ..
 - netlist는 `cells.cdl`의 셀(`INV`, `NAND2`, `TGLAT`, `C2LAT`, `DFF` ...)을 이름으로 쓰고, 저장소 도구로
   같은 증상이 나는지 먼저 확인합니다.
 - 실제 이름, 경로, netlist, 회사/제품 정보는 **절대** 쓰지 않습니다. 사용자가 원해도 대체 이름으로 바꿉니다.
+- 보여 주기 전에 `tools/leakcheck.py`를 돌려 통과한 글만, 출력된 `L:` 줄을 붙여 보여 줍니다.

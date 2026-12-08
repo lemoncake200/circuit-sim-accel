@@ -19,6 +19,7 @@ crate는 각각 따로 빌드합니다(루트 workspace 없음). 그래서 백�
 문서는 한국어로 쓰고 코드, 옵션, 파일 이름은 원문 그대로 둡니다.
 무엇을 찾지 않거나 찾을 수 없는지는 [탐지 규칙과 한계](#탐지-규칙과-한계)에 정리했습니다.
 로컬 LLM용 작업 가이드는 [docs/llm-guide.md](docs/llm-guide.md), 문제 보고는 [docs/issue-guide.md](docs/issue-guide.md)입니다.
+이슈나 답으로 옮겨 적을 글은 `tools/leakcheck.py`(사용 환경 이름, 경로 등 검사)를 통과한 것만 올립니다.
 
 ## 사용법
 
