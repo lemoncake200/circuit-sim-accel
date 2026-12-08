@@ -123,13 +123,23 @@ impl Session {
         };
         let lib = cdl::parse_all(&texts, &cfg)?;
         cdl::print_warnings(&lib.warnings, 40);
+        // names as the netlist spells them (case, `[n]`, instance paths)
+        let top = lib.resolve_top(top)?;
+        let top = top.as_deref();
+        let clocks = lib.resolve_clocks(top, &cfg, &req.clocks)?;
+        for n in &clocks.notes {
+            eprintln!("[clock] {n}");
+        }
         if let Some(w) = cdl::gate_undefined(&lib, top, &cfg, req.allow_undefined)? {
             eprintln!("[netlist] warning: {w}");
         }
         let flat = lib.flatten(top, &cfg)?;
         drop(texts);
         let ckt = Circuit::build(flat, &cfg);
-        let rep = analysis::analyze(&ckt, &req.clocks)?;
+        let rep = analysis::analyze(&ckt, &clocks.specs)?;
+        let mut req = req;
+        req.top = top.unwrap_or("").to_string();
+        req.clocks = clocks.specs;
         Ok(Session::from_parts(req, ckt, rep))
     }
 

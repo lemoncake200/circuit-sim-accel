@@ -1,7 +1,8 @@
 //! Name rules supplied by the user (the *only* place names are interpreted).
 //!
 //! Text format, one rule per line, `#` comments, repeated keys accumulate.
-//! Every pattern must match the WHOLE name (it is wrapped in `^(?:...)$`).
+//! Every pattern must match the WHOLE name (it is wrapped in `^(?:...)$`),
+//! case ignored (`V.*` also matches `vdd`).
 //!
 //! ```text
 //! supply   = V.*            # net names that are supplies (default: V.*)
@@ -91,8 +92,10 @@ pub struct CellRule {
     pub body: crate::cellexpr::Body,
 }
 
+/// A rule pattern matching the whole name, case ignored (netlist names are
+/// case-insensitive: `V.*` matches `vdd` in a lower-case netlist too).
 fn whole(p: &str) -> Result<Regex, String> {
-    Regex::new(&format!("^(?:{})$", p.trim())).map_err(|e| format!("bad regex {p:?}: {e}"))
+    Regex::new(&format!("(?i)^(?:{})$", p.trim())).map_err(|e| format!("bad regex {p:?}: {e}"))
 }
 
 impl Default for Config {
@@ -104,6 +107,7 @@ impl Default for Config {
 impl Config {
     pub fn parse(text: &str) -> Result<Config, String> {
         let mut c = Config { supply: vec![], ..Default::default() };
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         for (no, raw) in text.lines().enumerate() {
             let line = raw.split(" #").next().unwrap_or("").trim();
             if line.is_empty() || line.starts_with('#') {

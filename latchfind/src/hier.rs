@@ -1202,6 +1202,8 @@ impl<'a> Hier<'a> {
                     Open::Yes
                 }
             }, port_sup)?;
+            let mut flat = flat;
+            flat.sub_level = self.depth > 1;
             flattens += 1;
             lap(&mut ph, 0, &mut tp);
             self.stats.max_devices = self.stats.max_devices.max(flat.devices.len());
@@ -3121,7 +3123,9 @@ impl<'a> Hier<'a> {
     /// Where clocks stop without reaching a latch, over the instance tree, once
     /// per analyzed (master, context) at the first instance found: (root name,
     /// one-line description with full names). See [`crate::analysis::clock_ends`].
-    pub fn clock_ends_all(&self) -> Vec<(String, String)> {
+    /// (root, line, gate device: the first device of the gates that stop it,
+    /// when that is the reason).
+    pub fn clock_ends_all(&self) -> Vec<(String, String, Option<String>)> {
         let mut out = vec![];
         let mut seen: FxHashSet<usize> = FxHashSet::default();
         let mut st = vec![(self.top, String::new(), self.top_roots.clone())];
@@ -3140,7 +3144,8 @@ impl<'a> Hier<'a> {
                 let rn = rr.as_ref().map(root).unwrap_or_else(|| "(several roots)".to_string());
                 let full = if self.lib.is_global(net) { net.to_string() } else { format!("{prefix}{net}") };
                 let at = if r.master.is_empty() { String::new() } else { format!(" [in {}]", r.master) };
-                out.push((rn, format!("{}{at}", info.prefixed(&prefix).line(&full, *depth))));
+                let info = info.prefixed(&prefix);
+                out.push((rn, format!("{}{at}", info.line(&full, *depth)), info.gate().map(str::to_string)));
             }
             for b in r.boxes.iter().rev() {
                 let croots: Vec<String> = b.roots.iter().map(root).collect();
