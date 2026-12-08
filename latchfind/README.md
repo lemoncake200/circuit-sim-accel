@@ -59,6 +59,9 @@ supply와 rail 값(R1, R2)은 `--hier`도 cell 밖 연결까지 합친 전체 ne
 4. Loop(R4): SCC와 cycle parity(짝수 = 저장 후보 / 홀수 / 혼합). 저장 후보는 core로 나눕니다: 들어오는 clock(같은 loop 안에서 만든 것 포함,
    예: 스스로 clock을 끄는 counter)을 한 묶음씩 0과 1로 고정하고, 남는 loop를 다시 나눕니다. 위상을 아는 clock은 root 위상대로 함께,
    모르는 clock은 inverter / buffer로만 이어진 것끼리 함께 고정해 불가능한 조합을 피합니다. 더 나뉘지 않는 loop가 core입니다.
+   그렇게 해도 홀수로 남는 부분(스스로 reset하는 sense amp: sense 쌍 → 완료 신호 → reset SR → 쌍의 precharge)은 그 안에서 만든
+   clock net을 하나씩 0과 1로 고정해 남는 짝수 loop를 core로 둡니다(작은 것부터, 이미 둔 core를 품은 loop는 빼고. 2026-12-08부터,
+   전에는 홀수 부분 전체를 버려 sense 쌍과 reset SR 쌍을 놓침. 테스트 `self_resetting_sense_amp_keeps_its_clock`).
    core는 loop의 CCC 입력에 걸린 clock(root, 위상)에만 달려 있으므로, 같은 층을 round마다 다시 분석할 때 그 clock이 그대로인 loop는
    앞 round의 core를 씁니다(`Structure::cores`).
 5. Clock 전파(R5): TOP clock에서 root + phase와 함께. CCC마다 같은 root의 phase를 아는 clock은 함께 바뀌고(CK와 CKB) 다른 입력은 모든 값
@@ -79,6 +82,9 @@ supply와 rail 값(R1, R2)은 `--hier`도 cell 밖 연결까지 합친 전체 ne
    root를 위상 모름으로 넘기고 `undecided_loop`. 256주기 안에 반복하지 않거나 loop 하나의 시뮬레이션 전체(모든 고정 입력 조합과
    시작 상태를 합친 반주기 수)가 2^20을 넘어 run을 멈춘 net도 같습니다: 입력과 상관없이 root를 위상 모름으로 넘기고 `undecided_loop`
    (2026-12-07 전에는 입력이 clock뿐이 아니면 clock이 거기서 멈췄음. 테스트 `long_period_loop_keeps_its_clock`, 9-bit LFSR).
+   clock이 들어가는 홀수 loop가 안정되면(스스로 reset하는 sense amp, one-shot) 반주기마다 같은 값으로 돌아오는 net도 그 사이에
+   pulse가 있을 수 있어(unit delay로는 보이지 않음) root를 위상 모름으로 넘기고 그 loop의 latch에 `self_timed_loop`를 붙입니다
+   (2026-12-08부터. 전에는 거기서 clock이 멈춰 sense 쌍 뒤 출력 latch를 놓침. pulse 폭과 극성은 pulsefind R7).
    clock이 loop를 지나는 고정점 반복이 256번 뒤에도 바뀌고 있으면 `[warn]` 줄을 냅니다.
    결과는 loop 모양(gate 묶음의 진리표, 배선, clock 위상) 기준으로 실행 내내 캐시합니다(`analysis::SimCache`): `--hier`에서 같은
    cell을 round마다, 인스턴스마다, clock context마다 다시 분석해도 같은 loop는 한 번만 시뮬레이션합니다.
@@ -397,9 +403,11 @@ simulation을 loop마다 약 0.1 s 하고 같은 PERI 층을 여는 단계마다
 | 큰 cell에서 loop simulation 시간 | 모든 master가 소자 256개 이하이고 loop가 작은 std cell 안에만 있어 서로 다른 simulation이 100개 정도 | DLL을 transistor 수준 한 층으로 풀어 씀(`--custom`, gate cell을 한 층에 녹임) |
 | "not settled" (변화 0) | 두 root의 clock이 cell 사슬을 지나는 곳이 없었음 | write leveling monitor clock: CK / DQS를 고른 clock이 지연 cell 사슬(`--wl-chain`)을 지나 flop으로 |
 | #96 저항 cell | clock 경로에 정의된 저항 strap cell이 없었음 | CLKGEN에 저항 3개 직렬 cell(`SWRES`)과 그 뒤 MOS cap. 보고된 netlist로는 아직 재현하지 못함 |
+| #96 SAFF (2026-12-08) | sense-amp flip-flop이 StrongARM + SR(ZQ 비교기)뿐이라, sense 쌍이 스스로 reset하는 홀수 loop가 없었음 | bank address 3 bit를 `SAFFSR`(끝나면 NO가 RST / RSTB를 set해 tail을 끊고 쌍을 다시 precharge, 출력 NOR SR)로 받음. 기본 생성에 포함 |
 | 공통 | 생성된 rules로 기본 실행이 멈춤(10T 질문, 지금은 VBN `[rail]`)이라 아무도 결과를 보지 않았고, CI에서 돌리지 않았음 | rules에 `rail_high = VBN`을 쓰고, CI가 작은 칩(`--rows 64 --mat-bl 16 --mat-wl 64`)을 latchfind와 pulsefind `--hier`로 돌려 `check_truth.py --pulses .. --strict`(어느 쪽이든 놓침이나 보고하면 안 되는 latch가 있으면 실패) |
 
 예전 버전으로 확인한 것: `--wptr johnson --wfifo 8`(4단 Johnson)은 #95 이전에서 write FIFO latch 512개를 놓치고 #95부터 찾습니다.
+`SAFFSR`은 2026-12-08 이전에서 작은 칩의 must-find 9개(3 bit x sense 쌍 / RST 쌍 / 출력 SR)를 놓치고 이후 찾습니다.
 `--wl-chain`의 지연 cell 사슬은 #97 이전에서 `DLYCH round 8 not settled`를 냅니다(기존 DLL의 `DLY8`도 같았지만 실행이 rail에서
 멈춰 보지 못했습니다). 큰 cell 한 개의 시간과 출력 줄 수는 합성 칩 규모(64 Mb에서 수천 줄)로는 재현되지 않습니다.
 

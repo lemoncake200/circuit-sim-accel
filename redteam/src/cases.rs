@@ -248,7 +248,8 @@ pub fn all() -> Vec<Case> {
             top: "C_DCC",
             clocks: &["CK"],
             rules: None,
-            status: Known("vc(기본 규칙 [Vv].*)는 power인데 diode 연결 drain과 gate에만 쓰여 high/low를 정할 수 없음: starved stage가 값 모름이라 clock이 멈춤 (경고에 vc가 나옴)"),
+            // vc는 여전히 값 모름(경고에 나옴)이지만, clock이 들어가고 안정되는 홀수 loop는 clock을 위상 모름으로 넘김 (self_timed_loop, 2026-12-08)
+            status: Pass,
             check: |c| vec![c.clock("c3", "CK"), c.latch("XL/N1", Some("CK"), None)],
         },
         Case {

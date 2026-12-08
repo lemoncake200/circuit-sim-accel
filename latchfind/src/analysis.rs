@@ -83,6 +83,10 @@ pub struct Loop {
     /// Too wide to simulate or without a table (R8): clocks entering pass on
     /// with unknown phase; latches in it carry a review code.
     pub undecided: bool,
+    /// Odd, a clock enters, it settles, and some of its nets do not follow:
+    /// they keep the clock with unknown phase (self-reset, one-shot); latches
+    /// in it carry `self_timed_loop`.
+    pub self_timed: bool,
     /// Has an even cycle (R4): its parity is not odd, or with its clocks held
     /// in one phase a part of it is a loop whose parity is not odd (the
     /// latches of a divider ring). Set after the clocks are known.
@@ -435,6 +439,7 @@ impl Structure {
                 divider: false,
                 pass: false,
                 undecided: false,
+                self_timed: false,
                 even: false,
                 cores: vec![],
             });
@@ -625,6 +630,9 @@ struct LoopResponse {
     undecided: bool,
     /// Some run did not settle: an oscillator inside the loop.
     unsettled: bool,
+    /// Odd, settles, and some net does not follow: it keeps the clock with
+    /// unknown phase (a self-timed loop, `self_timed_loop`).
+    self_timed: bool,
     /// Roots entering the loop.
     roots: Vec<usize>,
 }
@@ -750,6 +758,18 @@ fn loop_response(ckt: &Circuit, rep: &Report, li: usize, sim: &mut SimMemo) -> L
         }
         if clock_only && followed && !res.divider && !res.unsettled && !res.undecided {
             res.pass = true;
+        }
+        // an odd loop the clock enters that settles (self-reset, one-shot):
+        // a net back at its value each half cycle may still pulse in between,
+        // which unit delays cannot show, so it keeps the clock with unknown
+        // phase (R5: the clock does not stop in a loop) and the loop is listed
+        if l.parity == Parity::Odd && !res.divider && !res.unsettled {
+            for (j, f) in follow.iter_mut().enumerate() {
+                if f.is_none() && !rep.pinned.contains(&l.nets[j]) {
+                    *f = Some(None);
+                    res.self_timed = true;
+                }
+            }
         }
         for (j, f) in follow.into_iter().enumerate() {
             if let Some(p) = f {
@@ -1296,6 +1316,7 @@ fn loops_pass_clocks(ckt: &Circuit, rep: &mut Report, memo: &mut HashMap<usize, 
         let r = loop_response(ckt, rep, li, sim);
         rep.loops[li].pass = r.pass;
         rep.loops[li].undecided = r.undecided;
+        rep.loops[li].self_timed = r.self_timed;
         rep.loops[li].oscillator = r.unsettled;
         if r.divider {
             rep.loops[li].divider = true;
@@ -2401,6 +2422,43 @@ impl Splitter<'_> {
                 fixed.truncate(n0);
             }
             return;
+        }
+        // a part that stays odd: the clocks made inside it (one part's clock
+        // entering another part of the same loop), each held alone at 0 and
+        // at 1; the even loops left are its cores, smallest first
+        if parity(self.ckt, &part) == Parity::Odd {
+            let inner: Vec<u32> = part.iter().copied().filter(|n| self.rep.clocks.contains_key(n)).collect();
+            let mut found: Vec<Vec<u32>> = vec![];
+            for &n in &inner {
+                if self.budget == 0 {
+                    break;
+                }
+                let rest: Vec<u32> = part.iter().copied().filter(|&x| x != n).collect();
+                for v in [false, true] {
+                    fixed.push((n, v));
+                    for p in self.sccs(&rest, fixed) {
+                        if parity(self.ckt, &p) != Parity::Odd && !found.contains(&p) {
+                            found.push(p);
+                        }
+                    }
+                    fixed.pop();
+                }
+            }
+            found.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+            let mut keep: Vec<Vec<u32>> = vec![];
+            for p in found {
+                if !keep.iter().any(|k| k.iter().all(|x| p.contains(x))) {
+                    keep.push(p);
+                }
+            }
+            if !keep.is_empty() {
+                for p in keep {
+                    if !self.cores.iter().any(|c| c.0 == p) {
+                        self.cores.push((p, by.map(<[_]>::to_vec)));
+                    }
+                }
+                return;
+            }
         }
         if !self.cores.iter().any(|c| c.0 == part) {
             self.cores.push((part, by.map(<[_]>::to_vec)));

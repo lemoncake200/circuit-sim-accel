@@ -36,6 +36,7 @@ cargo test
    - latchfind가 core를 조건화하지 못했지만 core로 들어가는 ctrl gate pass 소자가 모두 같은 root 값에서 도통하면 그 값에서 transparent한 latch로 봅니다.
 5. **review 태그**: 애매한 경우는 따로 보고하지 않고 해당 latch의 `review`에 붙입니다 (비어 있으면 깨끗한 latch).
    - `undecided_loop`: latch loop가 너무 커서 시뮬레이션하지 못함 (R8), 또는 시뮬레이션이 한도(256주기 / 반주기 2^20) 안에 끝나지 않음.
+   - `self_timed_loop`: latch가 clock이 들어가고 안정되는 홀수 loop(스스로 reset하는 sense amp) 안에 있음 (latchfind와 같음).
    - `from_data_net`: data net에서 만든 pulse.
    - `unknown_rail`: storage의 CCC에 X 소자 (latchfind와 같음).
    - `size_limited`: side 입력이 너무 많아 열거하지 못함.

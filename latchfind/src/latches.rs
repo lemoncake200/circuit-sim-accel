@@ -270,6 +270,9 @@ fn review(ckt: &Circuit, rep: &Report, r: &LatchRecord) -> Vec<String> {
         if l.undecided {
             v.push("undecided_loop");
         }
+        if l.self_timed {
+            v.push("self_timed_loop");
+        }
     } else if rep.opaque_latches.iter().any(|o| r.storage == o.nets) {
         v.push("opaque_ccc");
     } else {
