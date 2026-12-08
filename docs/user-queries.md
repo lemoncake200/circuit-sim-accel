@@ -17,9 +17,24 @@
 답을 대신 고르거나, 답에 맞춰 코드나 rules를 바꾸지 않습니다. 판정 규칙 R1~R8([README](../README.md#규칙-r1r8))은
 정해진 것이므로 묻지 않습니다. 답이 들어온 항목은 저장소 쪽에서 고치거나 지웁니다.
 
+## 내보내기 금지 (모든 출력에 먼저 적용)
+
+사용자가 이슈, 댓글, 답으로 옮겨 적을 글에는 사용 환경의 정보를 **절대** 넣지 않습니다. 사용자가 넣어 달라고 해도
+넣지 않고, 대체 이름으로 바꾼 글만 줍니다. 저장소는 공개되어 있고, 한 번 올린 글은 고쳐도 기록이 남습니다.
+
+- 넣지 않는 것: 실제 cell / net / instance / lib / model 이름, 경로, 서버 이름, netlist나 로그의 원문 줄, 회로도
+  내용, 회사 / 제품 / 공정 / 칩 사양, 사용 환경의 툴과 그 버전, 사람 이름, 설계 문서의 내용.
+- 이름은 `A`, `B`, `N1`, `XL`, `CK`처럼 짧은 대체 이름으로 바꿉니다. 원래 이름과 비슷하게 만들지 않습니다
+  (앞 글자, 약어, 번호를 남기지 않음).
+- netlist는 저장소의 `cells.cdl` 셀이나 새로 만든 합성 회로만 씁니다. 실제 netlist를 줄이거나 이름만 바꾼 것도
+  쓰지 않습니다. 구조는 "sense 쌍 → NAND → SR"처럼 일반 회로 용어로만 설명합니다.
+- 숫자는 도구 출력의 latch 수, 시간, peak RSS만 씁니다. 칩 전체 규모는 자릿수로만 씁니다 (예: "MOS 수억 개").
+- 출력하기 전에 위 항목을 하나씩 확인하고, 하나라도 걸리면 고쳐서 다시 씁니다. 사용자에게 옮겨 적기 전에
+  한 번 더 확인해 달라고 말합니다.
+
 ## 답 형식
 
-[issue-guide.md](issue-guide.md)와 같은 한 글자 키 형식, 같은 상한(20줄, 한 줄 72자, netlist 12줄, 실제 이름 금지)입니다.
+[issue-guide.md](issue-guide.md)와 같은 한 글자 키 형식, 같은 상한(20줄, 한 줄 72자, netlist 12줄)이고, 위 "내보내기 금지"를 지킵니다.
 
 ```
 T: 의견 | Q<번호> | <고른 선택지>
@@ -130,13 +145,13 @@ XL1 D QB G GB VDD VSS TGLAT
 
 ## K1. black box 출력에 `BBOX_` root가 생기지 않음 (#96)
 
-- **배경**: rules `blackbox = SW.*`처럼 닫은 cell에 clock 입력이 있으면, 그 cell의 구동원 없는 출력은 `BBOX_<net>`
-  root가 되고 그 뒤 latch는 `blackbox_clock` 후보로 나와야 함. 신고: switch / 저항 cell(`SW...`)을 black box로 닫았더니
-  그 출력 net(신고의 `FTB`)에 `BBOX_FTB` root가 생기지 않음.
-- **지금**: 재현하지 못함. SW cell 안 저항 두 개, 출력 net에 drain = source인 MOS cap 두 개(X 줄 / M 줄 모두)로
-  만든 합성 회로에서는 `BBOX_FTB`가 생김. 원인 모름.
+- **배경**: rules `blackbox`로 닫은 cell에 clock 입력이 있으면, 그 cell의 구동원 없는 출력은 `BBOX_<net>`
+  root가 되고 그 뒤 latch는 `blackbox_clock` 후보로 나와야 함. 신고: 저항으로 된 switch cell을 black box로 닫았더니
+  그 출력 net에 `BBOX_<net>` root가 생기지 않음.
+- **지금**: 재현하지 못함. switch cell 안 저항 두 개, 출력 net에 drain = source인 MOS cap 두 개(X 줄 / M 줄 모두)로
+  만든 합성 회로에서는 `BBOX_<net>`가 생김. 원인 모름.
 - **모을 것** (그 출력 net 하나에 대해, 이름은 바꿔서):
-  1. 그 net에 연결된 것 전부: 같은 층의 다른 instance 핀(cell 이름과 핀), MOS 단자, 상위로 나가는 port인지.
+  1. 그 net에 연결된 것 전부: 같은 층의 다른 instance 핀(무슨 종류의 cell인지와 핀 역할), MOS 단자, 상위로 나가는 port인지.
   2. `--report`의 `clock roots:` 줄.
   3. stderr의 `[clock-end]` 줄 중 그 net 근처.
 - **물을 때**: rules에 `blackbox`가 있을 때, black box로 닫은 cell 뒤의 latch가 결과에 없다고 할 때.

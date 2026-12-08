@@ -972,10 +972,10 @@ def clkgen():
     icg("CLKRX", "CKEQ", "ICLK0", tag="clock:CK")
     # power-down exit flop clocked through an option strap cell; the strap's output carries MOS
     # capacitors (gate on it; drain tied to source) and a mux with a static select
-    X("XSW", "SWRES", [nand2("ICLK0", "CKEQ"), "FTB"])
-    mos("MCF0", "VSS", "FTB", "VSS", "VSS", "nch_svt", "2u", "1u")
-    mos("MCF1", "VPERI", "FTB", "VPERI", "VPERI", "pch_svt", "2u", "1u")
-    ftm = mux2("FTB", g("TIEL", []), g("TIEL", []), "FTBM")
+    X("XSW", "SWRES", [nand2("ICLK0", "CKEQ"), "SWO"])
+    mos("MCF0", "VSS", "SWO", "VSS", "VSS", "nch_svt", "2u", "1u")
+    mos("MCF1", "VPERI", "SWO", "VPERI", "VPERI", "pch_svt", "2u", "1u")
+    ftm = mux2("SWO", g("TIEL", []), g("TIEL", []), "SWOM")
     dff("CKERX", inv(ftm), "PDXQ", "RSTB", tag="clock:CK")
     buf(buf("ICLK0", strong=True), "ICLK", strong=True)
     buf(buf("CLKRX"), "CLKIN", strong=True)

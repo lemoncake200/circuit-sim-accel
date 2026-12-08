@@ -482,7 +482,7 @@ fn multi_root_chain_settles_in_few_rounds() {
 /// --hier opens the instances on the way and finds what the flat run finds.
 #[test]
 fn clock_net_inside_a_cell_by_path() {
-    let (full, h) = both_with("t_subroot", &models_parse("").unwrap(), &["XB/XC/BUF_CK"]);
+    let (full, h) = both_with("t_subroot", &models_parse("").unwrap(), &["XB/XC/SCK"]);
     assert_eq!(full, h);
     let st: Vec<&str> = full.iter().map(|l| l.split("\"storage\":[\"").nth(1).unwrap().split('"').next().unwrap()).collect();
     assert!(st.contains(&"XB/XC/XL/n1") && st.contains(&"XL1/n1"), "{full:#?}");
