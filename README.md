@@ -149,7 +149,7 @@ latchfind $N --clock CK --latches latches.jsonl --hier --cache chip.cache --timi
 
 | 옵션 | 뜻 |
 | --- | --- |
-| `--clock NET` | TOP clock net (반복 가능). `CK_t:CK_c`는 차동 쌍 (root 하나, `CK_c`는 반전) |
+| `--clock NET` | TOP clock net (반복 가능). `CK_t:CK_c`는 차동 쌍 (root 하나, `CK_c`는 반전). cell 안의 net은 instance 경로로 (`XB/XC/BUF_CK`, 2026-12-08부터 `--hier`도): analog buffer 뒤처럼 TOP에서 이을 수 없는 clock을 그 instance에서만 root로 둠. `--hier`는 그 경로의 instance를 TOP 층에서 펼침 (같은 master의 다른 instance는 그대로) |
 | `--check` / `--allow-undefined` | 정의 없는 cell 목록만 출력 / black box로 읽고 계속 (위) |
 | `--latches FILE` | clock되는 latch마다 한 줄: `ctrl`(net, root, inverted), `data`, `storage`, `out`, `class`, `transparent_when`, `review` |
 | `--all` | clock 없는 bistable(SR latch)도 `--latches`에 포함 |

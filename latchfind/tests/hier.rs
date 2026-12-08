@@ -477,3 +477,14 @@ fn multi_root_chain_settles_in_few_rounds() {
     let rounds = h.stats.slowest.iter().filter(|s| s.1 == "DLYC").map(|s| s.6).max().expect("DLYC analyzed");
     assert!(rounds <= 2, "DLYC took {rounds} rounds");
 }
+
+/// `--clock` given by instance path (a net inside one instance of a cell):
+/// --hier opens the instances on the way and finds what the flat run finds.
+#[test]
+fn clock_net_inside_a_cell_by_path() {
+    let (full, h) = both_with("t_subroot", &models_parse("").unwrap(), &["XB/XC/BUF_CK"]);
+    assert_eq!(full, h);
+    let st: Vec<&str> = full.iter().map(|l| l.split("\"storage\":[\"").nth(1).unwrap().split('"').next().unwrap()).collect();
+    assert!(st.contains(&"XB/XC/XL/n1") && st.contains(&"XL1/n1"), "{full:#?}");
+    assert!(!st.iter().any(|s| s.starts_with("XB/XD/") || s.starts_with("XL2/")), "{full:#?}");
+}
