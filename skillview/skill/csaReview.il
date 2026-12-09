@@ -6,7 +6,10 @@
 ;;
 ;; CIW commands
 ;;   csaLoad("review.tsv")       read the file (top cell = csaTopLib/csaTopCell,
-;;                               or the cellview in the current window)
+;;                               or the cellview in the current window); clears
+;;                               the highlights and every state of the previous top
+;;   csaForm()                   the same in a form: top lib / cell / view, review
+;;                               file, Load button, item list (csaForm.il)
 ;;   csaList()  csaList("latch") list items (kind: latch clock pulse finding)
 ;;   csaShow(3)                  show item 3 (its first cell)
 ;;   csaFind("P12")              show the item with this name (L3, P12, CK, PULSE0)
@@ -40,6 +43,9 @@ csaSets   = nil         ; highlight sets currently shown
 csaCvCache = nil        ; cell path -> cellview
 csaFilterKind = nil
 csaFilterTagged = nil
+csaReviewFile = nil     ; last file given to csaLoad
+csaLastErr = nil        ; last lookup failure, for the form status line
+csaAlertCount = 0       ; csaAlert calls so far
 
 ;; ------------------------------------------------------------ small utils
 procedure(csaField(s)
@@ -61,16 +67,49 @@ procedure(csaLayer(role)
     if(e then cadr(e) else csaDefaultLayer)))
 
 ;; ---------------------------------------------------------------- loading
+procedure(csaAlert(msg)
+  ;; a failure the user must see: CIW, and a dialog box when the review form is
+  ;; open. hiDisplayAppDBox keywords as in Cadence forum examples
+  ;; [unverified in IC23.1]; if it fails the CIW line is still there.
+  printf("csa: %s\n" msg)
+  csaAlertCount = csaAlertCount + 1
+  csaFormStatus(msg)
+  when(and(boundp('csaReviewForm) csaReviewForm isCallable('hiDisplayAppDBox))
+    errset(hiDisplayAppDBox(?name 'reviewAlertBox ?dboxBanner "csa review"
+                            ?dboxText msg ?buttonLayout 'Close)))
+  nil)
+
+procedure(csaFormStatus(msg)
+  ;; status line of the review form (csaForm.il), if it is open
+  when(and(boundp('csaReviewForm) csaReviewForm)
+    errset(csaReviewForm->status->value = msg)))
+
+procedure(csaReset()
+  ;; forget everything that belongs to the previous top: highlights, current
+  ;; item, opened sub-cellviews, name indexes. Review H records are paths from
+  ;; the top cell, so nothing of the old top may be reused.
+  csaClear()
+  csaItems = makeTable("csaItems" nil)
+  csaCount = 0
+  csaCur = -1
+  csaCurCell = 0
+  csaTopCv = nil
+  csaTopName = nil
+  csaCvCache = makeTable("csaCvCache" nil)
+  csaZoomWin = nil
+  csaZoomBox = nil
+  csaLastErr = nil
+  t)
+
 procedure(csaLoad(file)
-  let((port line f idx it n)
-    port = infile(file)
-    unless(port error("csaLoad: cannot open %s\n" file))
-    csaItems = makeTable("csaItems" nil)
-    csaCount = 0
-    csaCur = -1
-    csaCurCell = 0
-    csaCvCache = makeTable("csaCvCache" nil)
-    csaTopName = nil
+  ;; returns the number of items, or nil when the file cannot be read
+  ;; prog (not let) because of the early return()
+  prog((port line f idx it n)
+    port = when(and(stringp(file) isFile(file)) infile(file))
+    unless(port
+      return(csaAlert(sprintf(nil "cannot open review file %L" file))))
+    csaReset()
+    csaReviewFile = file
     n = 0
     while(gets(line port)
       n = n + 1
@@ -100,25 +139,40 @@ procedure(csaLoad(file)
       it = csaItems[i]
       when(it it->hl = reverse(it->hl)))
     csaTopCv = csaOpenTop()
-    printf("csaLoad: %d items from %s, top %s\n" csaCount file
-           if(csaTopCv sprintf(nil "%s/%s/%s" csaTopCv~>libName csaTopCv~>cellName csaTopCv~>viewName) "NOT FOUND"))
-    when(and(csaTopCv csaTopName !equal(csaTopCv~>cellName csaTopName))
-      warn("csaLoad: top cell is %s but the netlist top subckt is %s\n" csaTopCv~>cellName csaTopName))
-    csaCount))
+    printf("csaLoad: %d items from %s, top %s, netlist top %s\n" csaCount file
+           csaTopLabel() or(csaTopName "?"))
+    when(and(csaTopCv csaTopName
+             !equal(upperCase(csaTopCv~>cellName) upperCase(csaTopName)))
+      csaAlert(sprintf(nil "top cell is %s but the review file's netlist top is %s: item paths will not match"
+                       csaTopCv~>cellName csaTopName)))
+    when(isCallable('csaFormRefresh) csaFormRefresh())
+    return(csaCount)))
+
+procedure(csaTopLabel()
+  if(csaTopCv
+    sprintf(nil "%s/%s/%s" csaTopCv~>libName csaTopCv~>cellName csaTopCv~>viewName)
+    "NOT OPEN"))
 
 procedure(csaOpenTop()
   let((w cv)
-    if(csaTopCell then
-      cv = when(csaTopLib dbOpenCellViewByType(csaTopLib csaTopCell csaTopView nil "r"))
-    else
-      w = hiGetCurrentWindow()
-      ;; [unverified] geGetTopLevelCellView: the cellview at the top of the
-      ;; window's descend stack (falls back to the displayed cellview).
-      cv = when(w car(errset(
-             if(isCallable('geGetTopLevelCellView)
-               geGetTopLevelCellView(w)
-               geGetWindowCellView(w))))))
-    unless(cv warn("csaLoad: no top cellview (set csaTopLib/csaTopCell or open the top schematic)\n"))
+    cond(
+      (and(csaTopCell !csaTopLib)
+        csaAlert(sprintf(nil "top cell %s given without a top lib (csaTopLib)" csaTopCell)))
+      (csaTopCell
+        cv = car(errset(dbOpenCellViewByType(csaTopLib csaTopCell or(csaTopView "schematic") nil "r")))
+        unless(cv
+          csaAlert(sprintf(nil "cannot open top cellview %s/%s/%s"
+                           csaTopLib csaTopCell or(csaTopView "schematic")))))
+      (t
+        w = hiGetCurrentWindow()
+        ;; [unverified] geGetTopLevelCellView: the cellview at the top of the
+        ;; window's descend stack (falls back to the displayed cellview).
+        cv = when(w car(errset(
+               if(isCallable('geGetTopLevelCellView)
+                 geGetTopLevelCellView(w)
+                 geGetWindowCellView(w)))))
+        unless(cv
+          csaAlert("no top cellview: give Top Lib / Cell, or open the top schematic in the current window"))))
     cv))
 
 ;; ------------------------------------------------------ name candidates
@@ -169,7 +223,7 @@ procedure(csaOpenPath(path)
   ;; cellview of the schematic at instance path "XA/XB" ("." = top), or nil
   let((cv inst ok)
     cv = csaCvCache[path]
-    unless(csaTopCv warn("csa: no top cellview, call csaLoad() with the top schematic open\n"))
+    unless(csaTopCv csaLastErr = "no top cellview: load the review file with the top schematic (csaLoad / Load)")
     unless(or(cv null(csaTopCv))
       cv = csaTopCv
       ok = t
@@ -179,10 +233,12 @@ procedure(csaOpenPath(path)
           if(inst then
             cv = csaOpenMaster(inst)
             unless(cv
-              warn("csa: no view %L of %s/%s for instance %s\n" csaViews inst~>libName inst~>cellName name)
+              csaLastErr = sprintf(nil "no view %L of %s/%s for instance %s" csaViews inst~>libName inst~>cellName name)
+              warn("csa: %s\n" csaLastErr)
               ok = nil)
           else
-            warn("csa: instance %s not found in %s/%s (path %s)\n" name cv~>libName cv~>cellName path)
+            csaLastErr = sprintf(nil "instance %s not found in %s/%s (path %s)" name cv~>libName cv~>cellName path)
+            warn("csa: %s\n" csaLastErr)
             ok = nil)))
       unless(ok cv = nil)
       when(cv csaCvCache[path] = cv))
@@ -269,9 +325,10 @@ procedure(csaShowEntries(cell entries title)
   ;; prog (not let) because of the early return()s
   prog((cv w sets r obj shown missing box m)
     csaClear()
+    csaLastErr = nil
     cv = csaOpenPath(cell)
     unless(cv
-      printf("csa: cannot open cell %s\n" cell)
+      csaAlert(sprintf(nil "cannot open cell %s: %s" cell or(csaLastErr "?")))
       return(nil))
     w = csaWindowFor(cv)
     unless(w return(nil))
@@ -291,6 +348,10 @@ procedure(csaShowEntries(cell entries title)
       printf(", %d not found:" length(missing))
       foreach(e reverse(missing) printf(" %s:%s(%s)" nth(1 e) nth(3 e) nth(4 e))))
     printf("\n")
+    csaFormStatus(if(missing
+      sprintf(nil "%s: %d shown, %d NOT FOUND (first: %s), see CIW" if(equal(cell ".") "top" cell)
+              length(shown) length(missing) nth(3 car(last(missing))))
+      sprintf(nil "%s: %d shown" if(equal(cell ".") "top" cell) length(shown))))
     ;; hiZoomIn(window bBox), as in forum examples [unverified in IC23.1].
     ;; geOpen does its own fit; a zoom issued right after it can be undone by
     ;; that, so it is queued with hiEnqueueCmd when available (Cadence forum

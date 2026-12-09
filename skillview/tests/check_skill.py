@@ -29,7 +29,7 @@ close cond cons createDir equal eq error errset fprintf funcall get gets getq
 getWorkingDir if infile integerp isCallable isDir isFile lambda last length let list
 listp load makeTable mapcan mapcar max member min mod not nth null or outfile
 parseString prog printf procedure putprop return reverse rexCompile rexExecute
-rexMatchp setof sprintf strcat stringToSymbol stringp strlen substring t unless
+rexMatchp setof sprintf strcat stringToSymbol stringp strlen substring t unless upperCase
 warn when while for foreach boundp
 """.split())
 
@@ -41,7 +41,7 @@ geCreateHilightSet geAddHilightFig geDeleteHilightSet geIsValidHilightSet geOpen
 geGetTopLevelCellView geGetWindowCellView
 hiGetCurrentWindow hiGetWindowList hiRedraw hiZoomIn hiEnqueueCmd
 hiCreateListBoxField hiGetListBoxValue hiCreateCyclicField hiCreateBooleanButton
-hiCreateButton hiCreateAppForm hiDisplayForm hiCreateStringField hiGetCurrentForm
+hiCreateButton hiCreateAppForm hiDisplayForm hiCreateStringField hiGetCurrentForm hiDisplayAppDBox
 ipcBeginProcess ipcIsAliveProcess ipcKillProcess view
 """.split())
 
