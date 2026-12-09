@@ -134,20 +134,12 @@ XL1 D QB G GB VDD VSS TGLAT
 - **선택지**: A. 쓰지 않음. B. 쓰임 (어느 회로, 대략 몇 곳인지 `X:`에). C. 모름.
 - **물을 때**: 사용자가 결과에 없는 latch를 말했는데 위 회로에 해당할 때.
 
-## K3. `--clock`에 instance 경로를 줄 때의 시간 / RSS (#96, #105)
-
-- **배경**: `--hier`에서 `--clock XB/XC/CK`처럼 cell 안 net을 root로 줄 수 있음. 경로 위 instance(`XB`, `XB/XC`)는
-  TOP 층에서 펼치므로, 큰 cell을 지나면 TOP 층이 그 cell의 직속 소자만큼 커짐.
-- **지금**: 합성 회로로 결과가 flat과 같은 것만 확인. 큰 cell을 지날 때 시간과 RSS는 모름.
-- **모을 것**: 같은 블록을 경로 root로 돌린 `--timing` 출력과 peak RSS, 경로 위 cell의 직속 MOS 수(알면). 같은 root를
-  subtree를 top으로 돌렸을 때의 시간 / RSS가 있으면 함께.
-- **물을 때**: `--clock`에 `/`가 들어갈 때, 그 run이 느리거나 메모리가 크다고 할 때.
-
 ## 정리된 항목 (다시 묻지 않음, 번호도 다시 쓰지 않음)
 
 - Q6 sense amp latch의 data net: 지금대로 (margin point 대조가 instance 경로 기준이라 바꿀 필요 없음, #96).
 - K1 black box 출력의 `BBOX_` root: 증상 없음 (신고 정정, root가 만들어짐, #96).
 - K2 스스로 reset하는 sense amp flip-flop: 9e868cb 이후 sense 쌍과 reset 쌍이 `self_timed_loop` latch로 나옴 (#96).
+- K3 `--clock` instance 경로의 시간 / RSS: 경로 위 큰 cell을 펼치는 비용은 작음. 시간 / RSS는 root가 닿는 범위에 비례 (#96).
 
 ## 정해진 절차 (의견이 아니라 사용자의 값이 필요한 것)
 
