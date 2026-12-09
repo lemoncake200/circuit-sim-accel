@@ -20,18 +20,10 @@ csaViews = list("schematic" "cmos_sch")
 
 ;; --------------------------------------------------------- name mapping
 ;; CDL netlisters (auCdl, si) add a prefix to instance names: schematic I0 ->
-;; CDL XI0, M0 -> MM0, R0 -> RR0 ... Some flows add more than one or write them
-;; in lower case (IA0 -> xiA0, MN1<0> -> mxmN1<0>). An instance name from the
-;; review file is tried as is first, then with 1, 2 ... leading characters
-;; removed while they are in this list (any case), at most csaInstStripMax.
-;; The closest candidate that exists wins; mappings are printed in the CIW.
+;; CDL XI0, M0 -> MM0, R0 -> RR0 ... An instance name from the review file is
+;; tried exactly first, then with its first character removed if that
+;; character is in this list.
 csaInstPrefixes = list("X" "M" "R" "C" "D" "Q")
-csaInstStripMax = 3
-
-;; t = when no exact name exists, match instance and net names without case
-;; (CDL names are case-insensitive). Names that differ only in case inside one
-;; cell are never matched this way (a warning is printed).
-csaIgnoreCase = t
 
 ;; Optional hooks for anything else (renamed nets, bus syntax, escaped names).
 ;; Set to a symbol of a procedure taking the CDL name and returning a list of

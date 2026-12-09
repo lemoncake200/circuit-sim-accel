@@ -87,7 +87,7 @@ csaForm()                 ; 목록 + 버튼 form (선택 사항)
 `csaForm()`만 띄워도 됩니다. 위쪽에서 Top Lib / Cell / View와 review 파일을 고르고 **Load**를 누르면:
 
 - 입력값을 `csaTopLib` / `csaTopCell` / `csaTopView`에 넣고 top cellview를 엽니다. Cell을 비우면 지금처럼 현재 창의 top을 씁니다.
-- 이전 top의 상태를 모두 지웁니다: 하이라이트, 선택한 item, 열어 둔 하위 cellview(`csaCvCache`), 이름 색인. review 파일의 H 경로는 top 기준이라
+- 이전 top의 상태를 모두 지웁니다: 하이라이트, 선택한 item, 열어 둔 하위 cellview(`csaCvCache`). review 파일의 H 경로는 top 기준이라
   이전 top의 것을 다시 쓰지 않습니다. CIW의 `csaLoad(file)`도 같습니다.
 - review 파일을 읽고 item 목록을 새로 채웁니다. **Loaded** 줄에 실제 top lib/cell/view, review 파일의 netlist top, item 수가 나옵니다.
 - 오류는 조용히 넘어가지 않습니다: review 파일을 열 수 없음, top cellview를 열 수 없음, top과 netlist top이 다름, item을 보일 때 instance를 못
@@ -121,11 +121,7 @@ csaForm()                 ; 목록 + 버튼 form (선택 사항)
 
 - `csaTopLib`, `csaTopCell`, `csaTopView`: CDL top에 해당하는 회로도 (`nil`이면 `csaLoad` 때 현재 창). review 파일의 top 이름과 다르면 경고.
 - `csaViews`: 내려갈 때 시도할 view 순서 (`"schematic"`, `"cmos_sch"`).
-- `csaInstPrefixes`, `csaInstStripMax`(기본 3): netlister가 붙이는 instance 접두사 (`I0` -> `XI0`, `M0` -> `MM0`). 여러 개 붙거나 소문자로 붙는 경우도 있음
-  (`IA0` -> `xiA0`, `MN1<0>` -> `mxmN1<0>`). 그대로 먼저 찾고, 없으면 앞 글자가 목록에 있는 동안(대소문자 무관) 하나씩, 최대 `csaInstStripMax`개까지 떼며 찾음.
-  덜 뗀 후보가 먼저입니다. 실제로 쓴 매핑은 load마다 처음 20개를 CIW에 `csa: name xiA0 -> IA0`처럼 출력합니다. review 파일을 sed로 고칠 필요가 없습니다.
-- `csaIgnoreCase`(기본 `t`): 정확한 이름이 없으면 instance / net 이름을 대소문자 없이 찾음 (CDL은 대소문자를 가리지 않음). 한 cell 안에 대소문자만 다른
-  이름이 둘 이상이면 이 방법으로는 고르지 않고 경고합니다.
+- `csaInstPrefixes`: netlister가 붙이는 instance 접두사 (`I0` -> `XI0`, `M0` -> `MM0`). 그대로 먼저 찾고, 없으면 첫 글자가 목록에 있을 때 떼고 찾음.
 - `csaTryBrackets`: CDL `A<3>`를 `A[3]`로도 찾기.
 - `csaNetNameFn`, `csaInstNameFn`: 그 밖의 이름 규칙 procedure (CDL 이름 -> 추가 후보 목록).
 - `csaRoleLayers`: 역할별 layer-purpose (기본 `y0`..`y9` `drawing`).

@@ -44,9 +44,6 @@ csaCvCache = nil        ; cell path -> cellview
 csaFilterKind = nil
 csaFilterTagged = nil
 csaReviewFile = nil     ; last file given to csaLoad
-csaNameIdx = nil        ; "lib/cell/view I|N" -> table UPPER name -> object (or 'many)
-csaMapSeen = nil        ; CDL name -> schematic name, mappings already printed
-csaMapPrinted = 0
 csaLastErr = nil        ; last lookup failure, for the form status line
 csaAlertCount = 0       ; csaAlert calls so far
 
@@ -99,9 +96,6 @@ procedure(csaReset()
   csaTopCv = nil
   csaTopName = nil
   csaCvCache = makeTable("csaCvCache" nil)
-  csaNameIdx = makeTable("csaNameIdx" nil)
-  csaMapSeen = makeTable("csaMapSeen" nil)
-  csaMapPrinted = 0
   csaZoomWin = nil
   csaZoomBox = nil
   csaLastErr = nil
@@ -182,24 +176,11 @@ procedure(csaOpenTop()
     cv))
 
 ;; ------------------------------------------------------ name candidates
-;; A review file holds CDL names; the schematic may spell them differently:
-;;  - netlister prefixes, possibly more than one and in either case
-;;    (schematic IA0 -> CDL XIA0 or xiA0; MN1<0> -> MMN1<0> or mxmN1<0>);
-;;  - case (CDL is case-insensitive).
-;; Candidates are tried from the closest to the furthest: the name itself, then
-;; with 1, 2 ... leading characters of csaInstPrefixes removed (any case, at most
-;; csaInstStripMax), then csaInstNameFn's names. Each candidate, closest first,
-;; is looked up exactly, then without case when csaIgnoreCase is t.
 procedure(csaInstNames(name)
-  let((c k s ok)
+  let((c)
     c = list(name)
-    s = name
-    k = 0
-    ok = t
-    while(and(ok k < or(csaInstStripMax 1) strlen(s) > 1)
-      if(member(upperCase(substring(s 1 1)) mapcar(lambda((p) upperCase(p)) csaInstPrefixes))
-        then s = substring(s 2) c = append1(c s) k = k + 1
-        else ok = nil))
+    when(and(strlen(name) > 1 member(substring(name 1 1) csaInstPrefixes))
+      c = append1(c substring(name 2)))
     when(csaInstNameFn c = append(c funcall(csaInstNameFn name)))
     csaUniq(c)))
 
@@ -213,69 +194,23 @@ procedure(csaNetNames(name)
     when(csaNetNameFn c = append(c funcall(csaNetNameFn name)))
     csaUniq(c)))
 
-procedure(csaIndex(cv kind)
-  ;; kind "I" (instances) or "N" (nets): UPPER name -> object, 'many when two
-  ;; objects differ only in case (then no case-free match is made)
-  let((key tab u)
-    unless(csaNameIdx csaNameIdx = makeTable("csaNameIdx" nil))
-    key = sprintf(nil "%s/%s/%s %s" cv~>libName cv~>cellName cv~>viewName kind)
-    tab = csaNameIdx[key]
-    unless(tab
-      tab = makeTable(key nil)
-      foreach(o if(equal(kind "I") cv~>instances cv~>nets)
-        u = upperCase(o~>name)
-        tab[u] = if(tab[u] 'many o))
-      csaNameIdx[key] = tab)
-    tab))
-
-procedure(csaCaseFind(cv kind n)
-  let((o tab)
-    when(csaIgnoreCase
-      tab = csaIndex(cv kind)
-      o = tab[upperCase(n)]
-      when(eq(o 'many)
-        warn("csa: %s matches several names in %s/%s that differ only in case; not used\n"
-             n cv~>libName cv~>cellName)
-        o = nil))
-    o))
-
-procedure(csaNoteMap(cdl obj)
-  ;; print each CDL -> schematic name mapping once per load (first 20), so a
-  ;; wrong mapping can be seen in the CIW
-  when(and(obj !equal(cdl obj~>name))
-    unless(csaMapSeen csaMapSeen = makeTable("csaMapSeen" nil))
-    unless(csaMapSeen[cdl]
-      csaMapSeen[cdl] = obj~>name
-      csaMapPrinted = csaMapPrinted + 1
-      when(csaMapPrinted <= 20
-        printf("csa: name %s -> %s%s\n" cdl obj~>name
-               if(csaMapPrinted == 20 "  (further mappings not printed)" "")))))
-  obj)
-
 procedure(csaFindInst(cv name)
-  let((found cands base)
-    cands = csaInstNames(name)
-    ;; closest candidate first, each exactly then without case: a further
-    ;; candidate (more prefix removed) never wins over a closer one
-    foreach(n cands
-      unless(found found = or(dbFindAnyInstByName(cv n) csaCaseFind(cv "I" n))))
+  let((found base)
+    foreach(n csaInstNames(name)
+      unless(found found = dbFindAnyInstByName(cv n)))
     ;; iterated instance: CDL XI0<3> / I0<3> vs schematic I0<0:7>
     when(and(!found rexMatchp("<[0-9]+>$" name))
       foreach(n csaInstNames(car(parseString(name "<")))
         unless(found
           foreach(i cv~>instances
-            base = car(parseString(i~>name "<"))
-            when(and(!found rexMatchp("<" i~>name)
-                     or(equal(base n) and(csaIgnoreCase equal(upperCase(base) upperCase(n)))))
-              found = i)))))
-    csaNoteMap(name found)))
+            when(and(!found rexMatchp(strcat("^" n "<") i~>name)) found = i)))))
+    found))
 
 procedure(csaFindNet(cv name)
-  let((found cands)
-    cands = csaNetNames(name)
-    foreach(n cands
-      unless(found found = or(dbFindNetByName(cv n) csaCaseFind(cv "N" n))))
-    csaNoteMap(name found)))
+  let((found)
+    foreach(n csaNetNames(name)
+      unless(found found = dbFindNetByName(cv n)))
+    found))
 
 ;; ------------------------------------------------------------- hierarchy
 procedure(csaOpenMaster(inst)
