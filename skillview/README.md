@@ -40,7 +40,8 @@ Virtuoso 호출은 모두 `errset()`으로 감싸 틀려도 중단 대신 메시
 | `ipcBeginProcess(cmd "" 'data 'err 'post)`, handler `(childId data)` / `(childId exitStatus)` | 흐름 A, B (백그라운드 실행) | 근거 없음 | handler를 symbol로 받는지, stdout/stderr가 handler로 오는지. 실패하면 `run.sh`를 터미널에서 실행 |
 | `ipcIsAliveProcess(cid)`, `ipcKillProcess(cid)` | 실행 중 여부, Stop | 근거 없음 | 존재 여부 |
 | `view(file)` | 로그 보기 | 근거 없음 | 실패하면 경로만 출력 |
-| `hiCreateStringField(?editable nil)`, `hiCreateListBoxField(?multipleSelect t)`, `get(form 'field)`, `field->choices` 대입 | 흐름 form | 근거 없음 | keyword 이름. form이 안 떠도 CIW 명령은 모두 동작함 |
+| `hiCreateStringField(?editable nil)`, `hiCreateListBoxField(?multipleSelect t)`, `get(form 'field)`, `field->choices` / `field->value` 대입 | 흐름 form, review form | 근거 없음 | keyword 이름. form이 안 떠도 CIW 명령은 모두 동작함 |
+| `hiDisplayAppDBox(?name ?dboxBanner ?dboxText ?buttonLayout 'Close)` | review form의 오류 창 | 포럼 예제 | keyword 이름. 실패해도 CIW와 form의 Status 줄에 같은 문구가 나옴 |
 | `si RUNDIR -batch -command netlist -cdslib FILE`과 `si.env` 키 (`simLibName` 등) | 흐름 A (CDL export) | 근거 없음 | File > Export > CDL이 쓰는 si.env와 비교. 다르면 `csaSiEnvExtra` 또는 `csaCdlCommandFn` |
 
 확인 방법 (IC23.1):
@@ -83,6 +84,16 @@ csaClear()
 csaForm()                 ; 목록 + 버튼 form (선택 사항)
 ```
 
+`csaForm()`만 띄워도 됩니다. 위쪽에서 Top Lib / Cell / View와 review 파일을 고르고 **Load**를 누르면:
+
+- 입력값을 `csaTopLib` / `csaTopCell` / `csaTopView`에 넣고 top cellview를 엽니다. Cell을 비우면 지금처럼 현재 창의 top을 씁니다.
+- 이전 top의 상태를 모두 지웁니다: 하이라이트, 선택한 item, 열어 둔 하위 cellview(`csaCvCache`), 이름 색인. review 파일의 H 경로는 top 기준이라
+  이전 top의 것을 다시 쓰지 않습니다. CIW의 `csaLoad(file)`도 같습니다.
+- review 파일을 읽고 item 목록을 새로 채웁니다. **Loaded** 줄에 실제 top lib/cell/view, review 파일의 netlist top, item 수가 나옵니다.
+- 오류는 조용히 넘어가지 않습니다: review 파일을 열 수 없음, top cellview를 열 수 없음, top과 netlist top이 다름, item을 보일 때 instance를 못
+  찾음은 CIW와 form의 **Status** 줄에 나오고, form이 열려 있으면 오류 창(`hiDisplayAppDBox`)도 뜹니다. 일부 net / instance만 못 찾으면 Status에 개수와 첫 이름,
+  CIW에 전부.
+
 ## 무엇이 어디에 보이나
 
 **latch**: storage 소자(storage net에 channel이 닿는 transistor)들의 공통 상위 instance(*latch cell*)의 회로도를 열고 다음을 하이라이트합니다.
@@ -110,7 +121,11 @@ csaForm()                 ; 목록 + 버튼 form (선택 사항)
 
 - `csaTopLib`, `csaTopCell`, `csaTopView`: CDL top에 해당하는 회로도 (`nil`이면 `csaLoad` 때 현재 창). review 파일의 top 이름과 다르면 경고.
 - `csaViews`: 내려갈 때 시도할 view 순서 (`"schematic"`, `"cmos_sch"`).
-- `csaInstPrefixes`: netlister가 붙이는 instance 접두사 (`I0` -> `XI0`, `M0` -> `MM0`). 그대로 먼저 찾고, 없으면 첫 글자가 목록에 있을 때 떼고 찾음.
+- `csaInstPrefixes`, `csaInstStripMax`(기본 3): netlister가 붙이는 instance 접두사 (`I0` -> `XI0`, `M0` -> `MM0`). 여러 개 붙거나 소문자로 붙는 경우도 있음
+  (`IA0` -> `xiA0`, `MN1<0>` -> `mxmN1<0>`). 그대로 먼저 찾고, 없으면 앞 글자가 목록에 있는 동안(대소문자 무관) 하나씩, 최대 `csaInstStripMax`개까지 떼며 찾음.
+  덜 뗀 후보가 먼저입니다. 실제로 쓴 매핑은 load마다 처음 20개를 CIW에 `csa: name xiA0 -> IA0`처럼 출력합니다. review 파일을 sed로 고칠 필요가 없습니다.
+- `csaIgnoreCase`(기본 `t`): 정확한 이름이 없으면 instance / net 이름을 대소문자 없이 찾음 (CDL은 대소문자를 가리지 않음). 한 cell 안에 대소문자만 다른
+  이름이 둘 이상이면 이 방법으로는 고르지 않고 경고합니다.
 - `csaTryBrackets`: CDL `A<3>`를 `A[3]`로도 찾기.
 - `csaNetNameFn`, `csaInstNameFn`: 그 밖의 이름 규칙 procedure (CDL 이름 -> 추가 후보 목록).
 - `csaRoleLayers`: 역할별 layer-purpose (기본 `y0`..`y9` `drawing`).
