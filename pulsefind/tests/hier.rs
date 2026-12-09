@@ -127,6 +127,37 @@ fn latch_on_multi_root_ctrl() {
     assert!(latches[0].contains("\"class\":\"ClockedOther\",\"root\":null"), "{}", latches[0]);
 }
 
+/// Random 4-deep hierarchy (reduced): a level stops on a round cycle at a
+/// round where a closed child derived its own pulse root, whose index is past
+/// the level analysis' roots. Regression: naming that root indexed the
+/// analysis' roots unchecked and panicked in `Hier::finish`. The run ends,
+/// every root has a name, and no latch of the flat run is missing.
+#[test]
+fn child_root_past_level_roots() {
+    let texts = vec![
+        CELLS.to_string(),
+        include_str!("netlists/pulses.cdl").to_string(),
+        include_str!("netlists/latches.cdl").to_string(),
+        include_str!("netlists/hier_rootref.cdl").to_string(),
+    ];
+    let clocks = vec!["CK".to_string(), "WCK".to_string()];
+    let cfg = models();
+    let ckt = Circuit::build(cdl::load(&texts, Some("TOP"), &cfg).unwrap(), &cfg);
+    let o = pulsefind::run(&ckt, &clocks, Options::default()).unwrap();
+    let flat_nets: BTreeSet<String> = o.latches.iter().flat_map(|l| l.storage.iter().map(|&n| ckt.flat.name(n).to_string())).collect();
+    assert!(!flat_nets.is_empty());
+    let lib = cdl::parse_all(&texts, &cfg).unwrap();
+    let mut out = vec![];
+    pulsefind::hier::run(&lib, Some("TOP"), &cfg, &clocks, Options::default(), false, false, &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(!text.contains("\"?"), "a root without a name:\n{text}");
+    let hier_nets: BTreeSet<String> =
+        text.lines().filter(|l| l.contains("\"type\":\"latch\"")).flat_map(|l| list(l, "storage")).collect();
+    let missed: Vec<&String> = flat_nets.difference(&hier_nets).collect();
+    assert!(missed.is_empty(), "missed by --hier: {missed:?}\n{text}");
+    assert_eq!(latchfind::hier::BAD_ROOT_REFS.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
 /// Clock chain of 100 stages alternating a closed buffer cell and an inline
 /// inverter, with a chop pulse generator + pulsed latch every 25 stages
 /// (`benches/gen_chain.py 100 25`). `--hier` settles the level without running

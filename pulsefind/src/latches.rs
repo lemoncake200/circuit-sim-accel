@@ -200,7 +200,7 @@ fn root_name(rep: &Report, r: usize) -> String {
     if r == MULTI {
         "multi".into()
     } else {
-        rep.roots[r].clone()
+        rep.roots.get(r).cloned().unwrap_or_else(|| format!("?{r}"))
     }
 }
 
