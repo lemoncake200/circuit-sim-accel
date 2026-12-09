@@ -258,7 +258,7 @@ impl<'a> Detector<'a> {
 
     fn root_name(&self, n: u32) -> String {
         match self.rep.clocks.get(&n).filter(|_| self.is_clock(n)) {
-            Some(c) if c.root != MULTI => self.rep.roots[c.root].clone(),
+            Some(c) if c.root != MULTI => self.rep.roots.get(c.root).cloned().unwrap_or_else(|| format!("?{}", c.root)),
             Some(_) => "multi".into(),
             None => "data".into(),
         }

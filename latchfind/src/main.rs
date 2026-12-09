@@ -142,6 +142,7 @@ fn main() {
         }
         warn_free_osc(h.free_oscillators_all().into_iter().map(|(_, l)| l).collect());
         latchfind::analysis::warn_capped();
+        latchfind::hier::warn_bad_roots();
         if ends_max > 0 {
             let mut per: Vec<(String, usize, Vec<String>)> = vec![];
             for (root, line) in h.clock_ends_all() {

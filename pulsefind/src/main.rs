@@ -287,6 +287,7 @@ fn run_hier(lib: &cdl::Library, t0: std::time::Instant, top: Option<&str>, cfg: 
         eprintln!("profile -> {p}");
     }
     latchfind::analysis::warn_capped();
+    latchfind::hier::warn_bad_roots();
     if st.hier.unconverged > 0 && !timing {
         eprintln!("[warn] {} level(s) did not converge (clock contexts still changing): latches and pulses there may be incomplete", st.hier.unconverged);
     }

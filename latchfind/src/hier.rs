@@ -332,6 +332,19 @@ pub struct HierStats {
 /// Keep a [`LevelRec`] per level (`--profile`), for runs started after it is set.
 pub static PROFILE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Root indices a level's result could not name (neither a root of its
+/// analysis nor one a child made): never expected, see [`warn_bad_roots`].
+pub static BAD_ROOT_REFS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// stderr: a warning when some root index could not be named (written as
+/// `?<index>`; the clocks and latches on it are kept, their root name is not).
+pub fn warn_bad_roots() {
+    let n = BAD_ROOT_REFS.load(std::sync::atomic::Ordering::Relaxed);
+    if n > 0 {
+        eprintln!("[warn] {n} clock root reference(s) could not be named (shown as \"?<index>\"): latches on them are kept, but their root is unknown; please report this");
+    }
+}
+
 /// Sizes and cost of one analyzed level (one master in one clock context),
 /// for `--profile`.
 #[derive(Debug, Default, Clone)]
@@ -884,12 +897,17 @@ impl Carry {
             let root = if *r == MULTI {
                 MULTI
             } else {
-                let name = &self.roots[*r];
-                match seeds.roots.iter().position(|x| x == name) {
-                    Some(x) => x,
+                match self.roots.get(*r) {
+                    Some(name) => match seeds.roots.iter().position(|x| x == name) {
+                        Some(x) => x,
+                        None => {
+                            seeds.roots.push(name.clone());
+                            seeds.roots.len() - 1
+                        }
+                    },
                     None => {
-                        seeds.roots.push(name.clone());
-                        seeds.roots.len() - 1
+                        BAD_ROOT_REFS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        MULTI
                     }
                 }
             };
@@ -2121,6 +2139,22 @@ impl<'a> Hier<'a> {
                 // the child's port values, in this level's roots; a `src`
                 // gated inside the child is named by its first output net here
                 let mut local_src: FxHashMap<u16, u32> = FxHashMap::default();
+                // a context `src` class of the child's output, as a net here (a
+                // class index the context does not have: the output net itself)
+                let ctx_src_of = |x: u16, p: u32, src_ref: &mut FxHashMap<u32, u32>| -> u32 {
+                    match (src_net_of.get(x as usize), src_of.get(x as usize)) {
+                        (Some(&q), Some(&s)) => {
+                            if q != p {
+                                src_ref.insert(p, q);
+                            }
+                            s
+                        }
+                        _ => {
+                            BAD_ROOT_REFS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            p
+                        }
+                    }
+                };
                 for (k, po) in self.results[r].outputs.clone() {
                     let Some(&(_, p)) = inst.ports.get(k as usize) else {
                         continue;
@@ -2140,17 +2174,19 @@ impl<'a> Hier<'a> {
                             PortOut::Clock { root, phase, dynamic, pre, src } => {
                                 let src = match src {
                                     SrcRef::Ungated => crate::analysis::UNGATED,
-                                    SrcRef::Ctx(x) => {
-                                        let q = src_net_of[x as usize];
-                                        if q != p {
-                                            src_ref.insert(p, q);
-                                        }
-                                        src_of[x as usize]
-                                    }
+                                    SrcRef::Ctx(x) => ctx_src_of(x, p, &mut src_ref),
                                     SrcRef::Local(x) => *local_src.entry(x).or_insert(p),
                                 };
                                 let ri = match root {
-                                    RootRef::Ctx(s) => slot_of[s as usize],
+                                    // a slot the context does not have (a bug): the
+                                    // clock is kept, with several (unknown) roots
+                                    RootRef::Ctx(s) => match slot_of.get(s as usize) {
+                                        Some(&x) => x,
+                                        None => {
+                                            BAD_ROOT_REFS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                            MULTI
+                                        }
+                                    },
                                     RootRef::Local(name) => {
                                         let full = format!("{}/{}", inst.path, name);
                                         if self.results[r].data_roots.contains(&name) {
@@ -2166,17 +2202,15 @@ impl<'a> Hier<'a> {
                                         }
                                     }
                                 };
-                                Out::Clock(ri, phase, dynamic, pre, src)
+                                if ri == MULTI {
+                                    Out::Multi(if src == crate::analysis::UNGATED { p } else { src })
+                                } else {
+                                    Out::Clock(ri, phase, dynamic, pre, src)
+                                }
                             }
                             PortOut::Multi { src } => Out::Multi(match src {
                                 SrcRef::Ungated => p,
-                                SrcRef::Ctx(x) => {
-                                    let q = src_net_of[x as usize];
-                                    if q != p {
-                                        src_ref.insert(p, q);
-                                    }
-                                    src_of[x as usize]
-                                }
+                                SrcRef::Ctx(x) => ctx_src_of(x, p, &mut src_ref),
                                 SrcRef::Local(x) => *local_src.entry(x).or_insert(p),
                             }),
                             PortOut::Reached => Out::Reached,
@@ -2398,8 +2432,7 @@ impl<'a> Hier<'a> {
                         // child root): by name, since `next` starts from the base
                         let ri = if ri < base.roots.len() {
                             ri
-                        } else {
-                            let name = &names[ri];
+                        } else if let Some(name) = names.get(ri) {
                             match next.roots.iter().position(|x| x == name) {
                                 Some(x) => x,
                                 None => {
@@ -2407,6 +2440,11 @@ impl<'a> Hier<'a> {
                                     next.roots.len() - 1
                                 }
                             }
+                        } else {
+                            // not a root of this level (a bug): kept as a clock
+                            // of several (unknown) roots
+                            BAD_ROOT_REFS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            MULTI
                         };
                         if !conv[bi].contains(&p) {
                             next.clocks.push((p, Clk { root: ri, phase, src: resolve_src(p, src) }));
@@ -2454,9 +2492,26 @@ impl<'a> Hier<'a> {
         let nm = |n: u32| -> Name { pool.borrow_mut().entry(n).or_insert_with(|| Name::from(f.name(n))).clone() };
         let nm_s = |n: u32| f.name(n).to_string();
         let pool_class: std::cell::RefCell<FxHashMap<String, Name>> = Default::default();
-        let rref = |r: usize| -> RootRef { if r < nslots { RootRef::Ctx(r as u16) } else { RootRef::Local(names.get(r).unwrap_or(&rep.roots[r]).clone()) } };
+        // `names` is the analysis' roots followed by the roots children made
+        // this round (see `children`), so a child's own root (a pulse it
+        // derived, `X3/GLITCH0`) has an index past `rep.roots`. A root index in
+        // neither (a bug) must not stop the run: it is named `?<index>` and
+        // counted, and the clock it carries is kept (a candidate, not a miss).
+        let rref = |r: usize| -> RootRef {
+            if r < nslots {
+                RootRef::Ctx(r as u16)
+            } else {
+                match names.get(r).or_else(|| rep.roots.get(r)) {
+                    Some(n) => RootRef::Local(n.clone()),
+                    None => {
+                        BAD_ROOT_REFS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        RootRef::Local(format!("?{r}"))
+                    }
+                }
+            }
+        };
         // a root index as recorded on a latch: MULTI (several roots) is no root
-        let rref_opt = |r: Option<usize>| r.filter(|&r| r != MULTI && (r < nslots || r < rep.roots.len())).map(rref);
+        let rref_opt = |r: Option<usize>| r.filter(|&r| r != MULTI).map(rref);
         let port_of: FxHashMap<u32, u16> = f.top_ports.iter().enumerate().map(|(k, &n)| (n, k as u16)).collect();
         // readers of a net at this level: outputs of CCCs here, reach pairs of closed children
         // (a net nobody reads is no output, as in a flat run)
