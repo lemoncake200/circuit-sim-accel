@@ -687,7 +687,12 @@ pub fn analyze_structured(ckt: &Circuit, st: &Structure, seeds: &Seeds, derived:
         });
         applied = next;
         if !grew {
+            // roots made on the way (a black box output, `opaque_clock_sources`)
+            // stay: their nets are pinned, nothing else gives them a clock
+            let made: Vec<(u32, Clk)> =
+                rep.pinned.iter().filter(|n| !base_clocks.contains_key(n)).filter_map(|&n| rep.clocks.get(&n).map(|c| (n, *c))).collect();
             rep.clocks = base_clocks.clone();
+            rep.clocks.extend(made);
             rep.dynamic = base_dynamic.clone();
             rep.by_chan.clear();
             src_by.clear();
