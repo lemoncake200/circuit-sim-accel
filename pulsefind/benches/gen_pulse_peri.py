@@ -5,7 +5,7 @@ Unlike gen_chip.py / gen_stress.py (a few hundred pulse roots), most clock
 branches here end in a pulse generator, as in a command / datapath block:
 
 - PBLK<k> (k = 0..variants-1): a clock spine of buffer cells; on each branch an
-  inline chop pulse (odd inverter chain + NAND with an enable) that drives the
+  inline chop pulse (odd inverter chain + NAND) that drives the
   ctrl of `--lat` TG latches; every `--chain`-th pulse is chopped again (a pulse
   made from a pulse); every `--atd`-th branch has an address-transition pulse
   made from a data input (delay chain + XOR) gating a latch; plus random data
@@ -97,7 +97,7 @@ def blk(k):
         for d in range(nd):
             L(f"XD{p}_{d} {prev} d{p}_{d} VDD VSS DINV")
             prev = f"d{p}_{d}"
-        L(f"XN{p} b{p} {prev} pb{p} EN VDD VSS NAND3") if False else L(f"XN{p} b{p} {prev} pb{p} VDD VSS NAND2")
+        L(f"XN{p} b{p} {prev} pb{p} VDD VSS NAND2")
         L(f"XP{p} pb{p} pp{p} VDD VSS INV")
         ctrl, ctrlb = f"pp{p}", f"pb{p}"
         if p % a.chain == 0:
