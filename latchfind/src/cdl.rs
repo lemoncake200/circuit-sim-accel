@@ -103,6 +103,9 @@ pub struct Flat {
     pub std_cells: Vec<(String, String, String)>,
     /// Names of nets merged away by `Rt` shorts -> the surviving net id.
     pub aliases: FxHashMap<String, u32>,
+    /// A cell analyzed alone below the run's top (`--hier`): its ports join
+    /// nets of the parent, so a black box inside may be what drives one.
+    pub sub_level: bool,
 }
 
 /// Answer of the `flatten_with` predicate for one instance.
@@ -1400,6 +1403,7 @@ impl Library {
         for ((a, b), n) in case_fixed {
             self.warnings.push(format!("master {a} is not defined; using {b} (same name in another case) for {n} instance(s)"));
         }
+        self.warn_net_case();
         // undefined masters are reported after the rules are applied (see
         // `Library::undefined_masters`, `undefined_report`); the tools stop on
         // them unless told to read them as black boxes
@@ -2904,6 +2908,278 @@ fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
         }
     });
     slots.into_iter().map(|m| m.into_inner().unwrap().expect("every item mapped")).collect()
+}
+
+/// Name form for lenient lookup: case does not matter (LVS names), and `[n]`
+/// is the bus bit `<n>`.
+fn loose(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '[' => '<',
+            ']' => '>',
+            c => c.to_ascii_uppercase(),
+        })
+        .collect()
+}
+
+/// `want` among `names`: the exact name, else the one name equal to it in
+/// [`loose`] form. Err(list) when several are equal in loose form.
+fn pick<'a, I: IntoIterator<Item = &'a str>>(names: I, want: &str) -> Result<Option<&'a str>, Vec<&'a str>> {
+    let lw = loose(want);
+    let mut cands: Vec<&str> = vec![];
+    for n in names {
+        if n == want {
+            return Ok(Some(n));
+        }
+        if loose(n) == lw && !cands.contains(&n) {
+            cands.push(n);
+        }
+    }
+    match cands.len() {
+        0 => Ok(None),
+        1 => Ok(Some(cands[0])),
+        _ => Err(cands),
+    }
+}
+
+/// A `--clock` value resolved by [`Library::resolve_clocks`].
+#[derive(Debug, Clone, Default)]
+pub struct ClockNames {
+    /// The specs to pass on, in the names the netlist uses (`A:B` pairs kept).
+    pub specs: Vec<String>,
+    /// What was read differently from how it was typed (for stderr).
+    pub notes: Vec<String>,
+}
+
+impl Library {
+    /// The `--top` cell by name: exact, else the one cell whose name differs
+    /// only in case. Err with a short list of close names when none or several.
+    pub fn resolve_top(&self, top: Option<&str>) -> Result<Option<String>, String> {
+        let Some(t) = top else { return Ok(None) };
+        let t = t.trim();
+        if self.subckts.contains_key(t) {
+            return Ok(Some(t.to_string()));
+        }
+        match pick(self.order.iter().map(String::as_str), t) {
+            Ok(Some(n)) => Ok(Some(n.to_string())),
+            Ok(None) => {
+                let lt = loose(t);
+                let near: Vec<&str> = self.order.iter().map(String::as_str).filter(|n| loose(n).contains(&lt)).take(5).collect();
+                let hint = if near.is_empty() { String::new() } else { format!(" (cells with that in their name: {})", near.join(" ")) };
+                Err(format!("top {t} not found: no .SUBCKT of that name{hint}"))
+            }
+            Err(c) => Err(format!("top {t} is ambiguous: cells {} differ only in case", c.join(" "))),
+        }
+    }
+
+    /// Warn about nets of one cell whose names differ only in case (`CK` and
+    /// `ck`): SPICE reads them as one net, this tool (like Virtuoso) as two.
+    /// Only cells with a lower-case letter in a net name are looked at.
+    fn warn_net_case(&mut self) {
+        let (mut cells, mut total, mut ex) = (0usize, 0usize, String::new());
+        for o in self.order.iter().map(|o| Some(o.as_str())).chain(std::iter::once(None)) {
+            let nets = self.cell_nets(o);
+            if !nets.iter().any(|n| n.bytes().any(|b| b.is_ascii_lowercase())) {
+                continue;
+            }
+            let mut up: HashMap<String, &str> = HashMap::new();
+            let mut here = 0;
+            for n in nets {
+                if let Some(other) = up.insert(n.to_ascii_uppercase(), n) {
+                    here += 1;
+                    if ex.is_empty() {
+                        ex = format!("{other} / {n} in {}", o.unwrap_or("(top)"));
+                    }
+                }
+            }
+            if here > 0 {
+                cells += 1;
+                total += here;
+            }
+        }
+        if total > 0 {
+            self.warnings.push(format!(
+                "{total} net name(s) in {cells} cell(s) differ from another net of the same cell only in case (read as different nets, as Virtuoso does; SPICE would join them), e.g. {ex}"
+            ));
+        }
+    }
+
+    /// The elements of the cell `top` (or the top-level lines).
+    fn cell_elems(&self, cell: Option<&str>) -> (&[Name], &[Elem]) {
+        match cell.and_then(|c| self.subckts.get(c)) {
+            Some(s) => (&s.ports, &s.elems),
+            None => (&[], &self.top_elems),
+        }
+    }
+
+    /// Every net name used in a cell (ports, element nodes, strap ends).
+    fn cell_nets(&self, cell: Option<&str>) -> Vec<&str> {
+        let (ports, elems) = self.cell_elems(cell);
+        let mut v: Vec<&str> = ports.iter().map(|p| &**p).collect();
+        for e in elems {
+            match e {
+                Elem::Dev { nodes, .. } | Elem::Inst { nodes, .. } => v.extend(nodes.iter().map(|n| &**n)),
+                Elem::Strap { a, b, .. } => {
+                    v.push(a);
+                    v.push(b);
+                }
+            }
+        }
+        v.extend(self.globals.iter().map(String::as_str));
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// One net name as typed (`NET`, `XB/XC/NET`, a leading `/`, any case,
+    /// `[n]` for `<n>`) -> the name the tools use: the instance path to the
+    /// highest cell the net reaches (a port goes up to the net it is joined
+    /// to outside) and the net's name there, so `XB/CK` is `CK` when `CK` is
+    /// a port of `XB` joined to `CK` above. Errors say what was not found
+    /// and, for a net found only inside cells, the instance path to give.
+    pub fn resolve_net(&self, top: Option<&str>, typed: &str) -> Result<String, String> {
+        let name = typed.trim().trim_start_matches('/');
+        if name.is_empty() {
+            return Err(format!("empty net name in --clock {typed:?}"));
+        }
+        let top = self.top_choice(top)?;
+        let mut cell: Option<String> = top.clone();
+        // (instance name, the nodes of its line) from the top down
+        let mut path: Vec<(String, Vec<Name>)> = vec![];
+        let segs: Vec<&str> = name.split('/').collect();
+        let (last, insts) = segs.split_last().unwrap();
+        for (k, seg) in insts.iter().enumerate() {
+            let (_, elems) = self.cell_elems(cell.as_deref());
+            let found = pick(elems.iter().filter_map(|e| if let Elem::Inst { name, .. } = e { Some(&**name) } else { None }), seg);
+            let iname = match found {
+                Ok(Some(n)) => n.to_string(),
+                Ok(None) => {
+                    let at = if k == 0 { format!("the top cell {}", top.as_deref().unwrap_or("(top-level lines)")) } else { format!("{} ({})", insts[..k].join("/"), cell.as_deref().unwrap_or("")) };
+                    return Err(format!("--clock {typed}: no instance {seg} in {at}"));
+                }
+                Err(c) => return Err(format!("--clock {typed}: instances {} differ only in case", c.join(" "))),
+            };
+            let Some(Elem::Inst { nodes, master, .. }) = elems.iter().find(|e| matches!(e, Elem::Inst { name, .. } if **name == *iname)) else { unreachable!() };
+            match self.subckts.get(&**master) {
+                Some(m) if m.ports.len() == nodes.len() => {}
+                _ => return Err(format!("--clock {typed}: {iname} ({master}) is not a defined cell with matching pins (read as a black box): give a net outside it")),
+            }
+            path.push((iname, nodes.clone()));
+            cell = Some(master.to_string());
+        }
+        let nets = self.cell_nets(cell.as_deref());
+        let mut net = match pick(nets.iter().copied(), last) {
+            Ok(Some(n)) => n.to_string(),
+            Ok(None) => return Err(self.net_not_found(top.as_deref(), typed, last, &path, cell.as_deref())),
+            Err(c) => return Err(format!("--clock {typed}: nets {} differ only in case", c.join(" "))),
+        };
+        if self.is_global(&net) {
+            return Ok(net);
+        }
+        // a port of the cell is the net it is joined to one level up
+        while let Some((_, nodes)) = path.last() {
+            let (ports, _) = self.cell_elems(cell.as_deref());
+            let Some(k) = ports.iter().position(|p| **p == *net) else { break };
+            net = nodes[k].to_string();
+            path.pop();
+            cell = if path.is_empty() {
+                top.clone()
+            } else {
+                // the master of the instance now last on the path
+                let mut c = top.clone();
+                for (iname, _) in &path {
+                    let (_, elems) = self.cell_elems(c.as_deref());
+                    c = elems.iter().find_map(|e| if let Elem::Inst { name, master, .. } = e { (**name == **iname).then(|| master.to_string()) } else { None });
+                }
+                c
+            };
+            if self.is_global(&net) {
+                return Ok(net);
+            }
+        }
+        let mut out: Vec<&str> = path.iter().map(|(i, _)| i.as_str()).collect();
+        out.push(&net);
+        Ok(out.join("/"))
+    }
+
+    fn net_not_found(&self, top: Option<&str>, typed: &str, last: &str, path: &[(String, Vec<Name>)], cell: Option<&str>) -> String {
+        let at = if path.is_empty() {
+            format!("the top cell {}", top.unwrap_or("(top-level lines)"))
+        } else {
+            format!("{} ({})", path.iter().map(|(i, _)| i.as_str()).collect::<Vec<_>>().join("/"), cell.unwrap_or(""))
+        };
+        // the same name inside cells below: the instance paths to give
+        let lw = loose(last);
+        let mut hits: Vec<String> = vec![];
+        let mut total = 0usize;
+        let mut seen: std::collections::HashSet<String> = Default::default();
+        let mut q: std::collections::VecDeque<(Option<String>, String)> = Default::default();
+        q.push_back((cell.map(str::to_string), path.iter().map(|(i, _)| format!("{i}/")).collect()));
+        while let Some((c, pre)) = q.pop_front() {
+            let (_, elems) = self.cell_elems(c.as_deref());
+            for e in elems {
+                let Elem::Inst { name, master, nodes, .. } = e else { continue };
+                let Some(m) = self.subckts.get(&**master) else { continue };
+                if m.ports.len() != nodes.len() {
+                    continue;
+                }
+                let ipath = format!("{pre}{name}/");
+                if seen.insert(master.to_string()) {
+                    // nets made inside (not ports: those are named above)
+                    if let Some(n) = self.cell_nets(Some(master)).into_iter().find(|n| loose(n) == lw && !m.ports.iter().any(|p| **p == **n)) {
+                        total += 1;
+                        if hits.len() < 3 {
+                            hits.push(format!("{ipath}{n}"));
+                        }
+                    }
+                    q.push_back((Some(master.to_string()), ipath));
+                }
+            }
+        }
+        let hint = if hits.is_empty() {
+            String::new()
+        } else {
+            let more = if total > hits.len() { format!(" ({total} cells have one)") } else { String::new() };
+            format!("; a net of that name is inside cells below, give its instance path, e.g. --clock {}{more}", hits.join(" or --clock "))
+        };
+        format!("clock net {typed} not found: no net {last} in {at}{hint}")
+    }
+
+    /// Every `--clock` value checked and put in the netlist's names (see
+    /// [`Library::resolve_net`]): one net, or a differential pair `T:C` of
+    /// two different nets. A supply net is refused (`supply` rule: power,
+    /// never a clock).
+    pub fn resolve_clocks(&self, top: Option<&str>, cfg: &Config, specs: &[String]) -> Result<ClockNames, String> {
+        let mut out = ClockNames::default();
+        for spec in specs {
+            let legs: Vec<&str> = spec.split(':').collect();
+            if legs.len() > 2 || legs.iter().any(|l| l.trim().is_empty()) {
+                return Err(format!("--clock {spec:?}: give one net (CK) or a differential pair of two nets (CK_T:CK_C)"));
+            }
+            let mut got = vec![];
+            for leg in &legs {
+                let n = self.resolve_net(top, leg)?;
+                let last = n.rsplit('/').next().unwrap_or(&n);
+                if cfg.is_supply(last) {
+                    return Err(format!("--clock {leg}: {n} is a supply net (supply rule in the rules file), never a clock"));
+                }
+                if n != leg.trim() {
+                    out.notes.push(format!("--clock {}: read as {n}", leg.trim()));
+                }
+                got.push(n);
+            }
+            if got.len() == 2 && got[0] == got[1] {
+                return Err(format!("--clock {spec}: both legs are the same net {}", got[0]));
+            }
+            let s = got.join(":");
+            if out.specs.contains(&s) {
+                out.notes.push(format!("--clock {spec}: given more than once, used once"));
+                continue;
+            }
+            out.specs.push(s);
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]

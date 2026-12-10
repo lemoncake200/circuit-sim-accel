@@ -53,7 +53,7 @@ jobs:
       - run: ci/crates.sh backend
       - name: Issue text checker (tools/leakcheck.py)
         run: python3 tools/test_leakcheck.py
-      - name: Synthetic DDR3 chip (small), latchfind / pulsefind against its truth file
+      - name: Synthetic DDR3 chip (small), latchfind / pulsefind against its truth file and usage matrix
         run: |
           d=$(mktemp -d)
           python3 latchfind/benches/gen_ddr3.py --out $d/c --rows 64 --mat-bl 16 --mat-wl 64
@@ -62,6 +62,9 @@ jobs:
           pulsefind/target/debug/pulsefind $d/c.cdl --config $d/c.rules --top CHIP \
             --clock CK_T:CK_C --clock DQS_T:DQS_C --hier > $d/p.jsonl
           python3 latchfind/benches/check_truth.py $d/c.truth.json --latches $d/c.jsonl --pulses $d/p.jsonl --strict
+          # the same chip given the way users give it (names, files, black boxes, mistakes)
+          python3 latchfind/benches/usage_matrix.py $d/c --latchfind latchfind/target/debug/latchfind \
+            --pulsefind pulsefind/target/debug/pulsefind
       - name: SKILL static checks, Virtuoso flow scripts (no Virtuoso)
         run: skillview/tests/flow.sh target/debug
 

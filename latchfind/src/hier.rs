@@ -54,6 +54,11 @@ pub const OPEN_LIMIT: u64 = crate::cone::SMALL_SUBTREE;
 pub const LOOP_OPEN_LIMIT: u64 = 1 << 16;
 /// Steps searched from a clocked net for [`OpenSmall::Reconvergent`].
 pub const RECONV_DEPTH: usize = 48;
+/// Expansions of one level for [`OpenSmall::Reconvergent`] before the small
+/// children a clock reaches are opened at once (see `wanted_opens`).
+pub const HOOK_WAVES: usize = 2;
+/// Devices of a level up to which that is done (beyond, one wave at a time).
+pub const REACHED_OPEN_LIMIT: u64 = 1_000_000;
 /// Rounds of the per-level fixpoint (child outputs seeded back).
 const MAX_ROUNDS: usize = 64;
 
@@ -1202,6 +1207,8 @@ impl<'a> Hier<'a> {
                     Open::Yes
                 }
             }, port_sup)?;
+            let mut flat = flat;
+            flat.sub_level = self.depth > 1;
             flattens += 1;
             lap(&mut ph, 0, &mut tp);
             self.stats.max_devices = self.stats.max_devices.max(flat.devices.len());
@@ -1286,6 +1293,11 @@ impl<'a> Hier<'a> {
             // last one) is a cycle, which more rounds only repeat
             let mut seen_states: Vec<u64> = vec![];
             let mut unconv = false;
+            let defer_hook = self.hook.is_some_and(|h| h.open_small() == OpenSmall::Reconvergent);
+            // the hook's expansions were checked on this round's analysis
+            let mut hook_checked;
+            // the closed children have passed their outputs on in this flatten
+            let mut children_ran = false;
             let (rep, boxes) = loop {
                 let rep = analyze_structured(&ckt, &st, &lv.seeds, &derived, &mut self.sim);
                 lap(&mut ph, 2, &mut tp);
@@ -1293,8 +1305,31 @@ impl<'a> Hier<'a> {
                 // reached (not on phases or roots): a round that changed neither
                 // wants what the last one did, which opened nothing new
                 let ok = opens_key(&rep);
-                let opens = if last_opens == Some(ok) { vec![] } else { self.wanted_opens(&ckt, &rep, &ctrl) };
-                last_opens = Some(ok);
+                // The hook's expansions (small cells on reconvergent clock
+                // paths) are decided once the closed children have passed
+                // their outputs on (after the first `children` call of this
+                // flatten, or when the level settles): a clock leaves a closed flop cell
+                // only through its result, so deciding on the first analysis
+                // opens a pipeline of such cells one stage per flatten (a full
+                // re-flatten and analysis of the level each).
+                // Past [`HOOK_WAVES`] the analysis' own expansions wait too
+                // (a flop cell whose input a clocked cell just opened drives
+                // is wanted by them, one stage per flatten as well), and the
+                // expansions are wide (see `wanted_opens`).
+                let defer = defer_hook && !children_ran;
+                let opens = if defer && flattens > HOOK_WAVES {
+                    vec![]
+                } else if defer {
+                    self.wanted_opens(&ckt, &rep, &ctrl, false, flattens)
+                } else if last_opens == Some(ok) {
+                    vec![]
+                } else {
+                    self.wanted_opens(&ckt, &rep, &ctrl, true, flattens)
+                };
+                if !defer {
+                    last_opens = Some(ok);
+                }
+                hook_checked = !defer;
                 lap(&mut ph, 3, &mut tp);
                 if !opens.is_empty() {
                     let before = open.len();
@@ -1339,6 +1374,7 @@ impl<'a> Hier<'a> {
                     }
                 }
                 let (next, boxes, org, names) = self.children(&ckt, &rep, &b, &og, &sedges, &mut data_roots, &own_data, &ctrl)?;
+                children_ran = true;
                 // own time only: the children's levels add theirs themselves
                 ph[4] += tp.elapsed().as_secs_f64() - (self.nested - nested);
                 tp = std::time::Instant::now();
@@ -1357,6 +1393,20 @@ impl<'a> Hier<'a> {
                     round_diag(name, rounds + 1, &ckt, &lv.seeds, &next);
                 }
                 if next == lv.seeds || rounds >= MAX_ROUNDS || cycle {
+                    if !hook_checked {
+                        // settled in the first round: the deferred expansions
+                        let opens = self.wanted_opens(&ckt, &rep, &ctrl, true, flattens);
+                        last_opens = Some(ok);
+                        let before = open.len();
+                        for i in opens {
+                            open.insert(ckt.flat.instances[i].path.clone());
+                        }
+                        if open.len() > before {
+                            self.stats.opened += open.len() - before;
+                            carry = Carry::save(&ckt, &b, &lv.seeds, &origin, &open);
+                            break (rep, None);
+                        }
+                    }
                     if let (Some(h), false) = (self.hook, hooked) {
                         let d = hook_derive(h, master, &ckt, &st, &lv.seeds, &derived, &rep, &data_roots, &ctrl, &mut self.sim);
                         lap(&mut ph, 6, &mut tp);
@@ -1569,7 +1619,7 @@ impl<'a> Hier<'a> {
 
     /// Closed children to expand into this level: small ones that a clocked
     /// channel-connected component or a clock-touched loop crosses into.
-    fn wanted_opens(&self, ckt: &Circuit, rep: &Report, ctrl: &[bool]) -> Vec<usize> {
+    fn wanted_opens(&self, ckt: &Circuit, rep: &Report, ctrl: &[bool], hook_part: bool, wave: usize) -> Vec<usize> {
         let f = &ckt.flat;
         let nn = f.net_names.len();
         let sup = &f.is_supply;
@@ -1823,7 +1873,7 @@ impl<'a> Hier<'a> {
             }
         }
         let to_ctrl = |n: u32| ctrl.get(n as usize).copied().unwrap_or(true);
-        let open_small = self.hook.map(|h| h.open_small()).unwrap_or(OpenSmall::No);
+        let open_small = if hook_part { self.hook.map(|h| h.open_small()).unwrap_or(OpenSmall::No) } else { OpenSmall::No };
         // loops through closed children that no clock touches, on a net from
         // which a latch control is reached: a free-running ring (timer, pump
         // oscillator) is a clock source only the hook's search sees, once the
@@ -1845,6 +1895,28 @@ impl<'a> Hier<'a> {
         }
         match open_small {
             OpenSmall::No => {}
+            // a level that keeps asking for more after [`HOOK_WAVES`]
+            // expansions: each one exposed new clocks (a pulse or a flop
+            // output in a cell just opened) that reach further cells, one
+            // stage per re-flatten of the whole level. Open the small
+            // children a clock reaches at once instead, while the level stays
+            // under [`REACHED_OPEN_LIMIT`] devices (a flat run has them all).
+            OpenSmall::Reconvergent if wave > HOOK_WAVES && {
+                let add: u64 = f
+                    .closed
+                    .iter()
+                    .filter(|&&i| small(i) && f.instances[i].ports.iter().any(|&(_, p)| !sup[p as usize] && (clocked(p) || rep.reach_top[p as usize]) && to_ctrl(p)))
+                    .map(|&i| self.sizes.get(&f.instances[i].master).copied().unwrap_or(0))
+                    .sum();
+                f.devices.len() as u64 + add <= REACHED_OPEN_LIMIT
+            } =>
+            {
+                for (bi, &i) in f.closed.iter().enumerate() {
+                    if !want[bi] && small(i) && f.instances[i].ports.iter().any(|&(_, p)| !sup[p as usize] && (clocked(p) || rep.reach_top[p as usize]) && to_ctrl(p)) {
+                        want[bi] = true;
+                    }
+                }
+            }
             // with `ctrl` (the hook looks only at what can control a latch): only
             // children on nets that reach a latch control
             OpenSmall::Reconvergent => {
@@ -3121,7 +3193,9 @@ impl<'a> Hier<'a> {
     /// Where clocks stop without reaching a latch, over the instance tree, once
     /// per analyzed (master, context) at the first instance found: (root name,
     /// one-line description with full names). See [`crate::analysis::clock_ends`].
-    pub fn clock_ends_all(&self) -> Vec<(String, String)> {
+    /// (root, line, gate device: the first device of the gates that stop it,
+    /// when that is the reason).
+    pub fn clock_ends_all(&self) -> Vec<(String, String, Option<String>)> {
         let mut out = vec![];
         let mut seen: FxHashSet<usize> = FxHashSet::default();
         let mut st = vec![(self.top, String::new(), self.top_roots.clone())];
@@ -3140,7 +3214,8 @@ impl<'a> Hier<'a> {
                 let rn = rr.as_ref().map(root).unwrap_or_else(|| "(several roots)".to_string());
                 let full = if self.lib.is_global(net) { net.to_string() } else { format!("{prefix}{net}") };
                 let at = if r.master.is_empty() { String::new() } else { format!(" [in {}]", r.master) };
-                out.push((rn, format!("{}{at}", info.prefixed(&prefix).line(&full, *depth))));
+                let info = info.prefixed(&prefix);
+                out.push((rn, format!("{}{at}", info.line(&full, *depth)), info.gate().map(str::to_string)));
             }
             for b in r.boxes.iter().rev() {
                 let croots: Vec<String> = b.roots.iter().map(root).collect();

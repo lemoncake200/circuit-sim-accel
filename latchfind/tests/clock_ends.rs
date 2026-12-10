@@ -59,7 +59,7 @@ fn run(net: &str, rules: &str) -> ((usize, Vec<String>), (usize, Vec<String>)) {
     let h = Hier::run(&lib, Some("TOP"), &cfg, &clocks, &mut cache, &mut ConeState::default(), false, false).unwrap();
     let mut buf = vec![];
     let hier_n = h.write_latches(&mut buf).unwrap();
-    let hier_e: Vec<String> = h.clock_ends_all().into_iter().map(|(r, l)| format!("{r}: {l}")).collect();
+    let hier_e: Vec<String> = h.clock_ends_all().into_iter().map(|(r, l, _)| format!("{r}: {l}")).collect();
     ((flat_n, flat_e), (hier_n, hier_e))
 }
 

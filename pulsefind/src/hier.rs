@@ -200,6 +200,10 @@ pub struct RunStats {
     pub profile: Vec<u8>,
     /// Supplies of unknown level a result depends on (`latchfind::rails`).
     pub rails: latchfind::rails::Asks,
+    /// Where clocks stop without reaching a latch (`latchfind::diag`).
+    pub ends: Vec<latchfind::diag::End>,
+    /// Large cells a clocked structure crosses into, kept closed.
+    pub notes: Vec<(String, String, &'static str)>,
 }
 
 /// Run the hierarchical analysis and write JSONL: one `root` record per TOP clock,
@@ -248,7 +252,7 @@ pub fn run(
     if h.profile {
         h.write_profile(&mut profile).map_err(io)?;
     }
-    let st = RunStats { latches, roots_shown: shown, root_instances: roots.len(), hier: h.stats.clone(), data_used, data_limited, profile, rails: h.rail_asks() };
+    let st = RunStats { latches, roots_shown: shown, root_instances: roots.len(), hier: h.stats.clone(), data_used, data_limited, profile, rails: h.rail_asks(), ends: latchfind::diag::hier_ends(&h), notes: h.boundary_notes_all() };
     // skip freeing per-cell results of a big run
     std::mem::forget(h);
     Ok(st)

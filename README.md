@@ -79,6 +79,8 @@ N="cells.cdl pipeline.cdl --top TOP --config rules.cfg"
 
 ### 2. 이름 규칙 파일 (`--config` / `--rules`)
 
+규칙의 regex는 **대소문자를 가리지 않습니다** (`V.*`는 `vdd`에도 맞음). 파일 앞의 UTF-8 BOM, CRLF 줄 끝, tab은 그대로 읽습니다.
+
 이름을 해석하는 유일한 곳입니다. 값은 전체 일치 regex이고 같은 키를 반복하면 누적됩니다 (glob `SG_INV*`는 `SG_INV.*`로 씀).
 
 ```
@@ -108,7 +110,10 @@ rail_low  = VBBN                   # 둘 다 맞으면 값 모름
     합성 DDR3 64 Mb(`--rx-tail bias`): 처음 `VBN` 1개(CK / DQS 수신기 tail) → `rail_high = VBN` 후 `VREFDQ`(DQ 입력
     수신기, 출력 serializer 때문에 DQ pad가 clock-like) / `XPERI/XZQ/VZQREF`(ZQ 비교기 latch) → 셋 다 주면 질문 없음.
     전에는 칩 전체에서 값 모름인 supply 16개를 모두 나열했습니다.
-- `blackbox`: 내용을 보지 않고 port끼리 도달 관계만 남깁니다. amsplan의 영역 탐색도 여기서 멈춥니다.
+- `blackbox`: 내용을 보지 않고 port끼리 도달 관계만 남깁니다. amsplan의 영역 탐색도 여기서 멈춥니다. clock이 들어가는
+  black box의 port 중 그 층에서 구동하는 것이 없는 net은 `BBOX_<net>` root가 되고 그 뒤 latch는 `blackbox_clock` 저신뢰 후보입니다.
+  "구동"은 supply까지 MOS channel(직렬 stack 포함)이나 저항으로 이어지는 것만 셉니다: flop의 D처럼 pass gate가 읽기만 하는 net,
+  `--hier`에서 cell의 port인 net도 root가 됩니다 (2026-12-08 전에는 둘 다 root가 안 되어 그 뒤 latch를 놓침).
 - `cell 이름 = ...`: 정의가 없거나 믿을 수 없는 cell이 무엇인지 사용자가 직접 씁니다. 도구가 정해 둔 모양은 없고 셋 중 하나입니다
   (2026-12-05 사용자 결정).
   - boolean 식 `(P1 P2 ..) OUT = 식; OUT2 = 식`: 괄호 안에 instance 줄 순서대로 pin을 모두 쓰고(개수가 줄과 같아야 함) 출력마다 식을 씁니다.
@@ -150,14 +155,14 @@ latchfind $N --clock CK --latches latches.jsonl --hier --cache chip.cache --timi
 
 | 옵션 | 뜻 |
 | --- | --- |
-| `--clock NET` | TOP clock net (반복 가능). `CK_t:CK_c`는 차동 쌍 (root 하나, `CK_c`는 반전). cell 안의 net은 instance 경로로 (`XB/XC/SCK`, 2026-12-08부터 `--hier`도): analog buffer 뒤처럼 TOP에서 이을 수 없는 clock을 그 instance에서만 root로 둠. `--hier`는 그 경로의 instance를 TOP 층에서 펼침 (같은 master의 다른 instance는 그대로) |
+| `--clock NET` | TOP clock net (반복 가능). `CK_t:CK_c`는 차동 쌍 (root 하나, `CK_c`는 반전). cell 안의 net은 instance 경로로 (`XB/XC/SCK`, 2026-12-08부터 `--hier`도): analog buffer 뒤처럼 TOP에서 이을 수 없는 clock을 그 instance에서만 root로 둠. `--hier`는 그 경로의 instance를 TOP 층에서 펼침 (같은 master의 다른 instance는 그대로). 이름 읽기는 아래 "이름 입력" |
 | `--check` / `--allow-undefined` | 정의 없는 cell 목록만 출력 / black box로 읽고 계속 (위) |
 | `--latches FILE` | clock되는 latch마다 한 줄: `ctrl`(net, root, inverted), `data`, `storage`, `out`, `class`, `transparent_when`, `review` |
 | `--all` | clock 없는 bistable(SR latch)도 `--latches`에 포함 |
 | `--report` | loop / clock 리포트 (`--latches`가 없으면 기본). loop마다 parity와 `PASS`(clock이 입력으로만 지나감) / `UNDECIDED`(R8) / `DIVIDER` / `OSC` |
 | `--clock-ends N` | root마다 clock이 latch에 닿지 못하고 멈춘 net을 stderr `[clock-end]`로 출력 (가까운 것부터 N개, 기본 5, 0 = 끔). 이유: 정의 안 된 / 연결이 맞지 않는 cell(`unresolved`), black box, 읽는 소자 없음, 읽는 gate 출력이 clock-like 아님. 어느 cell이 clock tree를 끊는지 볼 때 씀. `--hier`는 (master, 문맥)마다 한 번 |
 | `--hier` | subckt마다 자기 층만 만들어 clock 문맥별로 한 번 분석하고 instance마다 재사용. 펼치지 않아도 port를 통해 graph는 이어짐. **full chip 권장**. 시험 netlist와 red-team 사례 전부에서 full flatten과 같은 결과 |
-| `--cone` | clock이 닿는 instance만 펼침. 반복 블록 안까지 clock이 들어가면 거의 전부 펼쳐 메모리가 큼 (MOS 수억 개 규모에서 수십~100 GB 이상). `--hier`를 쓰세요 |
+| `--cone` | (옛 방식, 비교용) clock이 닿는 instance만 펼침. 반복 블록 안까지 clock이 들어가면 거의 전부 펼쳐 메모리가 큼 (MOS 수억 개 규모에서 수십~100 GB 이상). 합성 DDR3에서 FIFO pointer로 clock되는 latch를 놓침 (`--hier`와 flat은 찾음). `--hier`를 쓰세요 |
 | `--cache FILE` | CCC 진리표 cache, 바뀐 cell만 다시 계산. `--hier` / `--cone`이면 `FILE.cone`에 cell 요약도 저장 |
 | `--timing` | 단계별 시간, RSS, 진행 줄(`[summary]`, `[hier]`, `[cone]`, `[cache]`, `[sim]`)을 stderr에. `--hier`는 끝에 `[hier] steps:`, loop 시뮬레이션 시간과 캐시 적중(`[sim]`), latch core 찾기 시간(`[cores]`), 자기 시간이 긴 계층 12개 (이슈에 첨부) |
 | `--profile FILE` | `--hier`의 cell별 크기와 비용을 이름 없이 JSON 줄로 ([latchfind/README.md](latchfind/README.md#--profile-file-실제-netlist-모양을-숫자로-받아오기)) |
@@ -174,6 +179,23 @@ netlist 문법은 [latchfind/README.md](latchfind/README.md#netlist-문법)에 �
 ```
 
 `review`가 비어 있지 않으면 사람이 확인할 latch입니다 ([review 코드](#review-코드-저신뢰-후보)).
+
+**이름 입력** (`--clock`, `--top`; latchfind / pulsefind / skillview / amsplan 모두 같음)
+
+- 대소문자는 상관없습니다 (`--top chip`, `--clock ck_t`). 정확히 같은 이름이 먼저이고, 대소문자만 다른 이름이 하나뿐이면 그것으로 읽습니다.
+- `DQ[3]`은 `DQ<3>`으로, 앞의 `/`(`/XPERI/ICLK`)는 빼고 읽습니다.
+- instance 경로가 cell의 port에서 끝나면 그 port가 위에서 이어진 net입니다 (`XPERI/CK_T` = TOP의 `CK_T`).
+- 다르게 읽은 것은 stderr `[clock] --clock ck_t: read as CK_T`, `[top] ...`로 알립니다.
+- 다음은 분석 전에 멈추고 이유를 출력합니다 (종료 코드 2, panic 없음): 없는 net / instance, supply net(`supply` 규칙), `CK:`처럼 빈 쪽,
+  `CK:CK`처럼 같은 net 쌍. TOP에 없고 cell 안에만 있는 이름이면 줄 경로를 예로 보여 줍니다
+  (`give its instance path, e.g. --clock XPERI/XCLK/NET7`).
+- 차동 clock의 두 쪽을 `--clock CK_T --clock CK_C`처럼 따로 주면 서로 다른 root라 한 번에 하나씩만 움직이고, 차동 수신기는 그것을
+  통과시키지 않아 그 뒤 latch를 거의 다 놓칩니다 (합성 DDR3: 2,792개 → 417개). 두 root가 같은 gate에서 멈추면
+  `[clock] hint: ... give them as one --clock CK_T:CK_C`를 출력합니다. 판정은 바꾸지 않습니다.
+- `--clock`이 없으면 `[clock] warning: no --clock given`을 출력합니다 (`--all`이면 생략).
+- 값이 빠진 옵션(`--latches`로 끝남), 모르는 옵션(`--bogus`), 읽을 수 없는 rules / netlist 파일, rules 오류도 panic 없이 한 줄
+  메시지와 종료 코드 1입니다.
+- netlist 한 cell 안에 대소문자만 다른 net 이름(`CK`와 `ck`)이 있으면 경고합니다 (Virtuoso처럼 다른 net으로 읽음, SPICE는 하나로 봄).
 
 ### 4. pulsefind: pulse로 제어되는 latch까지
 
@@ -193,6 +215,7 @@ pulsefind $N --clock CK --clock WCK --hier --timing > pulses.jsonl   # full chip
 | `--data-depth N` | data net 출발 pulse를 찾는 깊이 (기본 16, 0 = clock net 출발만) |
 | `--data-budget N` | 계층마다 data net 출발 검사 횟수 상한 (기본 20000, 0 = 무제한). 넘으면 남은 data stem을 건너뛰고 `[pulsefind] warning:`에 계층 이름 출력. clock net 출발은 제한 없음 |
 | `--timing` | latchfind `--hier`와 같은 `[hier] steps:` 줄(+ `level hook` = pulse 탐색 시간) |
+| `--clock-ends N` | latchfind와 같은 `[clock-end]` 줄 (기본 5, 0 = 끔). `--clock`으로 준 root만 출력 (pulsefind가 만든 pulse root는 제외). `--hier`의 미수렴 층 목록, boundary note도 latchfind와 같은 줄로 출력 |
 
 latch마다 `ctrl`(net, root, phase), `input`, `storage`, `out`, `review`를 줍니다. clock이 닿지 않는 free oscillator(`FREEOSCk`)는
 pulsefind 결과에서만 root가 됩니다 (`--hier`에서는 `--hier-open-all`이 필요하고, clock이 전혀 닿지 않는 cell 안의 것은 찾지 않음).
@@ -338,7 +361,9 @@ pulsefind는 `from_data_net`, `size_limited`, `unclassified_odd_loop`, `free_osc
 
 ### 놓침 (확인된 버그, 수정 예정)
 
-현재 열린 항목 없음.
+- `blackbox`로 둔 차동 수신기의 출력이 flop의 D(pass gate)로 다시 들어가고, 그 flop의 clock이 같은 출력에서 나오는 경우
+  (DQS write leveling): black box 출력 net이 pass gate를 통해 홀수 loop에 묶여 `OSC`로 보이고, 그 net을 ctrl로 쓰는 latch를
+  놓칩니다 (합성 DDR3 `blackbox = RXAMP`: latch 2개, flat과 `--hier` 모두). 수신기를 black box로 두지 않으면 찾습니다. 2026-12-08 확인.
 
 ### `--hier` 경계 검사 (분할 변형)
 
@@ -394,6 +419,11 @@ latchfind / pulsefind / amsplan은 같은 reader(`latchfind/src/cdl.rs`)를 씁�
 - 분주 cell(`DIV2`처럼 loop가 cell 안)로 이어진 카운터는 단마다 round 한 번입니다 (12단에서 11 round, 합성 확인).
 - 같은 master가 instance마다 다른 clock 문맥을 받으면 문맥 수만큼 분석합니다 (stress의 decoder master 하나가 200 instance에 432 문맥).
 - 층 하나는 펼칠 자식이 생길 때마다 통째로 다시 flatten / build합니다.
+- pulsefind `--hier`: 펼친 cell 안의 flop 출력이나 pulse가 다음 cell로 clock을 넘기면, 예전에는 한 단마다 층 전체를 다시 펼쳐
+  stress에서 같은 층을 24번 분석했습니다 (stress 99 s, stress x2 294 s). 2026-12-10부터 닫힌 자식이 출력을 넘긴 뒤에 펼칠 cell을
+  정하고, 한 층에서 3번째 펼침부터는 clock이 닿는 작은 자식을 한 번에 펼칩니다 (층 크기 100만 소자까지). stress 28 s, stress x2 87 s,
+  latch 집합은 같거나 몇 개 더 (합성 확인). latchfind도 flop 사슬에서 같은 모양(한 단마다 다시 펼침)이 합성 회로로 재현되지만,
+  같은 방식으로 바꾸면 합성 칩에서 빨라지지 않고 결과 일부(review / data)가 바뀌어 그대로 둡니다.
 - pulsefind `--data-budget`에 닿은 층은 data pulse가 빠질 수 있습니다 (`[pulsefind] warning:`).
 - 실제 full chip의 시간 / RSS는 합성 netlist 측정에서 추정한 것입니다 ([latchfind/README.md](latchfind/README.md)).
 
@@ -410,6 +440,14 @@ latchfind / pulsefind / amsplan은 같은 reader(`latchfind/src/cdl.rs`)를 씁�
   host에서 `ci/el7.sh`가 `docker run`을 합니다.
 - **release**: 세 job이 통과하면 두 패키지와 `mls-source.tar.gz`를 GitHub Release로 올립니다. `main` push마다 `latest`를 다시 만들고,
   `v*` 태그 push(`git tag v0.2.0 && git push origin v0.2.0`)는 고정 release를 만듭니다. pull request에서는 돌지 않습니다.
+
+backend job은 작은 합성 DDR3 칩으로 두 가지를 돌립니다: 정답 파일 비교(`check_truth.py --strict`)와 **실사용 입력 매트릭스**
+(`latchfind/benches/usage_matrix.py`). 매트릭스는 사람이 실제로 주는 형태의 입력으로 latchfind / pulsefind를 돌려 결과가 서로
+맞는지 봅니다: 소문자 / `[n]` / port를 지나는 경로 / cell 안 net 경로로 준 `--clock`, `--top`으로 준 하위 block과 full chip,
+CRLF / BOM / tab / 소문자 netlist / 두 파일 / `.INCLUDE`, `--cache` 두 번, clock 경로 cell의 `blackbox`, flat과 `--hier`,
+잘못된 입력 13가지(종료 코드와 메시지, panic 없음), 차동 쌍을 따로 준 경우의 hint. 새 이슈 유형은 여기에 한 줄씩 더합니다.
+직접 돌리기: `python3 latchfind/benches/gen_ddr3.py --out /tmp/c --rows 64 --mat-bl 16 --mat-wl 64` 후
+`python3 latchfind/benches/usage_matrix.py /tmp/c --latchfind latchfind/target/release/latchfind --pulsefind pulsefind/target/release/pulsefind`.
 
 `dnf` / `yum`은 미러 오류에 대비해 3번까지 다시 시도하고, Rocky 8은 mirrorlist 대신 `dl.rockylinux.org`를 씁니다.
 대상 머신에서 같은 스크립트를 직접 돌릴 수 있습니다: `ci/crates.sh all`, `ci/gui-smoke.sh gui/target/release/mlsgui`. 툴체인 버전과 패키지 이름은 `ci/env.sh`.

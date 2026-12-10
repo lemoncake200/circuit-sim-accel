@@ -4,7 +4,10 @@ use std::time::Instant;
 const USAGE: &str = "usage: latchfind FILE.cdl... [--top SUBCKT] [--config rules.cfg] --clock CK [--clock WCK]
                  [--latches OUT.jsonl|-] [--all] [--report] [--timing] [--cache FILE] [--cone] [--hier [--profile FILE]]
                  [--clock-ends N] [--check] [--allow-undefined]
-  --clock     TOP clock net; CK_t:CK_c declares a differential pair (one root, CK_c inverted)
+  --clock     clock net; CK_t:CK_c declares a differential pair (one root, CK_c inverted).
+              A net of the top cell, or one inside a cell by its instance path
+              (XB/XC/CK; a port is the net it joins above). Case does not matter,
+              [n] is read as <n>; a supply or an unknown name stops the run (exit 2)
   --latches   write one JSON line per clocked latch (data / ctrl / storage / out nets)
   --all       also list unclocked bistables (SR latches) in --latches
   --report    print the full loop/clock report (default when --latches is not given)
@@ -22,11 +25,11 @@ const USAGE: &str = "usage: latchfind FILE.cdl... [--top SUBCKT] [--config rules
   --cache     CCC shape cache file: loaded if present, saved after the run
               (unchanged cells are not re-evaluated on the next run); with --cone
               also FILE.cone: cell loop summaries by subtree content hash
-  --cone      flatten only the instances the clock tree reaches (see src/cone.rs);
+  --cone      (old; use --hier) flatten only the instances the clock tree reaches;
               config `open = REGEX` always expands matching subckts (PLL/DLL)
   --hier      analyze each subckt once per clock context and reuse it for every
               instance (see src/hier.rs); memory follows the largest level, not
-              the flattened size. --clock names a net of the top cell
+              the flattened size
   --profile   with --hier: write per-cell sizes and cost as JSON lines, no
               names (masters numbered): ports, devices, children, contexts,
               rounds, time and RSS per level (see Hier::write_profile)";
@@ -35,6 +38,30 @@ const USAGE: &str = "usage: latchfind FILE.cdl... [--top SUBCKT] [--config rules
 fn fail(e: &str) -> ! {
     eprintln!("latchfind: {e}");
     std::process::exit(1)
+}
+
+/// The value after an option, or a message and exit.
+fn val(args: &mut impl Iterator<Item = String>, what: &str) -> String {
+    match args.next() {
+        Some(v) if !v.starts_with("--") => v,
+        _ => fail(&format!("{} needs a value: {what}", what.split(' ').next().unwrap_or(what))),
+    }
+}
+
+/// `--clock` values in the netlist's names (case, `[n]`, instance paths
+/// through ports), or a message and exit 2. Notes on stderr.
+fn resolve_clocks(lib: &cdl::Library, top: Option<&str>, cfg: &Config, clocks: &[String], all: bool) -> Vec<String> {
+    let r = lib.resolve_clocks(top, cfg, clocks).unwrap_or_else(|e| {
+        eprintln!("latchfind: {e}");
+        std::process::exit(2)
+    });
+    for n in &r.notes {
+        eprintln!("[clock] {n}");
+    }
+    if r.specs.is_empty() && !all {
+        eprintln!("[clock] warning: no --clock given: no latch can be clocked, so none is reported (give the clock net(s) with --clock, or --all for unclocked bistables)");
+    }
+    r.specs
 }
 
 fn main() {
@@ -52,23 +79,23 @@ fn main() {
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--clock" => clocks.push(args.next().expect("--clock NET")),
-            "--top" => top = Some(args.next().expect("--top SUBCKT")),
+            "--clock" => clocks.push(val(&mut args, "--clock NET")),
+            "--top" => top = Some(val(&mut args, "--top SUBCKT")),
             "--config" => {
-                let p = args.next().expect("--config FILE");
-                let t = std::fs::read_to_string(&p).expect("read config");
-                cfg = Config::parse(&t).unwrap_or_else(|e| panic!("{p}: {e}"));
+                let p = val(&mut args, "--config FILE");
+                let t = std::fs::read_to_string(&p).unwrap_or_else(|e| fail(&format!("--config {p}: {e}")));
+                cfg = Config::parse(&t).unwrap_or_else(|e| fail(&format!("--config {p}: {e}")));
             }
-            "--latches" => latch_out = Some(args.next().expect("--latches FILE")),
+            "--latches" => latch_out = Some(val(&mut args, "--latches FILE")),
             "--all" => all = true,
             "--report" => report = true,
             "--timing" => timing = true,
-            "--cache" => cache_path = Some(args.next().expect("--cache FILE")),
+            "--cache" => cache_path = Some(val(&mut args, "--cache FILE")),
             "--cone" => use_cone = true,
             "--hier" => use_hier = true,
             "--check" => check = true,
             "--allow-undefined" => allow_undefined = true,
-            "--profile" => profile = Some(args.next().expect("--profile FILE")),
+            "--profile" => profile = Some(val(&mut args, "--profile FILE")),
             "--clock-ends" => {
                 ends_max = args.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| fail("--clock-ends N (a number, 0 = off)"))
             }
@@ -76,6 +103,7 @@ fn main() {
                 println!("{USAGE}");
                 return;
             }
+            o if o.starts_with("--") => fail(&format!("unknown option {o} (see --help)")),
             _ => files.push(a),
         }
     }
@@ -99,6 +127,13 @@ fn main() {
     lib.warnings.splice(0..0, read_warn);
     cdl::print_warnings(&lib.warnings, 40);
     lap("parse", &mut t);
+    let typed_top = top.clone();
+    let top = lib.resolve_top(top.as_deref()).unwrap_or_else(|e| fail(&e));
+    if let (Some(x), Some(t)) = (&typed_top, &top) {
+        if x != t {
+            eprintln!("[top] --top {x}: read as {t}");
+        }
+    }
     let undefined = lib.undefined_masters(top.as_deref(), &cfg).unwrap_or_else(|e| fail(&e));
     if check {
         if undefined.is_empty() {
@@ -115,15 +150,16 @@ fn main() {
         }
         eprintln!("[netlist] warning: {}", cdl::undefined_warning(&undefined));
     }
+    let clocks = resolve_clocks(&lib, top.as_deref(), &cfg, &clocks, all);
     let mut cache = match &cache_path {
-        Some(p) => CccCache::load(p).unwrap_or_else(|e| panic!("{p}: {e}")),
+        Some(p) => CccCache::load(p).unwrap_or_else(|e| fail(&format!("--cache {p}: {e}"))),
         None => CccCache::default(),
     };
     lap("cache load", &mut t);
     if use_hier {
         let state_path = cache_path.as_ref().map(|p| format!("{p}.cone"));
         let mut state = match &state_path {
-            Some(p) => cone::ConeState::load(p).unwrap_or_else(|e| panic!("{p}: {e}")),
+            Some(p) => cone::ConeState::load(p).unwrap_or_else(|e| fail(&format!("{p}: {e}"))),
             None => cone::ConeState::default(),
         };
         let want_report = report || latch_out.is_none();
@@ -140,39 +176,17 @@ fn main() {
                 st.cells, st.max_devices, st.max_nets, st.opened, st.unconverged, st.probed, st.summaries_built
             );
         }
-        warn_free_osc(h.free_oscillators_all().into_iter().map(|(_, l)| l).collect());
+        latchfind::diag::warn_free_osc(h.free_oscillators_all().into_iter().map(|(_, l)| l).collect());
         latchfind::analysis::warn_capped();
         latchfind::hier::warn_bad_roots();
-        if ends_max > 0 {
-            let mut per: Vec<(String, usize, Vec<String>)> = vec![];
-            for (root, line) in h.clock_ends_all() {
-                match per.iter_mut().find(|p| p.0 == root) {
-                    Some(p) => p.2.push(line),
-                    None => per.push((root, 0, vec![line])),
-                }
-            }
-            print_ends(&per, ends_max);
-        }
+        latchfind::diag::print_ends(&latchfind::diag::hier_ends(&h), &[], &clocks, ends_max, &|_| true);
         if timing {
             st.print_timing();
         }
         if let Some(w) = h.rail_asks().render(!st.unknown_rail_gates.is_empty()) {
             eprint!("{w}");
         }
-        if !st.unconverged_cells.is_empty() {
-            eprintln!(
-                "[hier] warning: clock propagation did not settle in {} level(s) (round limit); results there may miss clocks: {}",
-                st.unconverged,
-                st.unconverged_cells.join(" ")
-            );
-        }
-        let notes = h.boundary_notes_all();
-        if !notes.is_empty() {
-            eprintln!("[hier] {} boundary notes (large cells a clocked structure crosses into; kept closed):", notes.len());
-            for (p, m, c) in notes.iter().take(20) {
-                eprintln!("  {c} {p} ({m})");
-            }
-        }
+        latchfind::diag::hier_warnings(st.unconverged, &st.unconverged_cells, &h.boundary_notes_all());
         if want_report {
             print!("{}", h.render());
         }
@@ -180,10 +194,10 @@ fn main() {
             let n = if p == "-" {
                 let so = std::io::stdout();
                 let mut w = std::io::BufWriter::new(so.lock());
-                h.write_latches(&mut w).expect("write latches")
+                h.write_latches(&mut w).unwrap_or_else(|e| fail(&format!("write latches: {e}")))
             } else {
-                let mut w = std::io::BufWriter::new(std::fs::File::create(p).expect("create latches file"));
-                h.write_latches(&mut w).expect("write latches")
+                let mut w = std::io::BufWriter::new(std::fs::File::create(p).unwrap_or_else(|e| fail(&format!("--latches {p}: {e}"))));
+                h.write_latches(&mut w).unwrap_or_else(|e| fail(&format!("--latches {p}: {e}")))
             };
             if p != "-" {
                 eprintln!("{n} latches -> {p}");
@@ -197,11 +211,11 @@ fn main() {
         }
         drop(h);
         if let Some(p) = &state_path {
-            state.save(p).unwrap_or_else(|e| panic!("{p}: {e}"));
+            state.save(p).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
         }
         if let Some(p) = &cache_path {
             if cache.misses > 0 {
-                cache.save(p).unwrap_or_else(|e| panic!("{p}: {e}"));
+                cache.save(p).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
             }
         }
         if timing {
@@ -211,13 +225,13 @@ fn main() {
         return;
     }
     let (ckt, rep) = if use_cone {
+        eprintln!("[cone] warning: --cone is kept for comparison only: it can miss latches that --hier and the flat run find (e.g. pointer-clocked FIFO latches). Use --hier");
         let state_path = cache_path.as_ref().map(|p| format!("{p}.cone"));
         let mut state = match &state_path {
-            Some(p) => cone::ConeState::load(p).unwrap_or_else(|e| panic!("{p}: {e}")),
+            Some(p) => cone::ConeState::load(p).unwrap_or_else(|e| fail(&format!("{p}: {e}"))),
             None => cone::ConeState::default(),
         };
-        let (ckt, rep, st) =
-            cone::run_with(&lib, top.as_deref(), &cfg, &clocks, &mut cache, &mut state).unwrap_or_else(|e| panic!("{e}"));
+        let (ckt, rep, st) = cone::run_with(&lib, top.as_deref(), &cfg, &clocks, &mut cache, &mut state).unwrap_or_else(|e| fail(&e));
         if timing {
             eprintln!(
                 "[cone] {} iterations, {} instances expanded, {} left closed; {} cell summaries rebuilt",
@@ -225,16 +239,16 @@ fn main() {
             );
         }
         if let Some(p) = &state_path {
-            state.save(p).unwrap_or_else(|e| panic!("{p}: {e}"));
+            state.save(p).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
         }
         lap("cone", &mut t);
         (ckt, rep)
     } else {
-        let flat = lib.flatten(top.as_deref(), &cfg).unwrap_or_else(|e| panic!("{e}"));
+        let flat = lib.flatten(top.as_deref(), &cfg).unwrap_or_else(|e| fail(&e));
         lap("flatten", &mut t);
         let ckt = Circuit::build_cached(flat, &cfg, &mut cache);
         lap("build", &mut t);
-        let rep = analysis::analyze(&ckt, &clocks).unwrap_or_else(|e| panic!("{e}"));
+        let rep = analysis::analyze(&ckt, &clocks).unwrap_or_else(|e| fail(&e));
         lap("analyze", &mut t);
         (ckt, rep)
     };
@@ -244,20 +258,11 @@ fn main() {
             eprint!("{w}");
         }
     }
-    warn_free_osc(rep.free_oscillators().iter().map(|l| l.iter().map(|&n| ckt.flat.name(n).to_string()).collect()).collect());
+    latchfind::diag::warn_free_osc(rep.free_oscillators().iter().map(|l| l.iter().map(|&n| ckt.flat.name(n).to_string()).collect()).collect());
     analysis::warn_capped();
     if ends_max > 0 {
-        let ends = analysis::clock_ends(&ckt, &rep);
-        let mut per: Vec<(String, usize, Vec<String>)> = rep.roots.iter().map(|r| (r.clone(), 0, vec![])).collect();
-        per.push(("(several roots)".to_string(), 0, vec![]));
-        let slot = |r: usize| if r == analysis::MULTI { rep.roots.len() } else { r };
-        for c in rep.clocks.values() {
-            per[slot(c.root)].1 += 1;
-        }
-        for e in &ends {
-            per[slot(e.root)].2.push(analysis::describe_end(&ckt, e));
-        }
-        print_ends(&per, ends_max);
+        let (ends, nets) = latchfind::diag::flat_ends(&ckt, &rep);
+        latchfind::diag::print_ends(&ends, &nets, &clocks, ends_max, &|_| true);
     }
     if timing {
         latchfind::hier::print_sim_stats();
@@ -272,7 +277,7 @@ fn main() {
     }
     if let Some(p) = &cache_path {
         if cache.misses > 0 {
-            cache.save(p).unwrap_or_else(|e| panic!("{p}: {e}"));
+            cache.save(p).unwrap_or_else(|e| fail(&format!("{p}: {e}")));
         }
         lap("cache save", &mut t);
     }
@@ -285,7 +290,7 @@ fn main() {
         if p == "-" {
             print!("{s}");
         } else {
-            std::fs::write(&p, s).expect("write latches");
+            std::fs::write(&p, s).unwrap_or_else(|e| fail(&format!("--latches {p}: {e}")));
             eprintln!("{} latches -> {p}", recs.len());
         }
         lap("latches", &mut t);
@@ -298,35 +303,3 @@ fn main() {
     std::mem::forget((ckt, rep, lib, cache));
 }
 
-/// stderr: per root (name, clock-like nets, ends), the first `max` ends.
-fn print_ends(per: &[(String, usize, Vec<String>)], max: usize) {
-    for (root, nets, ends) in per {
-        if ends.is_empty() {
-            continue;
-        }
-        let shown = ends.len().min(max);
-        let nets = if *nets > 0 { format!("{nets} clock-like net(s), ") } else { String::new() };
-        eprintln!("[clock-end] {root}: {nets}stops at {} net(s) without reaching a latch (first {shown}):", ends.len());
-        for e in ends.iter().take(max) {
-            eprintln!("  {e}");
-        }
-    }
-}
-
-/// stderr: oscillators no given clock reaches (candidates for an extra --clock).
-fn warn_free_osc(list: Vec<Vec<String>>) {
-    if list.is_empty() {
-        return;
-    }
-    eprintln!(
-        "[warn] {} oscillating loop(s) (never used as clock roots; if one is a clock source, add one of its nets as --clock):",
-        list.len()
-    );
-    for l in list.iter().take(20) {
-        let more = if l.len() > 6 { format!(" ... ({} nets)", l.len()) } else { String::new() };
-        eprintln!("  {}{more}", l.iter().take(6).cloned().collect::<Vec<_>>().join(" "));
-    }
-    if list.len() > 20 {
-        eprintln!("  ... {} more", list.len() - 20);
-    }
-}
