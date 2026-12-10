@@ -98,7 +98,13 @@ supply와 rail 값(R1, R2)은 `--hier`도 cell 밖 연결까지 합친 전체 ne
 엔진 메모:
 
 - static driver 절단: 완전한 static gate 출력에서 나가는 pass 소자는 CCC를 합치지 않고 driver가 먼 쪽 CCC의 source가 됩니다 (단방향 가정).
-  없으면 driver 하나가 구동하는 TG latch 여러 개가 한 CCC로 합쳐집니다.
+  없으면 driver 하나가 구동하는 TG latch 여러 개가 한 CCC로 합쳐집니다. 먼 쪽이 rail에 이르는 직렬 stack의 중간 node(jam latch의 write
+  stack)면 끊지 않지만, 아무 gate도 읽지 않고 rail에도 닿지 않는 stub(떠 있는 net으로 가는 TG, TG 사슬의 중간 net)이면 끊습니다. 그런
+  stub은 driver 판정에도 넣지 않습니다 (stub이 많으면 소자 한도를 넘어 inverter 출력이 driver가 아니게 되고, stub TG의 gate가 driver의
+  입력이 되던 문제).
+- TOP port: 모든 channel 연결이 gate가 읽는 net이나 위와 같은 stub으로 가면 외부에서 구동되는 source입니다. 아무 gate도 읽지 않는 net을
+  거쳐 rail에 닿으면(XOR / AOI / Schmitt 출력 port) 안에서 구동되는 net입니다. 전에는 stub 하나만 있어도 source가 아니어서 TOP clock이
+  뒤의 latch CCC에 들어가고 loop가 clock을 거쳐 돌았습니다.
 - 진리표는 고유한 CCC 모양마다 한 번 계산하고 `--cache FILE`로 실행 간에 보관합니다. `--cone` / `--hier`는 `FILE.cone`에 cell 요약을
   subtree 내용 hash로 보관해 바뀐 cell과 그 상위만 다시 요약합니다. parse / flatten / build / analyze는 매번 다시 합니다 (clock 전파는
   cell 경계를 넘으므로 cell 하나만 바뀌어도 아래쪽 clock이 바뀔 수 있음).
@@ -138,8 +144,21 @@ DRAM full chip은 같은 블록(mat, sense amp 열, decoder)이 수없이 반복
 flat과 다른 점: 자식 안에서 만든 root 이름에 instance 경로가 붙습니다 (`XA/XB/OSC3`, 번호는 층마다). 아무것도 구동하지 않는 떠 있는 net이
 TG로 들어가면 flat은 그 net을 CCC에 넣지만 `--hier`는 자식 port를 외부 입력으로 봅니다.
 
+clock 전파는 찾는 순서와 무관합니다 (flat과 `--hier`는 같은 net을 다른 순서로 만남): net의 `src`는 그 net을 구동하는 출처(edge, CCC,
+loop)마다 최근 값으로 정하고 출처들이 모두 같을 때만 그 값입니다. CCC의 `src`는 알려진 위상 / 모르는 위상 경로가 같은 함수로 구합니다
+(자기 출력과 같은 loop의 되먹임 입력은 다른 입력으로 치지 않음). loop는 clock 입력이 다 정해진 뒤의 값으로 판정하고, 판정이 바뀌면
+(줄어든 경우) seed에서 다시 전파합니다.
+
+아직 다른 경우 (무작위 계층 900개 중 39개, `benches/hier_fuzz_known.txt`): 부모에서 한 net에 묶인 cell port 두 개를 `--hier`가 독립된
+두 net으로 분석하는 경우(예: TG latch의 D와 CKB가 같은 clock이면 flat에서는 write가 싸움(X)이라 latch로 남고 `--hier`는 같은 clock만
+들어오는 pass로 봄), flat CCC 경계가 cell port에서 갈리는 경우 등입니다. pulsefind `--hier`는 data net에서 만든 pulse를 clock이 닿는
+cell에서만 찾으므로, clock이 닿지 않는 cell의 data pulse가 제어하는 latch는 flat에만 나옵니다.
+
 검증: 시험 netlist와 red-team 사례 전부, full chip 모양의 작은 칩(`tests/netlists/t_chip_small.cdl`, latch 1,188개)에서 full flatten과 같은
-latch 목록 (`tests/hier.rs`, `redteam/tests/redteam.rs`의 `hier_matches_full`, `hier_matches_full_flatten_on_chip_shape`). 실제 칩 netlist로는 돌려 보지 않았습니다.
+latch 목록 (`tests/hier.rs`, `redteam/tests/redteam.rs`의 `hier_matches_full`, `hier_matches_full_flatten_on_chip_shape`). 무작위 계층
+(`benches/gen_hier_fuzz.py SEED DEPTH`, seed 1-300 × 깊이 3-5)에서 flat이 보고한 latch의 storage net을 `--hier`가 모두 보고하는지
+`benches/hier_fuzz.py`가 보고 CI에서 돌립니다: 900개 중 861개 (이 비교를 넣기 전 main 666개). 줄여 만든 사례는 `tests/hier_fuzz.rs`.
+실제 칩 netlist로는 돌려 보지 않았습니다.
 
 다른 분석을 얹는 hook (`hier::LevelHook`, `Hier::run_hooked`, pulsefind `--hier`가 사용): 층마다 파생 root(pulse 출력 등)를 받아 seed하고
 다시 분석합니다. hook은 파생 root를 뺀 분석 `search`, 넣은 분석 `rep`, data에서 만든 root 표시 `from_data`, `ctrl_only()`면 latch 제어 입력으로

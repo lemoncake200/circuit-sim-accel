@@ -271,6 +271,43 @@ impl Circuit {
             let (a, b) = chan(d).unwrap();
             if a == x { b } else { a }
         };
+        // `y` is an internal node of a series stack from `x` to a rail (the
+        // write stack of a jam latch: storage -[CK]- y -[D]- VSS): the devices
+        // drive `x`, they do not pass a value on from it
+        // (reaches a rail, search stopped at its limit of 16 nets)
+        let stack_walk = |x: u32, y: u32| -> (bool, bool) {
+            let mut seen: Vec<u32> = vec![x, y];
+            let mut st = vec![y];
+            let mut capped = false;
+            while let Some(n) = st.pop() {
+                if !stack(n) {
+                    continue;
+                }
+                for &d in &ch_adj[n as usize] {
+                    if devs[d].kind != DevKind::Mos {
+                        continue;
+                    }
+                    let z = other(d, n);
+                    if sup[z as usize] {
+                        return (true, capped);
+                    }
+                    if !seen.contains(&z) {
+                        if seen.len() < 16 {
+                            seen.push(z);
+                            st.push(z);
+                        } else {
+                            capped = true;
+                        }
+                    }
+                }
+            }
+            (false, capped)
+        };
+        let stack_to_rail = |x: u32, y: u32| stack_walk(x, y).0;
+        // `y` is a stub seen from `x`: a stack node from which no rail is
+        // reached through stack nodes (a TG to a dangling net, or on to
+        // another real net), searched to the end
+        let stub = |x: u32, y: u32| stack_walk(x, y) == (false, false);
         let is_static_driver = |x: u32| -> bool {
             if sup[x as usize] || stack(x) {
                 return false;
@@ -293,6 +330,12 @@ impl Circuit {
                         }
                     } else if n == x && !stack(y) {
                         continue; // a pass device to another real net: not part of the gate
+                    } else if n == x && stub(x, y) {
+                        // a pass device to a stub that reaches no rail (a TG to
+                        // a dangling net, or on to another real net): not part
+                        // of the gate either (many of them would pass the
+                        // device limit and leave `x` no driver)
+                        continue;
                     } else if stack(y) && !seen.contains(&y) {
                         seen.push(y);
                         pdevs.push(d);
@@ -371,25 +414,34 @@ impl Circuit {
                 read[p as usize] = true;
             }
         }
-        // `y` is an internal node of a series stack from `x` to a rail (the
-        // write stack of a jam latch: storage -[CK]- y -[D]- VSS): the devices
-        // drive `x`, they do not pass a value on from it
-        let stack_to_rail = |x: u32, y: u32| -> bool {
+        // `y` (no gate reads it) is an internal node of a pull network that
+        // drives TOP port `x`: through nets no gate reads (not a static
+        // driver, not a port) it reaches a rail, as an XOR / AOI / Schmitt
+        // output port reaches its rails. A TG chain whose middle net no gate
+        // reads, or a pass device to a dangling net, reaches no rail that
+        // way: it passes `x` on, like a pass device to a net some gate reads,
+        // and `x` stays a source (a TOP clock that did not would join the
+        // CCC of the latches behind it, and their loop would run back
+        // through the clock). Past 64 nets: assumed to be one.
+        let pull_node = |x: u32, y: u32| -> bool {
             let mut seen: Vec<u32> = vec![x, y];
             let mut st = vec![y];
             while let Some(n) = st.pop() {
-                if !stack(n) {
+                if n != y && (read[n as usize] || driver[n as usize] || top.contains(&n)) {
                     continue;
                 }
                 for &d in &ch_adj[n as usize] {
-                    if devs[d].kind != DevKind::Mos {
+                    if devs[d].kind == DevKind::Cap {
                         continue;
                     }
                     let z = other(d, n);
                     if sup[z as usize] {
                         return true;
                     }
-                    if !seen.contains(&z) && seen.len() < 16 {
+                    if !seen.contains(&z) {
+                        if seen.len() >= 64 {
+                            return true;
+                        }
                         seen.push(z);
                         st.push(z);
                     }
@@ -416,12 +468,15 @@ impl Circuit {
                             && y != x
                             && !sup[y as usize]
                             // a closed child's port: driven inside it (a TG
-                            // chain here may pass on without any gate reading it)
+                            // chain here may pass on without any gate reading it).
+                            // A TOP port: also when the far net is no pull-network
+                            // node (see `pull_node`)
                             && (read[y as usize]
                                 || (hints.box_src.contains(&x)
                                     && !driver[y as usize]
                                     && !flat.top_ports.contains(&x)
-                                    && !stack_to_rail(x, y)))
+                                    && !stack_to_rail(x, y))
+                                || (flat.top_ports.contains(&x) && !driver[y as usize] && !pull_node(x, y)))
                     })
             })
             .collect();
@@ -452,7 +507,10 @@ impl Circuit {
             let (da, db) = (driver[a as usize], driver[b as usize]);
             if da != db {
                 let (src, far) = if da { (a, b) } else { (b, a) };
-                if !stack(far) {
+                // a stack node that reaches no rail (a stub: a TG to a
+                // dangling net, or on to another real net) is no write stack
+                // either: cut, so the TG's gates do not become the driver's inputs
+                if !stack(far) || stub(src, far) {
                     cut[d] = Some(src);
                 }
             }
