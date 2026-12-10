@@ -1,0 +1,327 @@
+* Generic static CMOS cells. P / N comes only from the model rules
+* (nmos = nch.*, pmos = pch.*); sizes are not used.
+.SUBCKT INV A Y VDD VSS
+MP0 Y A VDD VDD pch W=1u L=0.1u
+MN0 Y A VSS VSS nch W=0.5u L=0.1u
+.ENDS
+* long-L inverter used as a delay stage
+.SUBCKT DINV A Y VDD VSS
+MP0 Y A VDD VDD pch W=0.4u L=0.5u
+MN0 Y A VSS VSS nch W=0.2u L=0.5u
+.ENDS
+.SUBCKT NAND2 A B Y VDD VSS
+MP0 Y A VDD VDD pch W=1u L=0.1u
+MP1 Y B VDD VDD pch W=1u L=0.1u
+MN0 Y A N1 VSS nch W=1u L=0.1u
+MN1 N1 B VSS VSS nch W=1u L=0.1u
+.ENDS
+.SUBCKT NAND3 A B C Y VDD VSS
+MP0 Y A VDD VDD pch W=1u L=0.1u
+MP1 Y B VDD VDD pch W=1u L=0.1u
+MP2 Y C VDD VDD pch W=1u L=0.1u
+MN0 Y A N1 VSS nch W=1.5u L=0.1u
+MN1 N1 B N2 VSS nch W=1.5u L=0.1u
+MN2 N2 C VSS VSS nch W=1.5u L=0.1u
+.ENDS
+.SUBCKT NOR2 A B Y VDD VSS
+MP0 N1 A VDD VDD pch W=2u L=0.1u
+MP1 Y B N1 VDD pch W=2u L=0.1u
+MN0 Y A VSS VSS nch W=0.5u L=0.1u
+MN1 Y B VSS VSS nch W=0.5u L=0.1u
+.ENDS
+* XOR2 = AOI22(A,B,AB,BB) with local inverters (one complex CCC)
+.SUBCKT XOR2 A B Y VDD VSS
+XIA A AB VDD VSS INV
+XIB B BB VDD VSS INV
+MP0 N1 A VDD VDD pch W=2u L=0.1u
+MP1 N1 B VDD VDD pch W=2u L=0.1u
+MP2 Y AB N1 VDD pch W=2u L=0.1u
+MP3 Y BB N1 VDD pch W=2u L=0.1u
+MN0 Y A N2 VSS nch W=1u L=0.1u
+MN1 N2 B VSS VSS nch W=1u L=0.1u
+MN2 Y AB N3 VSS nch W=1u L=0.1u
+MN3 N3 BB VSS VSS nch W=1u L=0.1u
+.ENDS
+* transmission gate (pass device pair)
+.SUBCKT TG A Y EN ENB VDD VSS
+MN0 A EN Y VSS nch W=0.5u L=0.1u
+MP0 A ENB Y VDD pch W=1u L=0.1u
+.ENDS
+* current-starved delay inverter: bias nets VCP/VCN gate the tail devices
+.SUBCKT CSINV A Y VCP VCN VDD VSS
+MP1 NP VCP VDD VDD pch W=1u L=0.1u
+MP0 Y A NP VDD pch W=1u L=0.1u
+MN0 Y A NN VSS nch W=0.5u L=0.1u
+MN1 NN VCN VSS VSS nch W=0.5u L=0.1u
+.ENDS
+* Latch cells (structure as in latchfind/tests/netlists/cells.cdl)
+* TG latch: transparent when CK=1 (CKB=0); clocked-inverter feedback
+.SUBCKT TGLAT D Q CK CKB VDD VSS
+MN1 D CK N1 VSS nch W=1u L=0.1u
+MP1 D CKB N1 VDD pch W=2u L=0.1u
+XI1 N1 N2 VDD VSS INV
+MP2 P1 N2 VDD VDD pch W=2u L=0.1u
+MP3 N1 CK P1 VDD pch W=2u L=0.1u
+MN3 N1 CKB S1 VSS nch W=1u L=0.1u
+MN2 S1 N2 VSS VSS nch W=1u L=0.1u
+XI2 N2 Q VDD VSS INV
+.ENDS
+* C2MOS latch: clocked-inverter input, transparent when CK=1
+.SUBCKT C2LAT D Q CK CKB VDD VSS
+MPA PA D VDD VDD pch W=2u L=0.1u
+MPB N1 CKB PA VDD pch W=2u L=0.1u
+MNB N1 CK NA VSS nch W=1u L=0.1u
+MNA NA D VSS VSS nch W=1u L=0.1u
+XI1 N1 N2 VDD VSS INV
+MP2 P1 N2 VDD VDD pch W=2u L=0.1u
+MP3 N1 CK P1 VDD pch W=2u L=0.1u
+MN3 N1 CKB S1 VSS nch W=1u L=0.1u
+MN2 S1 N2 VSS VSS nch W=1u L=0.1u
+XI2 N2 Q VDD VSS INV
+.ENDS
+* master-slave flip-flop on CK
+.SUBCKT DFF D Q CK VDD VSS
+XC1 CK CKB VDD VSS INV
+XC2 CKB CKI VDD VSS INV
+XM D QM CKB CKI VDD VSS TGLAT
+XS QM Q CKI CKB VDD VSS TGLAT
+.ENDS
+* tri-state inverter: Y = !A when EN=1 (ENB=0), floating otherwise
+.SUBCKT TINV A Y EN ENB VDD VSS
+MP1 NP A VDD VDD pch W=2u L=0.1u
+MP0 Y ENB NP VDD pch W=2u L=0.1u
+MN0 Y EN NN VSS nch W=1u L=0.1u
+MN1 NN A VSS VSS nch W=1u L=0.1u
+.ENDS
+* TG mux: Y = S ? A : B
+.SUBCKT TMUX A B S Y VDD VSS
+XI S SB VDD VSS INV
+MNA A S Y VSS nch W=0.5u L=0.1u
+MPA A SB Y VDD pch W=1u L=0.1u
+MNB B SB Y VSS nch W=0.5u L=0.1u
+MPB B S Y VDD pch W=1u L=0.1u
+.ENDS
+* Synthetic pulse-generator test cases. Each top cell is analyzed on its own
+* with clock root CK. Net names inside are irrelevant to the tool.
+
+* 1. Rising-edge chop: P = CK & !CK_d3
+.SUBCKT CHOP_RISE CK P VDD VSS
+XD0 CK D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XN CK D3 PB VDD VSS NAND2
+XO PB P VDD VSS INV
+.ENDS
+
+* 2. Falling-edge chop: P = NOR(CK, !CK_d3) = !CK & CK_d3
+.SUBCKT CHOP_FALL CK P VDD VSS
+XD0 CK D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XN CK D3 P VDD VSS NOR2
+.ENDS
+
+* 3. Both-edge detector: P = CK xor CK_d4
+.SUBCKT EDGE_BOTH CK P VDD VSS
+XD0 CK D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XD3 D3 D4 VDD VSS DINV
+XX CK D4 P VDD VSS XOR2
+.ENDS
+
+* 4. Clock-delayed window pulse: P = CK_d2 & !CK_d7 (starts late, width 5)
+.SUBCKT WINDOW CK P VDD VSS
+XB0 CK A1 VDD VSS INV
+XB1 A1 A VDD VSS INV
+XD0 A D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XD3 D3 D4 VDD VSS DINV
+XD4 D4 D5 VDD VSS DINV
+XN A D5 PB VDD VSS NAND2
+XO PB P VDD VSS INV
+.ENDS
+
+* 5. Enabled chop: P = EN & CK & !CK_d3
+.SUBCKT CHOP_EN CK EN P VDD VSS
+XD0 CK D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XN EN CK D3 PB VDD VSS NAND3
+XO PB P VDD VSS INV
+.ENDS
+
+* 6. Same-parity reconvergence: P = CK | CK_d4 (stretches high time; not a pulse gen)
+.SUBCKT STRETCH CK P VDD VSS
+XD0 CK D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XD3 D3 D4 VDD VSS DINV
+XN CK D4 PB VDD VSS NOR2
+XO PB P VDD VSS INV
+.ENDS
+
+* 7. Plain clock gating: P = CK & EN (no reconvergence, nothing to report)
+.SUBCKT GATE CK EN P VDD VSS
+XN CK EN PB VDD VSS NAND2
+XO PB P VDD VSS INV
+.ENDS
+
+* 8. One-inverter hazard: P = CK & !CK_d1 (structurally a chop, width 1)
+.SUBCKT HAZARD CK P VDD VSS
+XI CK CB VDD VSS INV
+XN CK CB PB VDD VSS NAND2
+XO PB P VDD VSS INV
+.ENDS
+
+* 9. Self-timed one-shot: short chop sets an SR latch, delayed Q resets it
+.SUBCKT ONESHOT CK Q VDD VSS
+XD0 CK D1 VDD VSS INV
+XD1 D1 D2 VDD VSS INV
+XD2 D2 D3 VDD VSS INV
+XS CK D3 SB VDD VSS NAND2
+XL0 SB QB Q VDD VSS NAND2
+XL1 RB Q QB VDD VSS NAND2
+XR0 Q R1 VDD VSS DINV
+XR1 R1 R2 VDD VSS DINV
+XR2 R2 R3 VDD VSS DINV
+XR3 R3 R4 VDD VSS DINV
+XR4 R4 RB VDD VSS DINV
+.ENDS
+
+* 10. Gated ring oscillator (e.g. refresh timer): not driven by CK at all
+.SUBCKT RINGOSC CK EN OUT VDD VSS
+XN EN R4 R0 VDD VSS NAND2
+XR0 R0 R1 VDD VSS INV
+XR1 R1 R2 VDD VSS INV
+XR2 R2 R3 VDD VSS INV
+XR3 R3 R4 VDD VSS INV
+XO R4 OUT VDD VSS INV
+.ENDS
+
+* 11. SR latch with independent inputs: storage only
+.SUBCKT SRLATCH CK SB RB Q VDD VSS
+XL0 SB QB Q VDD VSS NAND2
+XL1 RB Q QB VDD VSS NAND2
+.ENDS
+
+* 12. Pass-gate chop: a transmission gate opened by CK passes !CK_d5, a
+*     pull-down holds M low otherwise (reconvergence inside one CCC):
+*     M = CK & !CK_d5
+.SUBCKT TGCHOP CK P VDD VSS
+XI CK CKB VDD VSS INV
+XD0 CK D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XD3 D3 D4 VDD VSS DINV
+XD4 D4 D5 VDD VSS DINV
+XT D5 M CK CKB VDD VSS TG
+MN0 M CKB VSS VSS nch W=0.5u L=0.1u
+XO M PB VDD VSS INV
+XO2 PB P VDD VSS INV
+.ENDS
+
+* 13. Chop whose delay line is current-starved (bias nets VCP/VCN). The bias nets
+*     match V* but are gate-only, so they are demoted to signals and show up as
+*     side inputs; the pulse width in reality depends on their analog level.
+.SUBCKT CSCHOP CK P VCP VCN VDD VSS
+XD0 CK D1 VCP VCN VDD VSS CSINV
+XD1 D1 D2 VCP VCN VDD VSS CSINV
+XD2 D2 D3 VCP VCN VDD VSS CSINV
+XN CK D3 PB VDD VSS NAND2
+XO PB P VDD VSS INV
+.ENDS
+* Latch extraction cases. Clock root: CK (and WCK where noted).
+
+* L1. Level latch on the clock tree: TG latch, ctrl = buffered CK and its complement
+.SUBCKT L_LEVEL CK DIN Q VDD VSS
+XB1 CK CKB VDD VSS INV
+XB2 CKB CKBUF VDD VSS INV
+XL DIN Q CKBUF CKB VDD VSS TGLAT
+.ENDS
+
+* L2. Pulsed latch: rising-edge chop drives a TG latch with the pulse and its complement
+.SUBCKT L_PULSED CK DIN Q VDD VSS
+XD0 CK D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XN CK D3 PB VDD VSS NAND2
+XO PB P VDD VSS INV
+XL DIN Q P PB VDD VSS TGLAT
+.ENDS
+
+* L3. C2MOS latch clocked by an enabled, clock-delayed window pulse
+.SUBCKT L_WINDOW_C2 CK EN DIN Q VDD VSS
+XB0 CK A1 VDD VSS INV
+XB1 A1 A VDD VSS INV
+XD0 A D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XD3 D3 D4 VDD VSS DINV
+XD4 D4 D5 VDD VSS DINV
+XN EN A D5 PB VDD VSS NAND3
+XO PB P VDD VSS INV
+XL DIN Q P PB VDD VSS C2LAT
+.ENDS
+
+* L4. Latch clocked by a self-timed one-shot (SR latch set by a short chop,
+*     reset by its own delayed output)
+.SUBCKT L_ONESHOT CK DIN Q VDD VSS
+XD0 CK D1 VDD VSS INV
+XD1 D1 D2 VDD VSS INV
+XD2 D2 D3 VDD VSS INV
+XS CK D3 SB VDD VSS NAND2
+XL0 SB OB O VDD VSS NAND2
+XL1 RB O OB VDD VSS NAND2
+XR0 O R1 VDD VSS DINV
+XR1 R1 R2 VDD VSS DINV
+XR2 R2 R3 VDD VSS DINV
+XR3 R3 R4 VDD VSS DINV
+XR4 R4 RB VDD VSS DINV
+XC O OC VDD VSS INV
+XL DIN Q O OC VDD VSS TGLAT
+.ENDS
+
+* L5. Mixed: a flip-flop on CK feeding a pulsed latch on WCK, plus an SR latch with
+*     plain inputs (not clock-controlled, must not be reported)
+.SUBCKT L_MIXED CK WCK DIN SB RB Q QS VDD VSS
+XF DIN QF CK VDD VSS DFF
+XD0 WCK D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XN WCK D3 PB VDD VSS NAND2
+XO PB P VDD VSS INV
+XL QF Q P PB VDD VSS TGLAT
+XS0 SB QSB QS VDD VSS NAND2
+XS1 RB QS QSB VDD VSS NAND2
+.ENDS
+
+* L6. Scan mux in front of a pulsed TG latch: the latch input is the mux
+*     output DM (not the select SE)
+.SUBCKT L_SCANMUX CK A B SE Q VDD VSS
+XA A D VDD VSS INV
+XB B SI VDD VSS INV
+XD0 CK D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XN CK D3 PB VDD VSS NAND2
+XO PB P VDD VSS INV
+XM D SI SE DM VDD VSS TMUX
+XL DM Q P PB VDD VSS TGLAT
+.ENDS
+
+* L7. Pulse-gated set/reset: SN = !(P & D), RN = !(P & !D) into a NAND SR
+*     latch. The data meets the pulse in the gating NANDs: inputs D / DB
+.SUBCKT L_GATEDSR CK D Q VDD VSS
+XD0 CK D1 VDD VSS DINV
+XD1 D1 D2 VDD VSS DINV
+XD2 D2 D3 VDD VSS DINV
+XN CK D3 PB VDD VSS NAND2
+XO PB P VDD VSS INV
+XI D DB VDD VSS INV
+XS P D SN VDD VSS NAND2
+XR P DB RN VDD VSS NAND2
+XL0 SN QB Q VDD VSS NAND2
+XL1 RN Q QB VDD VSS NAND2
+.ENDS

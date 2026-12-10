@@ -65,6 +65,8 @@ jobs:
           # the same chip given the way users give it (names, files, black boxes, mistakes)
           python3 latchfind/benches/usage_matrix.py $d/c --latchfind latchfind/target/debug/latchfind \
             --pulsefind pulsefind/target/debug/pulsefind
+      - name: latchfind --hier vs flat on 900 random hierarchies (known differences in hier_fuzz_known.txt)
+        run: python3 latchfind/benches/hier_fuzz.py --latchfind latchfind/target/debug/latchfind
       - name: SKILL static checks, Virtuoso flow scripts (no Virtuoso)
         run: skillview/tests/flow.sh target/debug
 

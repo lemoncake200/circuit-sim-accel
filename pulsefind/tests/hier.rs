@@ -131,7 +131,12 @@ fn latch_on_multi_root_ctrl() {
 /// round where a closed child derived its own pulse root, whose index is past
 /// the level analysis' roots. Regression: naming that root indexed the
 /// analysis' roots unchecked and panicked in `Hier::finish`. The run ends,
-/// every root has a name, and no latch of the flat run is missing.
+/// every root has a name, and no latch of the flat run is missing except one
+/// whose pulse comes from a data net (`from_data_net`): `--hier` searches
+/// data-net pulses only in cells a clock reaches, and here the stem is an
+/// undriven net in such a cell. (The round cycle came from a TG to a dangling
+/// net that made its port look driven by the TG's gate; since the CCC build
+/// no longer does that, the level settles.)
 #[test]
 fn child_root_past_level_roots() {
     let texts = vec![
@@ -145,6 +150,12 @@ fn child_root_past_level_roots() {
     let ckt = Circuit::build(cdl::load(&texts, Some("TOP"), &cfg).unwrap(), &cfg);
     let o = pulsefind::run(&ckt, &clocks, Options::default()).unwrap();
     let flat_nets: BTreeSet<String> = o.latches.iter().flat_map(|l| l.storage.iter().map(|&n| ckt.flat.name(n).to_string())).collect();
+    let data_nets: BTreeSet<String> = o
+        .latches
+        .iter()
+        .filter(|l| l.review.iter().any(|r| r.starts_with("from_data_net")))
+        .flat_map(|l| l.storage.iter().map(|&n| ckt.flat.name(n).to_string()))
+        .collect();
     assert!(!flat_nets.is_empty());
     let lib = cdl::parse_all(&texts, &cfg).unwrap();
     let mut out = vec![];
@@ -153,7 +164,7 @@ fn child_root_past_level_roots() {
     assert!(!text.contains("\"?"), "a root without a name:\n{text}");
     let hier_nets: BTreeSet<String> =
         text.lines().filter(|l| l.contains("\"type\":\"latch\"")).flat_map(|l| list(l, "storage")).collect();
-    let missed: Vec<&String> = flat_nets.difference(&hier_nets).collect();
+    let missed: Vec<&String> = flat_nets.difference(&hier_nets).filter(|n| !data_nets.contains(*n)).collect();
     assert!(missed.is_empty(), "missed by --hier: {missed:?}\n{text}");
     assert_eq!(latchfind::hier::BAD_ROOT_REFS.load(std::sync::atomic::Ordering::Relaxed), 0);
 }
