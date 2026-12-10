@@ -332,6 +332,7 @@ fn run_hier(lib: &cdl::Library, t0: std::time::Instant, top: Option<&str>, cfg: 
             st.latches, st.roots_shown, st.root_instances, st.hier.cells, st.hier.max_devices, st.hier.max_nets, st.hier.opened, st.hier.unconverged
         );
         st.hier.print_timing();
+        pulsefind::stats::print(st.reconv_simulated);
         eprintln!("[time] total {:.3} s, peak RSS {} MB", t0.elapsed().as_secs_f64(), latchfind::cone::rss_mb().1);
     }
     if let Some(p) = profile {

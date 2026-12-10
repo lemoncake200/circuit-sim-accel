@@ -10,6 +10,61 @@ pub mod latches;
 pub mod pulse;
 pub mod sim;
 
+/// `--timing` counters of the pulse search (all levels of a `--hier` run).
+pub mod stats {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    /// Nanoseconds per [`Step`].
+    static NS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+    /// Searches run, searches whose findings were reused, reconvergence
+    /// points examined (clock stems, data stems).
+    static N: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+    #[derive(Clone, Copy)]
+    pub enum Step {
+        /// Graph and detector set-up.
+        Setup = 0,
+        /// Open-loop search (stems, reconvergence points).
+        OpenLoop = 1,
+        /// Odd loops.
+        Loops = 2,
+        /// Review tags of ambiguous findings on latch controls.
+        Review = 3,
+    }
+
+    pub fn time(k: Step, t: std::time::Instant) {
+        NS[k as usize].fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+    }
+
+    pub fn search(reused: bool) {
+        N[reused as usize].fetch_add(1, Relaxed);
+    }
+
+    pub fn reconv(data: bool) {
+        N[2 + data as usize].fetch_add(1, Relaxed);
+    }
+
+    /// The `--timing` line; `simulated`: reconvergence regions simulated
+    /// (the rest came from the memo, see `pulse::ReconvMemo`).
+    pub fn print(simulated: usize) {
+        let f = |k: Step| NS[k as usize].load(Relaxed) as f64 * 1e-9;
+        let n = |k: usize| N[k].load(Relaxed);
+        let rean = latchfind::hier::HOOK_REANALYZE_NS.load(Relaxed) as f64 * 1e-9;
+        eprintln!(
+            "[pulse] level hook: {} searches ({} reused), set-up {:.1} s, open-loop {:.1} s ({} reconvergence points from clock stems, {} from data stems, {} simulated, the rest by shape from earlier ones), odd loops {:.1} s, review tags {:.1} s, re-analysis without derived roots {:.1} s",
+            n(0) + n(1),
+            n(1),
+            f(Step::Setup),
+            f(Step::OpenLoop),
+            n(2),
+            n(3),
+            simulated,
+            f(Step::Loops),
+            f(Step::Review),
+            rean
+        );
+    }
+}
+
 use latchfind::analysis::{analyze, analyze_with, Derived, Report};
 use latchfind::circuit::Circuit;
 use pulse::{Detector, Finding, Kind, Options};
