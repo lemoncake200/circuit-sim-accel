@@ -215,6 +215,7 @@ pulsefind $N --clock CK --clock WCK --hier --timing > pulses.jsonl   # full chip
 | `--data-depth N` | data net 출발 pulse를 찾는 깊이 (기본 16, 0 = clock net 출발만) |
 | `--data-budget N` | 계층마다 data net 출발 검사 횟수 상한 (기본 20000, 0 = 무제한). 넘으면 남은 data stem을 건너뛰고 `[pulsefind] warning:`에 계층 이름 출력. clock net 출발은 제한 없음 |
 | `--timing` | latchfind `--hier`와 같은 `[hier] steps:` 줄(+ `level hook` = pulse 탐색 시간) |
+| `--clock-ends N` | latchfind와 같은 `[clock-end]` 줄 (기본 5, 0 = 끔). `--clock`으로 준 root만 출력 (pulsefind가 만든 pulse root는 제외). `--hier`의 미수렴 층 목록, boundary note도 latchfind와 같은 줄로 출력 |
 
 latch마다 `ctrl`(net, root, phase), `input`, `storage`, `out`, `review`를 줍니다. clock이 닿지 않는 free oscillator(`FREEOSCk`)는
 pulsefind 결과에서만 root가 됩니다 (`--hier`에서는 `--hier-open-all`이 필요하고, clock이 전혀 닿지 않는 cell 안의 것은 찾지 않음).
@@ -418,6 +419,11 @@ latchfind / pulsefind / amsplan은 같은 reader(`latchfind/src/cdl.rs`)를 씁�
 - 분주 cell(`DIV2`처럼 loop가 cell 안)로 이어진 카운터는 단마다 round 한 번입니다 (12단에서 11 round, 합성 확인).
 - 같은 master가 instance마다 다른 clock 문맥을 받으면 문맥 수만큼 분석합니다 (stress의 decoder master 하나가 200 instance에 432 문맥).
 - 층 하나는 펼칠 자식이 생길 때마다 통째로 다시 flatten / build합니다.
+- pulsefind `--hier`: 펼친 cell 안의 flop 출력이나 pulse가 다음 cell로 clock을 넘기면, 예전에는 한 단마다 층 전체를 다시 펼쳐
+  stress에서 같은 층을 24번 분석했습니다 (stress 99 s, stress x2 294 s). 2026-12-10부터 닫힌 자식이 출력을 넘긴 뒤에 펼칠 cell을
+  정하고, 한 층에서 3번째 펼침부터는 clock이 닿는 작은 자식을 한 번에 펼칩니다 (층 크기 100만 소자까지). stress 28 s, stress x2 87 s,
+  latch 집합은 같거나 몇 개 더 (합성 확인). latchfind도 flop 사슬에서 같은 모양(한 단마다 다시 펼침)이 합성 회로로 재현되지만,
+  같은 방식으로 바꾸면 합성 칩에서 빨라지지 않고 결과 일부(review / data)가 바뀌어 그대로 둡니다.
 - pulsefind `--data-budget`에 닿은 층은 data pulse가 빠질 수 있습니다 (`[pulsefind] warning:`).
 - 실제 full chip의 시간 / RSS는 합성 netlist 측정에서 추정한 것입니다 ([latchfind/README.md](latchfind/README.md)).
 

@@ -6,6 +6,7 @@ pub mod cellexpr;
 pub mod circuit;
 pub mod cone;
 pub mod config;
+pub mod diag;
 pub mod fx;
 pub mod hier;
 pub mod latches;

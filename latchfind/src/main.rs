@@ -176,44 +176,17 @@ fn main() {
                 st.cells, st.max_devices, st.max_nets, st.opened, st.unconverged, st.probed, st.summaries_built
             );
         }
-        warn_free_osc(h.free_oscillators_all().into_iter().map(|(_, l)| l).collect());
+        latchfind::diag::warn_free_osc(h.free_oscillators_all().into_iter().map(|(_, l)| l).collect());
         latchfind::analysis::warn_capped();
         latchfind::hier::warn_bad_roots();
-        if ends_max > 0 {
-            let mut per: Vec<(String, usize, Vec<String>)> = vec![];
-            let mut gates: Vec<(String, String)> = vec![];
-            for (root, line, gate) in h.clock_ends_all() {
-                if let Some(g) = gate {
-                    gates.push((root.clone(), g));
-                }
-                match per.iter_mut().find(|p| p.0 == root) {
-                    Some(p) => p.2.push(line),
-                    None => per.push((root, 0, vec![line])),
-                }
-            }
-            print_ends(&per, ends_max);
-            pair_hint(&clocks, &gates);
-        }
+        latchfind::diag::print_ends(&latchfind::diag::hier_ends(&h), &[], &clocks, ends_max, &|_| true);
         if timing {
             st.print_timing();
         }
         if let Some(w) = h.rail_asks().render(!st.unknown_rail_gates.is_empty()) {
             eprint!("{w}");
         }
-        if !st.unconverged_cells.is_empty() {
-            eprintln!(
-                "[hier] warning: clock propagation did not settle in {} level(s) (round limit); results there may miss clocks: {}",
-                st.unconverged,
-                st.unconverged_cells.join(" ")
-            );
-        }
-        let notes = h.boundary_notes_all();
-        if !notes.is_empty() {
-            eprintln!("[hier] {} boundary notes (large cells a clocked structure crosses into; kept closed):", notes.len());
-            for (p, m, c) in notes.iter().take(20) {
-                eprintln!("  {c} {p} ({m})");
-            }
-        }
+        latchfind::diag::hier_warnings(st.unconverged, &st.unconverged_cells, &h.boundary_notes_all());
         if want_report {
             print!("{}", h.render());
         }
@@ -285,26 +258,11 @@ fn main() {
             eprint!("{w}");
         }
     }
-    warn_free_osc(rep.free_oscillators().iter().map(|l| l.iter().map(|&n| ckt.flat.name(n).to_string()).collect()).collect());
+    latchfind::diag::warn_free_osc(rep.free_oscillators().iter().map(|l| l.iter().map(|&n| ckt.flat.name(n).to_string()).collect()).collect());
     analysis::warn_capped();
     if ends_max > 0 {
-        let ends = analysis::clock_ends(&ckt, &rep);
-        let mut per: Vec<(String, usize, Vec<String>)> = rep.roots.iter().map(|r| (r.clone(), 0, vec![])).collect();
-        per.push(("(several roots)".to_string(), 0, vec![]));
-        let slot = |r: usize| if r == analysis::MULTI { rep.roots.len() } else { r };
-        for c in rep.clocks.values() {
-            per[slot(c.root)].1 += 1;
-        }
-        let mut gates: Vec<(String, String)> = vec![];
-        for e in &ends {
-            let info = analysis::EndInfo::of(&ckt, e);
-            if let (Some(g), Some(r)) = (info.gate(), rep.roots.get(e.root)) {
-                gates.push((r.clone(), g.to_string()));
-            }
-            per[slot(e.root)].2.push(info.line(ckt.flat.name(e.net), e.depth));
-        }
-        print_ends(&per, ends_max);
-        pair_hint(&clocks, &gates);
+        let (ends, nets) = latchfind::diag::flat_ends(&ckt, &rep);
+        latchfind::diag::print_ends(&ends, &nets, &clocks, ends_max, &|_| true);
     }
     if timing {
         latchfind::hier::print_sim_stats();
@@ -345,58 +303,3 @@ fn main() {
     std::mem::forget((ckt, rep, lib, cache));
 }
 
-/// stderr: per root (name, clock-like nets, ends), the first `max` ends.
-fn print_ends(per: &[(String, usize, Vec<String>)], max: usize) {
-    for (root, nets, ends) in per {
-        if ends.is_empty() {
-            continue;
-        }
-        let shown = ends.len().min(max);
-        let nets = if *nets > 0 { format!("{nets} clock-like net(s), ") } else { String::new() };
-        eprintln!("[clock-end] {root}: {nets}stops at {} net(s) without reaching a latch (first {shown}):", ends.len());
-        for e in ends.iter().take(max) {
-            eprintln!("  {e}");
-        }
-    }
-}
-
-/// stderr: two clocks given as separate roots (`--clock A --clock B`) that
-/// stop at the same gate: likely the two legs of one differential clock,
-/// which only moves a receiver when given as one root `--clock A:B`.
-fn pair_hint(clocks: &[String], gates: &[(String, String)]) {
-    let single = |r: &str| clocks.iter().any(|c| c == r);
-    let mut seen: Vec<(String, String)> = vec![];
-    for (i, (ra, ga)) in gates.iter().enumerate() {
-        if !single(ra) {
-            continue;
-        }
-        for (rb, gb) in &gates[i + 1..] {
-            if ga == gb && ra != rb && single(rb) && !seen.iter().any(|(a, b)| (a == ra && b == rb) || (a == rb && b == ra)) {
-                seen.push((ra.clone(), rb.clone()));
-                eprintln!(
-                    "[clock] hint: {ra} and {rb} were given as two separate clocks and both stop at the same gate ({ga}): \
-                     if they are the two legs of one differential clock, give them as one --clock {ra}:{rb} \
-                     (separate roots move one at a time, which a differential receiver does not pass)"
-                );
-            }
-        }
-    }
-}
-
-/// stderr: oscillators no given clock reaches (candidates for an extra --clock).
-fn warn_free_osc(list: Vec<Vec<String>>) {
-    if list.is_empty() {
-        return;
-    }
-    eprintln!(
-        "[warn] {} oscillating loop(s) (never used as clock roots; if one is a clock source, add one of its nets as --clock):",
-        list.len()
-    );
-    for l in list.iter().take(20) {
-        let more = if l.len() > 6 { format!(" ... ({} nets)", l.len()) } else { String::new() };
-        eprintln!("  {}{more}", l.iter().take(6).cloned().collect::<Vec<_>>().join(" "));
-    }
-    if list.len() > 20 {
-        eprintln!("  ... {} more", list.len() - 20);
-    }
-}

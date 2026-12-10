@@ -193,3 +193,57 @@ fn long_cell_chain() {
     assert_eq!(st.hier.unconverged, 0);
     assert_eq!(hier(&t, "TOP", &clocks, false), f);
 }
+
+/// A flop pipeline at one level, with a chop made of gate cells on every flop
+/// output: a flop's output is a clock (it toggles with CK) only once the flop
+/// cell before it is known to pass it on, so opening the cells on reconvergent
+/// clock paths one wave at a time would re-flatten the level once per stage.
+/// The level is opened in a few passes and finds what the flat run finds.
+#[test]
+fn flop_pipeline_opens_in_few_passes() {
+    let mut t = String::from(".SUBCKT TOP CK D VDD VSS\nXF0 D q0 CK VDD VSS DFF\n");
+    for k in 0..12 {
+        t.push_str(&format!("XF{} q{k} q{} CK VDD VSS DFF\n", k + 1, k + 1));
+        t.push_str(&format!("XD{k}a q{k} d{k}a VDD VSS DINV\nXD{k}b d{k}a d{k}b VDD VSS DINV\nXD{k}c d{k}b d{k}c VDD VSS DINV\n"));
+        t.push_str(&format!("XN{k} q{k} d{k}c pb{k} VDD VSS NAND2\nXO{k} pb{k} p{k} VDD VSS INV\nXL{k} D l{k} p{k} pb{k} VDD VSS TGLAT\n"));
+    }
+    t.push_str(".ENDS\n");
+    let clocks = vec!["CK".to_string()];
+    let f = flat(&t, "TOP", &clocks);
+    assert_eq!(f.iter().filter(|k| k.3).count(), 12, "{f:?}");
+    let texts = vec![CELLS.to_string(), t.clone()];
+    let lib = cdl::parse_all(&texts, &models()).unwrap();
+    let mut out = vec![];
+    let st = pulsefind::hier::run(&lib, Some("TOP"), &models(), &clocks, Options::default(), false, false, &mut out).unwrap();
+    let top = st.hier.slowest.iter().find(|s| s.1 == "TOP" || s.1 == "(top)").unwrap_or_else(|| panic!("{:?}", st.hier.slowest));
+    assert!(top.5 <= latchfind::hier::HOOK_WAVES + 3, "top level flattened {} times", top.5);
+    assert_eq!(hier(&t, "TOP", &clocks, false), f);
+}
+
+/// `--hier` keeps where a given clock stops (`[clock-end]`, as latchfind):
+/// here a differential buffer whose reference is an unknown supply.
+#[test]
+fn clock_end_is_kept() {
+    let t = "\
+.SUBCKT DBUF in vref vb out VDD VSS
+MN1 x in t VSS nch W=2u L=0.1u
+MN2 y vref t VSS nch W=2u L=0.1u
+MN3 t vb VSS VSS nch W=4u L=0.5u
+MP1 x x VDD VDD pch W=2u L=0.1u
+MP2 y x VDD VDD pch W=2u L=0.1u
+XI y out VDD VSS INV
+.ENDS
+.SUBCKT TOP CK VREF VB DIN Q VDD VSS
+XB1 CK VREF VB ckr VDD VSS DBUF
+XB2 ckr ckb VDD VSS INV
+XB3 ckb ckbuf VDD VSS INV
+XL DIN Q ckbuf ckb VDD VSS TGLAT
+.ENDS
+";
+    let cfg = Config::parse("supply = V.*\nnmos = nch.*\npmos = pch.*\n").unwrap();
+    let texts = vec![CELLS.to_string(), t.to_string()];
+    let lib = cdl::parse_all(&texts, &cfg).unwrap();
+    let mut out = vec![];
+    let st = pulsefind::hier::run(&lib, Some("TOP"), &cfg, &["CK".to_string()], Options::default(), false, false, &mut out).unwrap();
+    assert!(st.ends.iter().any(|(r, l, _)| r == "CK" && l.contains("XB1")), "{:?}", st.ends);
+}

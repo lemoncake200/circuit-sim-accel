@@ -15,6 +15,7 @@ fn main() {
     let mut open_all = false;
     let mut profile: Option<String> = None;
     let mut allow_undefined = false;
+    let mut ends_max: usize = 5;
     let mut opt = Options::default();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -35,6 +36,7 @@ fn main() {
             "--timing" => timing = true,
             "--hier-open-all" => open_all = true,
             "--allow-undefined" => allow_undefined = true,
+            "--clock-ends" => ends_max = val(&mut args, "--clock-ends N").parse().unwrap_or_else(|_| fail("--clock-ends N: a number (0 = off)")),
             "--profile" => profile = Some(val(&mut args, "--profile FILE")),
             "--data-depth" => opt.data_depth = val(&mut args, "--data-depth N").parse().unwrap_or_else(|_| fail("--data-depth N: a number")),
             "--data-budget" => opt.data_budget = val(&mut args, "--data-budget N").parse().unwrap_or_else(|_| fail("--data-budget N: a number")),
@@ -48,11 +50,12 @@ fn main() {
         }
     }
     if files.is_empty() || clocks.is_empty() {
-        eprintln!("usage: pulsefind FILE.cdl... [--top SUBCKT] [--config rules.cfg] --clock CK [--clock WCK] [--jsonl] [--all-findings] [--data-depth N (0 = pulses from clock nets only)] [--data-budget N (default 20000, 0 = no limit)] [--hier [--hier-open-all] [--timing] [--profile FILE]] [--allow-undefined]");
+        eprintln!("usage: pulsefind FILE.cdl... [--top SUBCKT] [--config rules.cfg] --clock CK [--clock WCK] [--jsonl] [--all-findings] [--data-depth N (0 = pulses from clock nets only)] [--data-budget N (default 20000, 0 = no limit)] [--hier [--hier-open-all] [--timing] [--profile FILE]] [--allow-undefined] [--clock-ends N]");
         eprintln!("  --hier: analyze each subckt once per clock context (full chip); JSONL output");
         eprintln!("  --clock: a net of the top cell or one inside a cell by its instance path (XB/XC/CK), any case; CK_T:CK_C = differential pair");
         eprintln!("  --hier-open-all: also expand small cells no clock reaches (pulses made from data nets)");
         eprintln!("  --profile FILE: per-cell sizes, time and RSS as JSON lines, no names (see latchfind --profile)");
+        eprintln!("  --clock-ends N: stderr: per given clock, where it stops without reaching a latch (first N, default 5, 0 = off; see latchfind --help)");
         eprintln!("  --allow-undefined: read masters without a definition or a rule as black boxes (default: stop and list them, see latchfind --check)");
         std::process::exit(2);
     }
@@ -91,7 +94,7 @@ fn main() {
     }
     if use_hier {
         latchfind::hier::PROFILE.store(profile.is_some(), std::sync::atomic::Ordering::Relaxed);
-        run_hier(&lib, t0, top.as_deref(), &cfg, &clocks, opt, open_all, all, timing, profile.as_deref());
+        run_hier(&lib, t0, top.as_deref(), &cfg, &clocks, opt, open_all, all, timing, profile.as_deref(), ends_max);
         // skip freeing a large heap at exit
         std::mem::forget(lib);
         return;
@@ -106,6 +109,11 @@ fn main() {
         }
     }
     latchfind::analysis::warn_capped();
+    if ends_max > 0 {
+        let (ends, nets) = latchfind::diag::flat_ends(&ckt, &out.report);
+        let given = latchfind::diag::given_roots(&clocks);
+        latchfind::diag::print_ends(&ends, &nets, &clocks, ends_max, &|r| given.iter().any(|g| g == r) || r == "(several roots)");
+    }
     if out.data_skipped > 0 {
         eprintln!(
             "[pulsefind] warning: data-stem pulse search stopped at --data-budget {} ({} data stems skipped); pulses made from data (ATD) may be missing. Raise --data-budget (0 = no limit) to search all",
@@ -307,7 +315,7 @@ fn during_pulse(o: &Output, root: &str, tw: Option<bool>) -> Option<bool> {
 
 /// `--hier`: pulse detection per (subckt, clock context) on latchfind's `Hier`.
 #[allow(clippy::too_many_arguments)]
-fn run_hier(lib: &cdl::Library, t0: std::time::Instant, top: Option<&str>, cfg: &Config, clocks: &[String], opt: Options, open_all: bool, all: bool, timing: bool, profile: Option<&str>) {
+fn run_hier(lib: &cdl::Library, t0: std::time::Instant, top: Option<&str>, cfg: &Config, clocks: &[String], opt: Options, open_all: bool, all: bool, timing: bool, profile: Option<&str>, ends_max: usize) {
     let so = std::io::stdout();
     let mut out = std::io::BufWriter::new(so.lock());
     let st = pulsefind::hier::run(lib, top, cfg, clocks, opt, open_all, all, &mut out).unwrap_or_else(|e| {
@@ -332,9 +340,9 @@ fn run_hier(lib: &cdl::Library, t0: std::time::Instant, top: Option<&str>, cfg: 
     }
     latchfind::analysis::warn_capped();
     latchfind::hier::warn_bad_roots();
-    if st.hier.unconverged > 0 && !timing {
-        eprintln!("[warn] {} level(s) did not converge (clock contexts still changing): latches and pulses there may be incomplete", st.hier.unconverged);
-    }
+    let given = latchfind::diag::given_roots(clocks);
+    latchfind::diag::print_ends(&st.ends, &[], clocks, ends_max, &|r| given.iter().any(|g| g == r) || r == "(several roots)");
+    latchfind::diag::hier_warnings(st.hier.unconverged, &st.hier.unconverged_cells, &st.notes);
     if !st.data_limited.is_empty() {
         eprintln!(
             "[pulsefind] warning: data-stem pulse search stopped at --data-budget {} in {} level(s); pulses made from data (ATD) there may be missing. Raise --data-budget (0 = no limit) to search all: {}",
