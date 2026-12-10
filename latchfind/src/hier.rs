@@ -326,6 +326,9 @@ pub struct HierStats {
     /// What the kept cell results hold at the end of the run (see `Hier::results`):
     /// results, latch records, box uses, port outputs, clock ends.
     pub result_sizes: Option<(usize, usize, usize, usize, usize)>,
+    /// Approximate heap bytes of the kept cell results (`--timing`): latch
+    /// records, box uses, derived roots, the rest.
+    pub result_bytes: Option<[usize; 4]>,
     /// Seconds in each step over all levels (own time, children excluded):
     /// flatten, build (hints + circuit), analyze, opens, children, finish,
     /// level hook (pulsefind's per-level pulse search).
@@ -391,6 +394,10 @@ impl HierStats {
         print_sim_stats();
         if let Some((n, l, b, o, e)) = self.result_sizes {
             eprintln!("[hier] cell results kept: {n} results, {l} latch records, {b} box uses, {o} port outputs, {e} clock ends");
+        }
+        if let Some([l, b, d, r]) = self.result_bytes {
+            let mb = |x: usize| x as f64 / 1048576.0;
+            eprintln!("[hier] cell results size (approx.): latch records {:.0} MB, box uses {:.0} MB, derived roots {:.0} MB, rest {:.0} MB", mb(l), mb(b), mb(d), mb(r));
         }
         for (t, m, d, n, c, fl, r) in &self.slowest {
             eprintln!("[hier] own time {t:>7.3} s  {m}: {d} devices, {n} nets, {c} closed children, {fl} flattens, {r} rounds");
@@ -560,8 +567,11 @@ enum Sink<'x> {
         used: &'x mut FxHashSet<String>,
         pulse: bool,
     },
+    /// Each derived root: (full name, JSON record line (empty unless
+    /// `lines`), review tags).
     Roots {
-        out: &'x mut Vec<(String, String, Vec<String>)>,
+        out: &'x mut dyn FnMut(&str, &str, &[String]) -> std::io::Result<()>,
+        lines: bool,
     },
     Rails {
         out: &'x mut crate::rails::Asks,
@@ -963,6 +973,10 @@ fn opens_key(rep: &Report) -> u64 {
     h.finish()
 }
 
+/// Nanoseconds the level hook's searches spent re-analyzing a level without
+/// its derived roots (part of the `level hook` step; `--timing`).
+pub static HOOK_REANALYZE_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Run the level hook on an analysis: the search sees the level without its
 /// own derived roots, as a flat run searches before seeding any.
 #[allow(clippy::too_many_arguments)]
@@ -982,7 +996,9 @@ fn hook_derive(
     let search = if derived.is_empty() {
         rep
     } else {
+        let t = std::time::Instant::now();
         rep0 = analyze_structured(ckt, st, seeds, &[], sim);
+        HOOK_REANALYZE_NS.fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         &rep0
     };
     let fd: Vec<bool> = search.roots.iter().map(|r| data_roots.contains(r)).collect();
@@ -1109,7 +1125,57 @@ impl<'a> Hier<'a> {
             h.results.iter().map(|r| r.outputs.len()).sum(),
             h.results.iter().map(|r| r.ends.len()).sum(),
         ));
+        if crate::cone::progress() {
+            h.stats.result_bytes = Some(h.result_bytes());
+        }
         Ok(h)
+    }
+
+    /// Approximate heap bytes of the kept results: [latch records, box uses,
+    /// derived roots, the rest]. Shared names count once per use (an upper
+    /// bound on what they hold).
+    fn result_bytes(&self) -> [usize; 4] {
+        use std::mem::size_of;
+        let nm = |n: &Name| 16 + n.len();
+        let r1 = |r: &RootRef| match r {
+            RootRef::Local(s) => s.capacity(),
+            _ => 0,
+        };
+        let rr = |r: &Option<RootRef>| r.as_ref().map_or(0, r1);
+        let names = |v: &[Name]| v.len() * size_of::<Name>() + v.iter().map(nm).sum::<usize>();
+        let strs = |v: &[String]| v.len() * size_of::<String>() + v.iter().map(|s| s.capacity()).sum::<usize>();
+        let mut t = [0usize; 4];
+        for r in &self.results {
+            for l in &r.latches {
+                t[0] += size_of::<HLatch>() + nm(&l.class) + rr(&l.root);
+                t[0] += l.ctrl.len() * size_of::<HCtrl>() + l.ctrl.iter().map(|c| nm(&c.net) + rr(&c.root)).sum::<usize>();
+                t[0] += names(&l.data) + names(&l.storage) + names(&l.out) + names(&l.data_ctrl) + strs(&l.review);
+            }
+            for b in &r.boxes {
+                t[1] += size_of::<BoxUse>() + b.path.capacity();
+                t[1] += b.ports.len() * size_of::<(u16, Name)>() + b.ports.iter().map(|p| nm(&p.1)).sum::<usize>();
+                t[1] += b.roots.len() * size_of::<RootRef>() + b.roots.iter().map(r1).sum::<usize>();
+                for (_, v) in b.port_out.iter().chain(&b.port_drv) {
+                    t[1] += size_of::<(u16, Vec<Name>)>() + names(v);
+                }
+                t[1] += b.unread.len() * 2;
+            }
+            for d in &r.derived {
+                t[2] += size_of::<HRoot>() + d.name.capacity() + strs(&d.review);
+                for (k, f) in &d.fields {
+                    t[2] += size_of::<(String, HField)>() + k.capacity();
+                    t[2] += match f {
+                        HField::Net(s) | HField::Raw(s) => s.capacity(),
+                        HField::Text(v) => v.iter().map(|x| 32 + x.as_ref().map_or_else(|e| e.capacity(), |o| o.capacity())).sum(),
+                    };
+                }
+            }
+            t[2] += r.data_roots.iter().map(|s| 32 + s.capacity()).sum::<usize>();
+            t[3] += size_of::<CellResult>() + r.master.capacity() + names(&r.port_names);
+            t[3] += r.outputs.len() * size_of::<(u16, PortOut)>() + r.ends.len() * 96 + r.rails.len() * 64;
+            t[3] += r.report.as_ref().map_or(0, |s| s.capacity());
+        }
+        t
     }
 
     /// `opaque_in`: ports on a net that a flat build puts in an opaque CCC
@@ -2105,7 +2171,8 @@ impl<'a> Hier<'a> {
         let mut outs: Vec<Vec<(u32, Out)>> = vec![vec![]; nb];
         let mut queue: std::collections::VecDeque<usize> = (0..nb).collect();
         // (a, b): a is b's static inverse here (see `summary::inverse_nets`)
-        let mut inv_nets: Option<Vec<(u32, u32)>> = None;
+        // by net a: the nets b (a child looks up its own port nets, not every pair)
+        let mut inv_nets: Option<FxHashMap<u32, Vec<u32>>> = None;
         let mut queued = vec![true; nb];
         // values only grow (none -> reached -> clock -> multi), so this ends; the
         // cap is a guard against a bug, not a limit expected to be hit
@@ -2256,9 +2323,21 @@ impl<'a> Hier<'a> {
                     .rev()
                     .map(|(k, &(_, p))| (p, k as u16))
                     .collect();
-                let inv_nets = inv_nets.get_or_insert_with(|| crate::summary::inverse_nets(ckt, &self.sums));
-                let mut inv: Vec<(u16, u16)> =
-                    inv_nets.iter().filter_map(|&(a, b)| Some((*port_of.get(&a)?, *port_of.get(&b)?))).collect();
+                let inv_nets = inv_nets.get_or_insert_with(|| {
+                    let mut m: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+                    for (a, b) in crate::summary::inverse_nets(ckt, &self.sums) {
+                        m.entry(a).or_default().push(b);
+                    }
+                    m
+                });
+                let mut inv: Vec<(u16, u16)> = vec![];
+                for (&a, &ka) in &port_of {
+                    for b in inv_nets.get(&a).into_iter().flatten() {
+                        if let Some(&kb) = port_of.get(b) {
+                            inv.push((ka, kb));
+                        }
+                    }
+                }
                 inv.sort_unstable();
                 inv.dedup();
                 let r = self.child(&master, &ctx, co, op, join, inv)?;
@@ -3116,9 +3195,19 @@ impl<'a> Hier<'a> {
     /// record line, review tags). Net names are flat, as in the latch records.
     pub fn derived_roots(&self) -> Vec<(String, String, Vec<String>)> {
         let mut out = vec![];
-        let mut sink = Sink::Roots { out: &mut out };
-        let _ = self.emit(&mut sink);
+        let _ = self.for_each_derived_root(true, &mut |n, l, r| {
+            out.push((n.to_string(), l.to_string(), r.to_vec()));
+            Ok(())
+        });
         out
+    }
+
+    /// [`Hier::derived_roots`] one at a time, without keeping them: `f(full
+    /// name, JSON record line (empty unless `lines`), review tags)`, in the
+    /// same order.
+    pub fn for_each_derived_root(&self, lines: bool, f: &mut dyn FnMut(&str, &str, &[String]) -> std::io::Result<()>) -> std::io::Result<()> {
+        let mut sink = Sink::Roots { out: f, lines };
+        self.emit(&mut sink)
     }
 
     /// Supplies of unknown level that a clock / pulse / latch result depends
@@ -3175,26 +3264,29 @@ impl<'a> Hier<'a> {
     ) -> std::io::Result<()> {
         let r = &self.results[rid];
         let list = |v: &[String]| format!("[{}]", v.iter().map(|x| js(x)).collect::<Vec<_>>().join(","));
-        if let Sink::Roots { out } = sink {
+        if let Sink::Roots { out, lines } = sink {
             for d in &r.derived {
                 let full = format!("{}{}", sc.prefix, d.name);
-                let mut line = format!("{{\"type\":\"root\",\"name\":{}", js(&full));
-                for (k, v) in &d.fields {
-                    let v = match v {
-                        HField::Net(net) => js(&sc.map(net).string()),
-                        HField::Text(parts) => js(&parts
-                            .iter()
-                            .map(|p| match p {
-                                Ok(net) => sc.map(net).string(),
-                                Err(t) => t.clone(),
-                            })
-                            .collect::<String>()),
-                        HField::Raw(raw) => raw.clone(),
-                    };
-                    line.push_str(&format!(",{}:{v}", js(k)));
+                let mut line = String::new();
+                if *lines {
+                    line = format!("{{\"type\":\"root\",\"name\":{}", js(&full));
+                    for (k, v) in &d.fields {
+                        let v = match v {
+                            HField::Net(net) => js(&sc.map(net).string()),
+                            HField::Text(parts) => js(&parts
+                                .iter()
+                                .map(|p| match p {
+                                    Ok(net) => sc.map(net).string(),
+                                    Err(t) => t.clone(),
+                                })
+                                .collect::<String>()),
+                            HField::Raw(raw) => raw.clone(),
+                        };
+                        line.push_str(&format!(",{}:{v}", js(k)));
+                    }
+                    line.push_str(&format!(",\"review\":{}}}", list(&d.review)));
                 }
-                line.push_str(&format!(",\"review\":{}}}", list(&d.review)));
-                out.push((full, line, d.review.clone()));
+                out(&full, &line, &d.review)?;
             }
         }
         if let Sink::Rails { out } = sink {

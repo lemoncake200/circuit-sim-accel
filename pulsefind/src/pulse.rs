@@ -42,7 +42,7 @@ impl Edge {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pulse {
     /// Edge of the stem (or trigger) that produces the pulse.
     pub edge: Edge,
@@ -141,6 +141,39 @@ pub struct LoopCore {
 /// Toggle-search results by loop (see [`Detector::with_loop_memo`]).
 pub type LoopMemo = std::cell::RefCell<latchfind::fx::FxHashMap<u64, LoopCore>>;
 
+/// What the mode simulations of one reconvergence region found (see
+/// `Detector::reconv`). They read nothing but the region's logic, which nets
+/// are the stem, the output and the side inputs, and constants, so a region of
+/// the same shape (the same pulse generator on another clock branch, or
+/// another stem of the same branch whose path to it has the same shape) gets
+/// the same answer: see [`ReconvMemo`].
+#[derive(Clone, Debug, PartialEq)]
+struct ModeSims {
+    binary_modes: usize,
+    dep_modes: usize,
+    pulses: Vec<Pulse>,
+    /// Side-input assignments (bit j = side input j) of the modes that pulse.
+    pulse_modes: Vec<usize>,
+    arrivals: Vec<(u32, u32)>,
+    unsettled: bool,
+}
+
+/// [`ModeSims`] by region shape: a 128-bit hash of the region with its nets
+/// numbered in a fixed order (stem, output, side inputs, then as the region's
+/// CCCs list them) and each CCC's truth table. Tables are told apart by
+/// address, so the memo holds them (an address is never reused while held).
+#[derive(Default)]
+pub struct ReconvMemo {
+    map: latchfind::fx::FxHashMap<u128, ModeSims>,
+    pins: latchfind::fx::FxHashMap<usize, std::sync::Arc<latchfind::circuit::Table>>,
+    /// Lookups answered from the memo, and regions simulated.
+    pub hits: usize,
+    pub misses: usize,
+}
+
+/// Entries kept before a [`ReconvMemo`] starts over (a few hundred bytes each).
+const RECONV_MEMO_MAX: usize = 100_000;
+
 pub struct Detector<'a> {
     ckt: &'a Circuit,
     g: &'a Graph,
@@ -161,6 +194,13 @@ pub struct Detector<'a> {
     ctrl: Vec<bool>,
     /// Loop results kept across searches, and a fingerprint of this circuit.
     loop_memo: Option<(&'a LoopMemo, u64)>,
+    /// Region simulations kept across searches (see [`Detector::with_reconv_memo`]),
+    /// else for this search only.
+    reconv_memo: Option<&'a std::cell::RefCell<ReconvMemo>>,
+    own_memo: std::cell::RefCell<ReconvMemo>,
+    /// Simulate again every region the memo answers and panic on a difference
+    /// (tests; see [`Detector::with_memo_check`]).
+    check_memo: bool,
 }
 
 impl<'a> Detector<'a> {
@@ -220,7 +260,7 @@ impl<'a> Detector<'a> {
                 }
             }
         }
-        Detector { ckt, g, rep, opt, stage, succ, pred, data_used: Default::default(), data_skipped: Default::default(), from_data, ctrl: vec![], loop_memo: None }
+        Detector { ckt, g, rep, opt, stage, succ, pred, data_used: Default::default(), data_skipped: Default::default(), from_data, ctrl: vec![], loop_memo: None, reconv_memo: None, own_memo: Default::default(), check_memo: false }
     }
 
     /// (reconvergence points examined from data stems, data stems skipped
@@ -240,6 +280,20 @@ impl<'a> Detector<'a> {
     /// `ckt_key` (the caller's fingerprint of the circuit: same nets and devices).
     pub fn with_loop_memo(mut self, memo: &'a LoopMemo, ckt_key: u64) -> Self {
         self.loop_memo = Some((memo, ckt_key));
+        self
+    }
+
+    /// Keep region simulations in `memo` (shared by the searches of a run;
+    /// see [`ReconvMemo`]).
+    pub fn with_reconv_memo(mut self, memo: &'a std::cell::RefCell<ReconvMemo>) -> Self {
+        self.reconv_memo = Some(memo);
+        self
+    }
+
+    /// Tests: every region simulation the memo answers is simulated again and
+    /// must agree (the memo is keyed by region shape, see [`ReconvMemo`]).
+    pub fn with_memo_check(mut self) -> Self {
+        self.check_memo = true;
         self
     }
 
@@ -269,8 +323,12 @@ impl<'a> Detector<'a> {
     }
 
     pub fn run(&self) -> Vec<Finding> {
+        let t = std::time::Instant::now();
         let mut v = self.open_loop();
+        crate::stats::time(crate::stats::Step::OpenLoop, t);
+        let t = std::time::Instant::now();
         v.extend(self.loops());
+        crate::stats::time(crate::stats::Step::Loops, t);
         v
     }
 
@@ -369,6 +427,7 @@ impl<'a> Detector<'a> {
                 if data {
                     self.data_used.set(self.data_used.get() + 1);
                 }
+                crate::stats::reconv(data);
                 if let Some(f) = self.reconv(s, r, &bitsm, opposite) {
                     // which stem to report for a net: a pulse under every side
                     // input first, then on more edges, then the nearest stem
@@ -442,63 +501,42 @@ impl<'a> Detector<'a> {
         let enumerate = side.len() <= self.opt.max_side;
         let combos = if enumerate { 1usize << side.len() } else { 1 };
         let tmax = 4 * self.opt.depth as u32 + 16;
-        let settle = |sv: Val, sa: usize| -> Option<Sim> {
-            let mut sim = Sim::new(ckt, self.g, &region);
-            let mut ch = vec![(s, sv)];
-            for (j, &n) in side.iter().enumerate() {
-                ch.push((n, if enumerate { Val::from_bit((sa >> j) & 1 == 1) } else { Val::X }));
+        let key = self.region_key(s, r, &region, &side, opposite, enumerate, tmax);
+        let memo = self.reconv_memo.unwrap_or(&self.own_memo);
+        let known = memo.borrow().map.get(&key).cloned();
+        let sims = match known {
+            Some(m) => {
+                memo.borrow_mut().hits += 1;
+                if self.check_memo {
+                    let fresh = self.mode_sims(s, r, &region, &side, enumerate, combos, tmax);
+                    assert_eq!(m, fresh, "region memo differs from a simulation at net {}", self.name(r));
+                }
+                m
             }
-            sim.run(&ch, tmax).settled.then_some(sim)
+            None => {
+                let m = self.mode_sims(s, r, &region, &side, enumerate, combos, tmax);
+                let mut mm = memo.borrow_mut();
+                mm.misses += 1;
+                if mm.map.len() >= RECONV_MEMO_MAX {
+                    mm.map.clear();
+                    mm.pins.clear();
+                }
+                for &c in &region {
+                    if let Some(t) = &ckt.tables[c] {
+                        mm.pins.entry(std::sync::Arc::as_ptr(t) as usize).or_insert_with(|| t.clone());
+                    }
+                }
+                mm.map.insert(key, m.clone());
+                m
+            }
         };
-        // Per side-input assignment ("mode"): is R's steady state independent of the stem,
-        // and does a stem edge produce a pulse on R?
-        let mut binary_modes = 0usize;
-        let mut dep_modes = 0usize;
-        let mut pulses: Vec<Pulse> = vec![];
+        let ModeSims { binary_modes, dep_modes, pulses, pulse_modes, arrivals, unsettled } = sims;
         let mut enables: BTreeSet<String> = BTreeSet::new();
         let mut cond_sets: BTreeSet<Vec<(u32, bool)>> = BTreeSet::new();
-        let mut arrivals: Vec<(u32, u32)> = vec![];
-        // a mode that did not settle (a limit, not an answer)
-        let mut unsettled = false;
-        for sa in 0..combos {
-            let (Some(s0), Some(s1)) = (settle(Val::Zero, sa), settle(Val::One, sa)) else {
-                unsettled = true;
-                continue;
-            };
-            let (r0, r1) = (s0.get(r), s1.get(r));
-            if !r0.is_bin() || !r1.is_bin() {
-                continue;
-            }
-            binary_modes += 1;
-            let dep = r0 != r1;
-            if dep {
-                dep_modes += 1;
-            }
-            let mut arr = (0, 0);
-            for (edge, mut sim, to) in [(Edge::Rise, s0, Val::One), (Edge::Fall, s1, Val::Zero)] {
-                let init = sim.get(r);
-                let tr = sim.run(&[(s, to)], tmax);
-                let w = tr.waveform(r, init);
-                let last = w.last().unwrap().0;
-                match edge {
-                    Edge::Rise => arr.0 = last,
-                    Edge::Fall => arr.1 = last,
-                }
-                if let (false, Some((level, start, width))) = (dep, pulse_of(&w, init)) {
-                    if !pulses.iter().any(|p| p.edge == edge) {
-                        pulses.push(Pulse { edge, level, start, width });
-                    }
-                    if enumerate && !side.is_empty() {
-                        let cond: Vec<String> =
-                            side.iter().enumerate().map(|(j, &n)| format!("{}={}", self.name(n), (sa >> j) & 1)).collect();
-                        enables.insert(cond.join(","));
-                        cond_sets.insert(side.iter().enumerate().map(|(j, &n)| (n, (sa >> j) & 1 == 1)).collect());
-                    }
-                }
-            }
-            if dep {
-                arrivals.push(arr);
-            }
+        for &sa in &pulse_modes {
+            let cond: Vec<String> = side.iter().enumerate().map(|(j, &n)| format!("{}={}", self.name(n), (sa >> j) & 1)).collect();
+            enables.insert(cond.join(","));
+            cond_sets.insert(side.iter().enumerate().map(|(j, &n)| (n, (sa >> j) & 1 == 1)).collect());
         }
         if binary_modes == 0 {
             // no side-input mode gave R a 0/1 value: branches of opposite parity meet,
@@ -571,6 +609,106 @@ impl<'a> Detector<'a> {
             detail,
             limited: !enumerate,
         })
+    }
+
+    /// The region with its nets numbered in a fixed order: stem, output,
+    /// side inputs (in their order), then as the CCCs (in region order) list
+    /// their inputs and outputs; each CCC by its table and its numbered pins.
+    /// Two regions with equal keys simulate alike (see [`ModeSims`]).
+    #[allow(clippy::too_many_arguments)]
+    fn region_key(&self, s: u32, r: u32, region: &[usize], side: &[u32], opposite: bool, enumerate: bool, tmax: u32) -> u128 {
+        use std::hash::{Hash, Hasher};
+        let ckt = self.ckt;
+        let mut local: latchfind::fx::FxHashMap<u32, u32> = latchfind::fx::FxHashMap::default();
+        let id = |n: u32, local: &mut latchfind::fx::FxHashMap<u32, u32>| -> u64 {
+            let k = local.len() as u32;
+            *local.entry(n).or_insert(k) as u64
+        };
+        let mut v: Vec<u64> = vec![opposite as u64, enumerate as u64, tmax as u64, side.len() as u64, region.len() as u64];
+        v.push(id(s, &mut local));
+        v.push(id(r, &mut local));
+        for &n in side {
+            v.push(id(n, &mut local));
+        }
+        for &c in region {
+            let cc = &ckt.cccs[c];
+            v.push(ckt.tables[c].as_ref().map(|t| std::sync::Arc::as_ptr(t) as usize as u64).unwrap_or(u64::MAX));
+            v.push(cc.inputs.len() as u64);
+            for &n in &cc.inputs {
+                v.push(id(n, &mut local));
+            }
+            v.push(cc.outputs.len() as u64);
+            for &n in &cc.outputs {
+                v.push(id(n, &mut local));
+            }
+        }
+        let mut a = std::collections::hash_map::DefaultHasher::new();
+        let mut b = std::collections::hash_map::DefaultHasher::new();
+        0x5a5au16.hash(&mut a);
+        0xa5a5_a5a5_a5a5u64.hash(&mut b);
+        v.hash(&mut a);
+        v.hash(&mut b);
+        ((a.finish() as u128) << 64) | b.finish() as u128
+    }
+
+    /// Per side-input assignment ("mode"): is R's steady state independent of
+    /// the stem, and does a stem edge produce a pulse on R?
+    #[allow(clippy::too_many_arguments)]
+    fn mode_sims(&self, s: u32, r: u32, region: &[usize], side: &[u32], enumerate: bool, combos: usize, tmax: u32) -> ModeSims {
+        let ckt = self.ckt;
+        let settle = |sv: Val, sa: usize| -> Option<Sim> {
+            let mut sim = Sim::new(ckt, self.g, region);
+            let mut ch = vec![(s, sv)];
+            for (j, &n) in side.iter().enumerate() {
+                ch.push((n, if enumerate { Val::from_bit((sa >> j) & 1 == 1) } else { Val::X }));
+            }
+            sim.run(&ch, tmax).settled.then_some(sim)
+        };
+        let mut binary_modes = 0usize;
+        let mut dep_modes = 0usize;
+        let mut pulses: Vec<Pulse> = vec![];
+        let mut pulse_modes: BTreeSet<usize> = BTreeSet::new();
+        let mut arrivals: Vec<(u32, u32)> = vec![];
+        // a mode that did not settle (a limit, not an answer)
+        let mut unsettled = false;
+        for sa in 0..combos {
+            let (Some(s0), Some(s1)) = (settle(Val::Zero, sa), settle(Val::One, sa)) else {
+                unsettled = true;
+                continue;
+            };
+            let (r0, r1) = (s0.get(r), s1.get(r));
+            if !r0.is_bin() || !r1.is_bin() {
+                continue;
+            }
+            binary_modes += 1;
+            let dep = r0 != r1;
+            if dep {
+                dep_modes += 1;
+            }
+            let mut arr = (0, 0);
+            for (edge, mut sim, to) in [(Edge::Rise, s0, Val::One), (Edge::Fall, s1, Val::Zero)] {
+                let init = sim.get(r);
+                let tr = sim.run(&[(s, to)], tmax);
+                let w = tr.waveform(r, init);
+                let last = w.last().unwrap().0;
+                match edge {
+                    Edge::Rise => arr.0 = last,
+                    Edge::Fall => arr.1 = last,
+                }
+                if let (false, Some((level, start, width))) = (dep, pulse_of(&w, init)) {
+                    if !pulses.iter().any(|p| p.edge == edge) {
+                        pulses.push(Pulse { edge, level, start, width });
+                    }
+                    if enumerate && !side.is_empty() {
+                        pulse_modes.insert(sa);
+                    }
+                }
+            }
+            if dep {
+                arrivals.push(arr);
+            }
+        }
+        ModeSims { binary_modes, dep_modes, pulses, pulse_modes: pulse_modes.into_iter().collect(), arrivals, unsettled }
     }
 
     // ---------------- C ----------------

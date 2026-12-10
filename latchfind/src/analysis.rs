@@ -2305,7 +2305,19 @@ fn resp_key(ckt: &Circuit, rep: &Report, c: usize, root: usize) -> Option<RespKe
             ties.push((jj as u8, kk as u8));
         }
     }
-    for &(a, b) in &ckt.ext_inv {
+    // `ext_inv` is sorted: look up the pairs of this CCC's inputs, not every
+    // pair of the level (a level with many closed inverter cells has as many
+    // pairs), and take them in that sorted order
+    let mut ext: Vec<(u32, u32)> = vec![];
+    for &a in &cc.inputs {
+        let lo = ckt.ext_inv.partition_point(|x| x.0 < a);
+        ext.extend(ckt.ext_inv[lo..].iter().take_while(|x| x.0 == a));
+    }
+    if ext.len() > 1 {
+        ext.sort_unstable();
+        ext.dedup();
+    }
+    for (a, b) in ext {
         if let (Some(jj), Some(kk)) = (cc.inputs.iter().position(|&x| x == a), cc.inputs.iter().position(|&x| x == b)) {
             if !ties.contains(&(jj as u8, kk as u8)) {
                 ties.push((jj as u8, kk as u8));

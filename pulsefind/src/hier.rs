@@ -22,6 +22,9 @@ use latchfind::hier::{DerivedRoot, Field, Hier, HierStats, LevelDerived, LevelHo
 use std::collections::HashSet;
 use std::io::Write;
 
+/// Findings [`PulseHook::last`] holds at most (a few hundred bytes each).
+const LAST_FINDINGS: usize = 100_000;
+
 pub struct PulseHook {
     pub opt: Options,
     /// Expand every small child, not only the clock-reached ones (pulses made from
@@ -36,6 +39,9 @@ pub struct PulseHook {
     /// Odd-loop toggle results (see [`crate::pulse::LoopCore`]): a level searched
     /// again in another context or round usually has the same loops.
     pub loops: crate::pulse::LoopMemo,
+    /// Reconvergence region simulations (see [`crate::pulse::ReconvMemo`]):
+    /// the same pulse generator shape on many branches, levels and contexts.
+    pub reconv: std::cell::RefCell<crate::pulse::ReconvMemo>,
 }
 
 fn kind_str(f: &Finding) -> &'static str {
@@ -56,7 +62,9 @@ impl LevelHook for PulseHook {
     }
 
     fn derive(&self, master: Option<&str>, ckt: &Circuit, search: &Report, rep: &Report, from_data: &[bool], ctrl: &[bool]) -> LevelDerived {
+        let t0 = std::time::Instant::now();
         let g = Graph::new(ckt);
+        crate::stats::time(crate::stats::Step::Setup, t0);
         // the search depends only on the circuit and `search`: a later round
         // whose seeds did not change, or another context that clocks the same
         // nets, gets the findings found before
@@ -90,7 +98,10 @@ impl LevelHook for PulseHook {
         };
         let cached = self.last.borrow().get(&key).cloned();
         let findings: std::rc::Rc<Vec<Finding>> = match cached {
-            Some(f) => f,
+            Some(f) => {
+                crate::stats::search(true);
+                f
+            }
             None => {
                 // stage 0 = the clocked ports of this level (the TOP clocks at the
                 // top), except those clocked by a pulse root made from data
@@ -103,7 +114,10 @@ impl LevelHook for PulseHook {
                     })
                     .map(|&n| ckt.flat.name(n).to_string())
                     .collect();
-                let det = Detector::new_from_data(ckt, &g, search, &srcs, self.opt, from_data.to_vec()).with_ctrl(ctrl.to_vec()).with_loop_memo(&self.loops, ckt_key);
+                let t0 = std::time::Instant::now();
+                let det = Detector::new_from_data(ckt, &g, search, &srcs, self.opt, from_data.to_vec()).with_ctrl(ctrl.to_vec()).with_loop_memo(&self.loops, ckt_key).with_reconv_memo(&self.reconv);
+                crate::stats::time(crate::stats::Step::Setup, t0);
+                crate::stats::search(false);
                 let f = std::rc::Rc::new(det.run());
                 let (used, skipped) = det.data_work();
                 let mut dw = self.data_work.borrow_mut();
@@ -114,11 +128,16 @@ impl LevelHook for PulseHook {
                         dw.1.push((m.to_string(), skipped));
                     }
                 }
+                // bounded by findings held, not by searches: one search of a
+                // large level can hold many thousands
                 let mut last = self.last.borrow_mut();
-                if last.len() >= 256 {
+                let held: usize = last.values().map(|v| v.len()).sum();
+                if last.len() >= 256 || held + f.len() > LAST_FINDINGS {
                     last.clear();
                 }
-                last.insert(key, f.clone());
+                if f.len() <= LAST_FINDINGS {
+                    last.insert(key, f.clone());
+                }
                 f
             }
         };
@@ -179,7 +198,9 @@ impl LevelHook for PulseHook {
         }
         // ambiguous findings that reach a clock net of this level (a latch ctrl candidate)
         let rooted: HashSet<usize> = sel.iter().map(|x| x.0).collect();
+        let t0 = std::time::Instant::now();
         let ctrl_review = ambiguous_reach(ckt, &g, rep, findings, &rooted, self.opt.depth, &|x| rep.clocks.contains_key(&x), false);
+        crate::stats::time(crate::stats::Step::Review, t0);
         LevelDerived { roots, ctrl_review }
     }
 }
@@ -204,6 +225,9 @@ pub struct RunStats {
     pub ends: Vec<latchfind::diag::End>,
     /// Large cells a clocked structure crosses into, kept closed.
     pub notes: Vec<(String, String, &'static str)>,
+    /// Reconvergence regions simulated (the others had the shape of one
+    /// simulated before; see [`crate::pulse::ReconvMemo`]).
+    pub reconv_simulated: usize,
 }
 
 /// Run the hierarchical analysis and write JSONL: one `root` record per TOP clock,
@@ -227,32 +251,58 @@ pub fn run(
         // every pulse is listed, not only those that control a latch
         opt.latch_only = false;
     }
-    let hook = PulseHook { opt, open_all, data_work: Default::default(), last: Default::default(), loops: Default::default() };
+    let hook = PulseHook { opt, open_all, data_work: Default::default(), last: Default::default(), loops: Default::default(), reconv: Default::default() };
     let h = Hier::run_hooked(lib, top, cfg, clocks, &mut cache, &mut state, false, false, Some(&hook))?;
-    let roots = h.derived_roots();
-    let review: FxHashMap<String, Vec<String>> = roots.iter().map(|(n, _, r)| (n.clone(), r.clone())).collect();
+    // the searches' memos are not needed for the output
+    hook.last.borrow_mut().clear();
+    hook.loops.borrow_mut().clear();
+    let reconv_simulated = hook.reconv.borrow().misses;
+    *hook.reconv.borrow_mut() = Default::default();
     let io = |e: std::io::Error| e.to_string();
+    // The derived roots are walked twice rather than kept: a full chip has
+    // hundreds of thousands of root instances. First their review tags (only
+    // the roots that have some), then, after the latches, the records of
+    // those a latch uses.
+    let mut review: FxHashMap<String, Vec<String>> = FxHashMap::default();
+    let mut root_instances = 0usize;
+    h.for_each_derived_root(false, &mut |n, _, r| {
+        root_instances += 1;
+        // the last record of a name counts (as a map collected from all)
+        if r.is_empty() {
+            review.remove(n);
+        } else {
+            review.insert(n.to_string(), r.to_vec());
+        }
+        Ok(())
+    })
+    .map_err(io)?;
     for c in clocks {
         let name = c.split(':').next().unwrap_or("");
         writeln!(w, "{{\"type\":\"root\",\"name\":{},\"kind\":\"top_clock\"}}", latchfind::latches::js(name)).map_err(io)?;
     }
     let mut used = FxHashSet::default();
-    // pulsefind's latch record form: `type` and `id` first, `input`, ctrl `phase`
+    // pulsefind's record form: `type` and `id` first, `input`, ctrl `phase`
     let latches = h.write_latches_ext(&mut *w, &review, &mut used, true).map_err(io)?;
+    drop(review);
     let mut shown = 0usize;
-    let mut seen: HashSet<&str> = HashSet::new();
-    for (name, line, _) in &roots {
-        if (all || used.contains(name)) && seen.insert(name) {
-            writeln!(w, "{line}").map_err(io)?;
+    // the first record of each name (with `all`, of every root; else of the
+    // roots a latch uses: each is taken out of `used` once written)
+    let mut seen: FxHashSet<String> = FxHashSet::default();
+    h.for_each_derived_root(true, &mut |name, line, _| {
+        let first = if all { seen.insert(name.to_string()) } else { used.remove(name) };
+        if first {
+            writeln!(w, "{line}")?;
             shown += 1;
         }
-    }
+        Ok(())
+    })
+    .map_err(io)?;
     let (data_used, data_limited) = hook.data_work.borrow().clone();
     let mut profile = vec![];
     if h.profile {
         h.write_profile(&mut profile).map_err(io)?;
     }
-    let st = RunStats { latches, roots_shown: shown, root_instances: roots.len(), hier: h.stats.clone(), data_used, data_limited, profile, rails: h.rail_asks(), ends: latchfind::diag::hier_ends(&h), notes: h.boundary_notes_all() };
+    let st = RunStats { latches, roots_shown: shown, root_instances, hier: h.stats.clone(), data_used, data_limited, profile, rails: h.rail_asks(), ends: latchfind::diag::hier_ends(&h), notes: h.boundary_notes_all(), reconv_simulated };
     // skip freeing per-cell results of a big run
     std::mem::forget(h);
     Ok(st)

@@ -123,6 +123,7 @@ pub struct Circuit {
     /// level does not see (`--hier`: one of the parent between two ports, or
     /// one inside a closed child: EN / ENB), so clock evaluation never holds
     /// them at the same value, as a flat build, which sees the inverter, does not.
+    /// Sorted, without duplicates (looked up by binary search).
     pub ext_inv: Vec<(u32, u32)>,
 }
 

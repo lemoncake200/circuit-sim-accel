@@ -76,7 +76,11 @@ pulsefind chip.cdl --top TOP --clock CK --clock WCK --hier --timing > out.jsonl
 - `--data-budget N`: 한 층에서 data net 출발 재수렴 검사를 N번 하면 남은 data stem을 건너뛰고 끝에 `[pulsefind] warning:`으로 층 이름과 수를
   출력합니다 (예: 합성 랜덤 logic 층은 stem 약 2,500개 중 1,500~2,500개 건너뜀, 검사 한 번에 1~1.5 s). 그 층의 ATD가 빠질 수 있으니 필요하면
   값을 올리거나 0(무제한)으로 돌립니다.
-- 정의 없는 cell 처리, `--timing`, `--profile FILE`은 latchfind와 같습니다.
+- 같은 모양의 재수렴 영역(clock 가지마다 반복되는 chop 등)은 한 번만 시뮬레이션합니다: 영역의 CCC와 진리표, stem / 출력 / side 입력의 연결을
+  번호로 바꾼 모양이 같으면 결과가 같으므로 앞의 결과를 씁니다 (층과 문맥을 넘어 공유, 결과는 메모 없이 돈 것과 같음).
+- 정의 없는 cell 처리, `--timing`, `--profile FILE`은 latchfind와 같습니다. `--timing`은 더해서 `[pulse] level hook:` 줄(탐색 수, 단계별 시간,
+  재수렴 지점 수와 실제로 시뮬레이션한 수, 파생 root를 뺀 재분석 시간)과 `[hier] cell results size (approx.):` 줄(끝까지 유지하는 cell 결과의
+  대략 크기: latch record, box use, 파생 root, 나머지)을 출력합니다. 느리거나 RSS가 클 때 이 두 줄을 같이 보면 어디가 큰지 알 수 있습니다.
 - 출력 record 종류와 이름은 flat과 같습니다. pulse 관련 review 코드는 이름 없이 latch에 붙고 자세한 내용(조건, 폭, stem)은 `root` record에 있습니다.
 
 시험 netlist 10개(latch가 있는 모든 경우)에서 flat과 같은 latch / ctrl / input과 같은 종류의 root를 찾습니다 (`tests/hier.rs`, ATD는 `--hier-open-all`에서).
@@ -93,6 +97,18 @@ pulsefind chip.cdl --top TOP --clock CK --clock WCK --hier --timing > out.jsonl
 | `gen_chip.py --flat-cells 400000 --peri 20000 --variants 400` (latch 29만) | - | 29 s, 240 MB |
 | clock 체인 `gen_chain.py 100 10 cells.cdl 0 100000` (버퍼 cell / 인버터 100단, 10단마다 chop + latch, data 소자 20만) | 1.0 s, 209 MB | 3.6 s, 204 MB |
 | 같은 체인, 버퍼 cell에 곁가지 인버터 200개 (극성 요약이 없는 큰 cell) | 1.1 s | 3.3 s, 209 MB |
+
+pulse generator가 많은 peri 모양 (`benches/gen_pulse_peri.py --pg N`: 한 블록에 clock 가지 N개, 가지마다 chop pulse와 TG latch 4개, 5개 중 1개는
+pulse를 다시 chop, 7개 중 1개는 data로 만든 ATD pulse; 블록 6종을 CK / CKB / pulse 위에 두고 TOP에 16번)에서 `--hier` (2026-12-10, 4 core):
+
+| `--pg` | 파생 root (instance) | latch | 전 | 후 |
+| --- | --- | --- | --- | --- |
+| 1600 | 18만 | 61만 | 48.7 s, 295 MB | 26.9 s, 294 MB |
+| 3200 | 37만 | 123만 | 145 s, 569 MB | 64 s, 568 MB |
+| 6400 | 74만 | 246만 | 386 s, 1,117 MB | 136 s, 967 MB |
+
+전에는 닫힌 인버터 cell 쌍 목록을 자식 instance / CCC마다 처음부터 훑었고(층 크기의 제곱), 같은 모양 chop을 가지마다, 그리고 위쪽 stem마다 다시
+시뮬레이션했고, 출력 때 파생 root record를 전부 메모리에 모았습니다. 결과 출력은 전과 바이트 단위로 같습니다.
 
 `gen_dram.py`의 SUB에는 1T1C 배열 4개, sense amp 32개(SAE), chop pulse generator, pulse로 clock되는 TG latch 8개가 있습니다. flat은 bit line이
 access transistor 64개와 한 CCC(입력 14개 초과)라 sense amp를 latch로 보지 못하지만, `--hier`는 배열을 상자로 두므로 sense amp도
