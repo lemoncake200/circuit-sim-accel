@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 const MAGIC: &[u8; 4] = b"LFC2";
 /// Bump when the evaluator or the signature encoding changes.
-pub const VERSION: u32 = 5; // 3: sizes not used; 4: a resistor conducts like a MOS, a fight is X; 5: X-device influence edges
+pub const VERSION: u32 = 6; // 3: sizes not used; 4: a resistor conducts like a MOS, a fight is X; 5: X-device influence edges; 6: inputs that are CCC nets in the signature
 
 #[derive(Debug, Clone)]
 pub struct Shape {

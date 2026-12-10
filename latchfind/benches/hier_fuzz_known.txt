@@ -4,13 +4,11 @@
 # can be dropped from this list. A new miss outside this list fails CI.
 #
 # What the shrunk ones show (see latchfind/README.md, --hier vs flat):
-# - a cell instance with two of its ports on one parent net (e.g. a TG latch
-#   whose D and CKB are the same clock): the flat run sees one net, --hier
-#   analyzes the cell with two independent ports, so the latch's write can be a
-#   fight (X) in one and a clean pass in the other;
-# - a flat CCC that a cell port splits in --hier (different CCC boundaries);
-# - the rest not shrunk yet.
-31:3 46:5 51:5 71:4 73:5 78:3 78:5 85:3 92:4 92:5
-95:4 95:5 96:5 106:5 115:5 118:4 118:5 126:5 133:5 147:4
-154:4 154:5 171:4 171:5 172:4 172:5 203:5 209:5 246:5 252:5
-265:3 265:4 265:5 271:5 273:3 273:5 274:3 274:5 298:5
+# - 154:4, 154:5: a gate's data input is a constant made as X AND NOT X in
+#   other cells (NAND3 of B, !B and a clock). Flat reads the gate input as
+#   data that the clock alone forces in one phase (dynamic latch, data never
+#   moves); --hier passes no "forced by the clock" value across a cell port.
+# - 46:5: pass-gate muxes in several instances read and drive a TOP clock net.
+#   Flat sees one loop through that net over all instances (mixed parity: a
+#   storage candidate); --hier sees each instance's part (odd: an oscillator).
+46:5 154:4 154:5

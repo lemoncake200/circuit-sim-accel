@@ -190,6 +190,38 @@ pub struct Instance {
 }
 
 impl Flat {
+    /// Joins top ports that one net outside connects (`--hier`: a cell whose
+    /// parent ties two of its ports together): for each (k, j), port k's net
+    /// becomes port j's everywhere; port k's own net is left without
+    /// connections (its name still resolves to port j's net).
+    pub fn join_ports(&mut self, pairs: &[(u16, u16)]) {
+        for &(k, j) in pairs {
+            let (Some(&from), Some(&to)) = (self.top_ports.get(k as usize), self.top_ports.get(j as usize)) else {
+                continue;
+            };
+            if from == to || self.is_supply[from as usize] || self.is_supply[to as usize] {
+                continue;
+            }
+            let re = |x: &mut u32| {
+                if *x == from {
+                    *x = to;
+                }
+            };
+            for d in &mut self.devices {
+                d.pins.iter_mut().for_each(re);
+            }
+            for i in &mut self.instances {
+                i.ports.iter_mut().for_each(|p| re(&mut p.1));
+            }
+            for b in &mut self.blackboxes {
+                re(&mut b.0);
+            }
+            self.top_ports.iter_mut().for_each(re);
+            self.aliases.values_mut().for_each(re);
+            self.aliases.insert(self.net_names[from as usize].clone(), to);
+        }
+    }
+
     pub fn net(&self, name: &str) -> Option<u32> {
         self.net_names
             .iter()
