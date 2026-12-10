@@ -429,7 +429,7 @@ pub struct Hier<'a> {
     medges: std::cell::RefCell<FxHashMap<String, std::rc::Rc<MasterEdges>>>,
     /// (master, context, ports that reach a latch control outside, ports on
     /// an opaque CCC outside) -> result
-    memo: FxHashMap<(String, Ctx, Vec<u16>, Vec<u16>), usize>,
+    memo: FxHashMap<(String, Ctx, Vec<u16>, Vec<u16>, Vec<(u16, u16)>, Vec<(u16, u16)>), usize>,
     results: Vec<CellResult>,
     include_unclocked: bool,
     want_report: bool,
@@ -1099,7 +1099,7 @@ impl<'a> Hier<'a> {
             }
         }
         let specs = clocks.to_vec();
-        h.top = h.cell(top, FxHashSet::default(), vec![], vec![], &|ckt: &Circuit| {
+        h.top = h.cell(top, FxHashSet::default(), vec![], vec![], &[], &[], &|ckt: &Circuit| {
             Seeds::from_specs(ckt, &specs).map_err(|e| format!("{e} (with --hier, --clock names a net of the top cell, or a net inside a cell by its instance path: XB/XC/CK)"))
         })?;
         h.stats.result_sizes = Some((
@@ -1114,8 +1114,16 @@ impl<'a> Hier<'a> {
 
     /// `opaque_in`: ports on a net that a flat build puts in an opaque CCC
     /// outside (see `Circuit::hint_analog`).
-    fn child(&mut self, master: &str, ctx: &Ctx, ctrl_out: Vec<u16>, opaque_in: Vec<u16>) -> Result<usize, String> {
-        let key = (master.to_string(), ctx.clone(), ctrl_out, opaque_in);
+    fn child(
+        &mut self,
+        master: &str,
+        ctx: &Ctx,
+        ctrl_out: Vec<u16>,
+        opaque_in: Vec<u16>,
+        join: Vec<(u16, u16)>,
+        inv: Vec<(u16, u16)>,
+    ) -> Result<usize, String> {
+        let key = (master.to_string(), ctx.clone(), ctrl_out, opaque_in, join, inv);
         if let Some(&r) = self.memo.get(&key) {
             return Ok(r);
         }
@@ -1123,7 +1131,7 @@ impl<'a> Hier<'a> {
         let data0: FxHashSet<String> =
             ctx.iter().filter_map(|(_, c)| if let PortCtx::Clock { slot, from_data: true, .. } = c { Some(format!("@{slot}")) } else { None }).collect();
         let ctx2 = ctx.clone();
-        let r = self.cell(Some(master), data0, key.2.clone(), key.3.clone(), &move |ckt: &Circuit| {
+        let r = self.cell(Some(master), data0, key.2.clone(), key.3.clone(), &key.4.clone(), &key.5.clone(), &move |ckt: &Circuit| {
             let mut s = Seeds { roots: (0..nslots).map(|i| format!("@{i}")).collect(), ..Default::default() };
             for &(k, c) in &ctx2 {
                 let Some(&n) = ckt.flat.top_ports.get(k as usize) else {
@@ -1165,6 +1173,10 @@ impl<'a> Hier<'a> {
         ctrl_out: Vec<u16>,
         // ports on a net of an opaque CCC outside (see `child`)
         opaque_in: Vec<u16>,
+        // ports the parent ties to one net: (port, earlier port on that net)
+        join: &[(u16, u16)],
+        // (port a, port b): the parent makes a's net as the static inverse of b's
+        inv: &[(u16, u16)],
         base: &dyn Fn(&Circuit) -> Result<Seeds, String>,
     ) -> Result<usize, String> {
         self.stats.cells += 1;
@@ -1209,12 +1221,25 @@ impl<'a> Hier<'a> {
             }, port_sup)?;
             let mut flat = flat;
             flat.sub_level = self.depth > 1;
+            // one net outside is one net here (a TG latch whose D and CKB the
+            // parent ties to one clock writes against its own keeper there)
+            flat.join_ports(join);
             flattens += 1;
             lap(&mut ph, 0, &mut tp);
             self.stats.max_devices = self.stats.max_devices.max(flat.devices.len());
             self.stats.max_nets = self.stats.max_nets.max(flat.net_names.len());
             let hints = summary::level_hints(&flat, &self.sums, master.and_then(|m| self.sums.get(m)), &self.chan_ports, &self.masks, master);
             let mut ckt = Circuit::build_hinted(flat, self.cfg, self.cache, &hints);
+            ckt.ext_inv = inv
+                .iter()
+                .filter_map(|&(a, b)| Some((*ckt.flat.top_ports.get(a as usize)?, *ckt.flat.top_ports.get(b as usize)?)))
+                .filter(|&(a, b)| a != b)
+                .collect();
+            // and the inverters inside closed children of this level
+            let kids = summary::child_inverse_nets(&ckt.flat, &self.sums);
+            ckt.ext_inv.extend(kids);
+            ckt.ext_inv.sort_unstable();
+            ckt.ext_inv.dedup();
             // nets a flat build puts in a CCC too large to tabulate through
             // closed children (sense amps on a shared drive node): analog here
             // too, and no reason to expand those children (see `wanted_opens`)
@@ -1608,7 +1633,7 @@ impl<'a> Hier<'a> {
     fn probe_pol(&mut self, master: &str, co: Vec<u16>, a: u16, b: u16) -> Result<crate::circuit::Pol, String> {
         use crate::circuit::Pol;
         let ctx: Ctx = vec![(a, PortCtx::Clock { slot: 0, phase: Some(true), dynamic: false, pre: None, from_data: false, src: None, pinned: false })];
-        let r = self.child(master, &ctx, co, vec![])?;
+        let r = self.child(master, &ctx, co, vec![], vec![], vec![])?;
         self.stats.probed += 1;
         Ok(match self.results[r].outputs.iter().find(|o| o.0 == b).map(|o| &o.1) {
             Some(PortOut::Clock { root: RootRef::Ctx(0), phase: Some(true), .. }) => Pol::Pos,
@@ -2079,6 +2104,8 @@ impl<'a> Hier<'a> {
         let mut result: Vec<Option<(usize, Vec<usize>)>> = vec![None; nb];
         let mut outs: Vec<Vec<(u32, Out)>> = vec![vec![]; nb];
         let mut queue: std::collections::VecDeque<usize> = (0..nb).collect();
+        // (a, b): a is b's static inverse here (see `summary::inverse_nets`)
+        let mut inv_nets: Option<Vec<(u32, u32)>> = None;
         let mut queued = vec![true; nb];
         // values only grow (none -> reached -> clock -> multi), so this ends; the
         // cap is a guard against a bug, not a limit expected to be hit
@@ -2207,7 +2234,34 @@ impl<'a> Hier<'a> {
                         .map(|(k, _)| k as u16)
                         .collect()
                 };
-                let r = self.child(&master, &ctx, co, op)?;
+                // ports tied to one net here: one net in the child too
+                let mut first: FxHashMap<u32, u16> = FxHashMap::default();
+                let join: Vec<(u16, u16)> = inst
+                    .ports
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &(_, p))| !sup[p as usize])
+                    .filter_map(|(k, &(_, p))| {
+                        let j = *first.entry(p).or_insert(k as u16);
+                        (j != k as u16).then_some((k as u16, j))
+                    })
+                    .collect();
+                // ports whose nets are a static inverter's output and input here
+                // (EN / ENB): the child holds them apart as a flat build does
+                let port_of: FxHashMap<u32, u16> = inst
+                    .ports
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &(_, p))| !sup[p as usize])
+                    .rev()
+                    .map(|(k, &(_, p))| (p, k as u16))
+                    .collect();
+                let inv_nets = inv_nets.get_or_insert_with(|| crate::summary::inverse_nets(ckt, &self.sums));
+                let mut inv: Vec<(u16, u16)> =
+                    inv_nets.iter().filter_map(|&(a, b)| Some((*port_of.get(&a)?, *port_of.get(&b)?))).collect();
+                inv.sort_unstable();
+                inv.dedup();
+                let r = self.child(&master, &ctx, co, op, join, inv)?;
                 // the child's port values, in this level's roots; a `src`
                 // gated inside the child is named by its first output net here
                 let mut local_src: FxHashMap<u16, u32> = FxHashMap::default();

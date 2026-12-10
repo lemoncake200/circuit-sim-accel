@@ -97,7 +97,7 @@ pub fn run(
 
 const STATE_MAGIC: &[u8; 4] = b"LFS1";
 /// Bump when the summary rules change (old files are then ignored).
-const STATE_VERSION: u32 = 11; // 10: unknown_gates, 11: chan_groups, drv_ports
+const STATE_VERSION: u32 = 12; // 10: unknown_gates, 11: chan_groups, drv_ports, 12: inv_ports
 
 impl ConeState {
     pub fn save(&self, path: &str) -> std::io::Result<()> {
@@ -155,6 +155,11 @@ impl ConeState {
             w.write_all(&(s.drv_ports.len() as u32).to_le_bytes())?;
             for &a in &s.drv_ports {
                 w.write_all(&a.to_le_bytes())?;
+            }
+            w.write_all(&(s.inv_ports.len() as u32).to_le_bytes())?;
+            for &(a, b) in &s.inv_ports {
+                w.write_all(&a.to_le_bytes())?;
+                w.write_all(&b.to_le_bytes())?;
             }
         }
         w.flush()
@@ -228,9 +233,13 @@ impl ConeState {
                 for _ in 0..r.u32()? {
                     drv_ports.push(r.u16()?);
                 }
+                let mut inv_ports = vec![];
+                for _ in 0..r.u32()? {
+                    inv_ports.push((r.u16()?, r.u16()?));
+                }
                 st.summaries.insert(
                     h,
-                    CellSummary { osc, paths, reach, rails, static_out, pass_in, ctrl_in, comb_reach, unknown_gates, chan_groups, drv_ports },
+                    CellSummary { osc, paths, reach, rails, static_out, pass_in, ctrl_in, comb_reach, unknown_gates, chan_groups, drv_ports, inv_ports },
                 );
             }
             Ok(st)

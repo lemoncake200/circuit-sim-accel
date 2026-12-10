@@ -149,15 +149,21 @@ loop)마다 최근 값으로 정하고 출처들이 모두 같을 때만 그 값
 (자기 출력과 같은 loop의 되먹임 입력은 다른 입력으로 치지 않음). loop는 clock 입력이 다 정해진 뒤의 값으로 판정하고, 판정이 바뀌면
 (줄어든 경우) seed에서 다시 전파합니다.
 
-아직 다른 경우 (무작위 계층 900개 중 39개, `benches/hier_fuzz_known.txt`): 부모에서 한 net에 묶인 cell port 두 개를 `--hier`가 독립된
-두 net으로 분석하는 경우(예: TG latch의 D와 CKB가 같은 clock이면 flat에서는 write가 싸움(X)이라 latch로 남고 `--hier`는 같은 clock만
-들어오는 pass로 봄), flat CCC 경계가 cell port에서 갈리는 경우 등입니다. pulsefind `--hier`는 data net에서 만든 pulse를 clock이 닿는
-cell에서만 찾으므로, clock이 닿지 않는 cell의 data pulse가 제어하는 latch는 flat에만 나옵니다.
+부모에서 한 net에 묶인 cell port 두 개(예: TG latch의 D와 CKB가 같은 clock)는 자식 안에서도 한 net으로 합쳐 분석합니다 (묶인 모양이
+memo key에 들어가 같은 master라도 묶임이 다르면 따로 분석). 부모나 형제 cell 안의 inverter가 만든 반전 관계(EN / ENB)도 port를 따라
+자식에 넘겨, flat처럼 두 입력을 같은 값으로 잡는 불가능한 조합을 세지 않습니다 (`CellSummary::inv_ports`: cell port 사이의 정적 반전 쌍).
+dynamic latch의 제어 clock은 게이트에 들어온 모든 root를 차례로 시험합니다 (root 번호 순서가 flat과 `--hier`에서 달라 한쪽만 찾던 문제).
+
+아직 다른 경우 (무작위 계층 900개 중 3개, `benches/hier_fuzz_known.txt`): 게이트의 data 입력이 사실은 상수(X AND NOT X를 다른 cell에서
+만든 것)인데 flat은 clock 한 위상에서 강제되는 값으로 보아 dynamic latch(data가 안 움직임)로 보고하고 `--hier`는 "clock이 강제하는 값"을
+cell port 너머로 넘기지 않는 경우(2개), 여러 instance의 pass-gate mux가 TOP clock net을 읽고 구동해 flat은 모든 instance를 지나는 한
+loop(짝홀 섞임: storage 후보)로 보고 `--hier`는 instance마다 홀수 loop(oscillator)로 보는 경우(1개)입니다. pulsefind `--hier`는 data
+net에서 만든 pulse를 clock이 닿는 cell에서만 찾으므로, clock이 닿지 않는 cell의 data pulse가 제어하는 latch는 flat에만 나옵니다.
 
 검증: 시험 netlist와 red-team 사례 전부, full chip 모양의 작은 칩(`tests/netlists/t_chip_small.cdl`, latch 1,188개)에서 full flatten과 같은
 latch 목록 (`tests/hier.rs`, `redteam/tests/redteam.rs`의 `hier_matches_full`, `hier_matches_full_flatten_on_chip_shape`). 무작위 계층
 (`benches/gen_hier_fuzz.py SEED DEPTH`, seed 1-300 × 깊이 3-5)에서 flat이 보고한 latch의 storage net을 `--hier`가 모두 보고하는지
-`benches/hier_fuzz.py`가 보고 CI에서 돌립니다: 900개 중 861개 (이 비교를 넣기 전 main 666개). 줄여 만든 사례는 `tests/hier_fuzz.rs`.
+`benches/hier_fuzz.py`가 보고 CI에서 돌립니다: 900개 중 897개 (이 비교를 넣기 전 main 666개, 그다음 861개). 줄여 만든 사례는 `tests/hier_fuzz.rs`.
 실제 칩 netlist로는 돌려 보지 않았습니다.
 
 다른 분석을 얹는 hook (`hier::LevelHook`, `Hier::run_hooked`, pulsefind `--hier`가 사용): 층마다 파생 root(pulse 출력 등)를 받아 seed하고

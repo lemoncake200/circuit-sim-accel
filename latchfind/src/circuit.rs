@@ -119,6 +119,11 @@ pub struct Circuit {
     /// empty when there are none. Loop structure is cut there, as at the
     /// analog nets of an opaque CCC of this level (see `Structure::new`).
     pub hint_analog: Vec<bool>,
+    /// (a, b): net a is the static inverse of net b, made by an inverter this
+    /// level does not see (`--hier`: one of the parent between two ports, or
+    /// one inside a closed child: EN / ENB), so clock evaluation never holds
+    /// them at the same value, as a flat build, which sees the inverter, does not.
+    pub ext_inv: Vec<(u32, u32)>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -647,6 +652,7 @@ impl Circuit {
             chan_read,
             unknown_rail_gates,
             hint_analog: vec![],
+            ext_inv: vec![],
         };
         ckt.build_tables_and_edges(cache);
         ckt
@@ -776,6 +782,13 @@ impl Circuit {
         p32(&mut s, cc.outputs.len() as u32);
         for o in &cc.outputs {
             p32(&mut s, cc.local[o] as u32);
+        }
+        // an input that is also a net of the CCC (a gate on its own output:
+        // a diode MOS, a current-starved stage whose tail reads the output)
+        // gives the same table as a separate input but not the same edges
+        // (`self_outs`): two such CCCs must not share a shape
+        for i in &cc.inputs {
+            p32(&mut s, cc.local.get(i).map_or(u32::MAX, |&l| l as u32));
         }
         let inp = |n: u32| cc.inputs.iter().position(|&x| x == n).map(|i| i as u32);
         let term = |s: &mut Vec<u8>, n: u32| {

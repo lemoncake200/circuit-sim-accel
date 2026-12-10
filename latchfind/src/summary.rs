@@ -65,6 +65,11 @@ pub struct CellSummary {
     /// Every master: ports that are the output of a complete static gate
     /// inside (a flat build cuts pass devices there).
     pub drv_ports: Vec<u16>,
+    /// Every master: (port a, port b) when port a's net is the output of a
+    /// static inverter whose input is port b's net (inside, or through a
+    /// child's own `inv_ports`): a parent passing both on to another cell
+    /// lets that cell hold them apart (EN / ENB), as a flat build does.
+    pub inv_ports: Vec<(u16, u16)>,
 }
 
 /// Devices of a master joined through its own nets only: not through its
@@ -680,9 +685,10 @@ fn summarize_one(
     let chan_groups = merge_groups(chan_groups);
     let drv_ports: Vec<u16> =
         f.top_ports.iter().enumerate().filter(|&(_, &n)| !f.is_supply[n as usize] && driver[n as usize]).map(|(k, _)| k as u16).collect();
+    let inv_ports = inverse_ports(&ckt, sums);
     let mut paths = vec![];
     if small {
-        let (Some(gp), Some(cp)) = (gate_ports.get(name), chan_ports.get(name)) else { return CellSummary { osc, paths, reach, rails, ctrl_in, comb_reach, unknown_gates, chan_groups, drv_ports, ..Default::default() } };
+        let (Some(gp), Some(cp)) = (gate_ports.get(name), chan_ports.get(name)) else { return CellSummary { osc, paths, reach, rails, ctrl_in, comb_reach, unknown_gates, chan_groups, drv_ports, inv_ports, ..Default::default() } };
         let port = |k: usize| f.top_ports.get(k).copied().filter(|&n| !f.is_supply[n as usize]);
         let mut seen = vec![false; g.adj.len()];
         for (a, _) in gp.iter().enumerate().filter(|(_, &y)| y) {
@@ -740,7 +746,61 @@ fn summarize_one(
             }
         }
     }
-    CellSummary { osc, paths, reach, rails, static_out, pass_in, ctrl_in, comb_reach, unknown_gates, chan_groups, drv_ports }
+    CellSummary { osc, paths, reach, rails, static_out, pass_in, ctrl_in, comb_reach, unknown_gates, chan_groups, drv_ports, inv_ports }
+}
+
+/// Net pairs (a, b) of a level where a is the static inverse of b: the output
+/// of a one-input static inverter CCC whose input is b, a closed child's
+/// `inv_ports` pair, or one given from outside (`Circuit::ext_inv`).
+pub fn inverse_nets(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = ckt.ext_inv.clone();
+    for (c, cc) in ckt.cccs.iter().enumerate() {
+        if cc.inputs.len() != 1 {
+            continue;
+        }
+        for &o in &cc.outputs {
+            if ckt.is_static_inverter(c, o) {
+                out.push((o, cc.inputs[0]));
+            }
+        }
+    }
+    out.extend(child_inverse_nets(&ckt.flat, sums));
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The closed children's `inv_ports` pairs of a level, as nets.
+pub fn child_inverse_nets(f: &crate::cdl::Flat, sums: &FxHashMap<String, CellSummary>) -> Vec<(u32, u32)> {
+    let mut out = vec![];
+    for &i in &f.closed {
+        let inst = &f.instances[i];
+        let Some(s) = sums.get(&inst.master) else { continue };
+        for &(a, b) in &s.inv_ports {
+            if let (Some(&(_, na)), Some(&(_, nb))) = (inst.ports.get(a as usize), inst.ports.get(b as usize)) {
+                if na != nb && !f.is_supply[na as usize] && !f.is_supply[nb as usize] {
+                    out.push((na, nb));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// [`CellSummary::inv_ports`] of a level.
+fn inverse_ports(ckt: &Circuit, sums: &FxHashMap<String, CellSummary>) -> Vec<(u16, u16)> {
+    let f = &ckt.flat;
+    let mut port_of: FxHashMap<u32, u16> = FxHashMap::default();
+    for (k, &n) in f.top_ports.iter().enumerate().rev() {
+        if !f.is_supply[n as usize] {
+            port_of.insert(n, k as u16);
+        }
+    }
+    let mut v: Vec<(u16, u16)> =
+        inverse_nets(ckt, sums).into_iter().filter_map(|(a, b)| Some((*port_of.get(&a)?, *port_of.get(&b)?))).collect();
+    v.sort_unstable();
+    v.dedup();
+    v
 }
 
 /// Nets of a level from which a latch control can be reached (forward along

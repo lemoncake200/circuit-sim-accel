@@ -59,6 +59,7 @@ fn hier_matches_flat_on_shrunk_random_hierarchies() {
     for case in [
         "f_s10_4", "f_s12_4", "f_s23_3", "f_s24_4", "f_s37_4", "f_s3_4", "f_s40_3", "f_s43_3", "f_u23_3", "f_u31_3",
         "f_u38_4", "f_u40_3", "f_u42_3", "f_v3_4", "f_v48_4", "f_v4_3", "f_w4_4", "f_y4_4", "f_z4_4",
+        "f_t265_3", "f_t78_3", "f_t273_3", "f_t274_3", "f_r85_3", "f_c203_5", "f_i115_5",
     ] {
         if let Err(e) = check(case) {
             bad.push(e);

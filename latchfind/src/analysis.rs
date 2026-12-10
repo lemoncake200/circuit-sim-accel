@@ -1736,74 +1736,80 @@ fn dynamic_latches(ckt: &Circuit, rep: &Report) -> Vec<DynLatch> {
         if clk.is_empty() {
             continue;
         }
-        let Some((root, list)) = clock_condition(rep, &clk) else {
-            continue;
-        };
         let ni = cc.inputs.len();
         let no = cc.outputs.len();
-        // per phase: (mask, value) of the inputs fixed by the clock
-        let fixed: Vec<(usize, usize)> = (0..2)
-            .map(|r| {
-                let a = assign(&list, r == 1);
-                let (mut m, mut v) = (0usize, 0usize);
-                for (jj, &j) in cc.inputs.iter().enumerate() {
-                    let b = if let Some(&(_, b)) = a.iter().find(|x| x.0 == j) {
-                        Some(b)
-                    } else if ckt.flat.is_supply[j as usize] {
-                        None
-                    } else {
-                        const_under(ckt, j, c, &a).or_else(|| {
-                            let &(pr, pv) = rep.pre.get(&j)?;
-                            (pr == (r == 1) && rep.clocks.get(&j).is_some_and(|k| k.root == root)).then_some(pv)
-                        })
-                    };
-                    if let Some(b) = b {
-                        m |= 1 << jj;
-                        if b {
-                            v |= 1 << jj;
+        // every root of the clock inputs, the one with most inputs first: which
+        // root is control must not depend on the order roots were numbered in
+        // (`--hier` numbers a cell's roots by its ports), and a clock of another
+        // root is data here (a clock sampled by a clock)
+        let mut found = vec![false; no];
+        for (root, list) in clock_conditions(rep, &clk) {
+            // per phase: (mask, value) of the inputs fixed by the clock
+            let fixed: Vec<(usize, usize)> = (0..2)
+                .map(|r| {
+                    let a = assign(&list, r == 1);
+                    let (mut m, mut v) = (0usize, 0usize);
+                    for (jj, &j) in cc.inputs.iter().enumerate() {
+                        let b = if let Some(&(_, b)) = a.iter().find(|x| x.0 == j) {
+                            Some(b)
+                        } else if ckt.flat.is_supply[j as usize] {
+                            None
+                        } else {
+                            const_under(ckt, j, c, &a).or_else(|| {
+                                let &(pr, pv) = rep.pre.get(&j)?;
+                                (pr == (r == 1) && rep.clocks.get(&j).is_some_and(|k| k.root == root)).then_some(pv)
+                            })
+                        };
+                        if let Some(b) = b {
+                            m |= 1 << jj;
+                            if b {
+                                v |= 1 << jj;
+                            }
                         }
                     }
+                    (m, v)
+                })
+                .collect();
+            for (oi, &o) in cc.outputs.iter().enumerate() {
+                if found[oi]
+                    || ckt.flat.is_supply[o as usize]
+                    || rep.loop_of[o as usize].is_some_and(|l| rep.loops[l].storage() || rep.loops[l].oscillator)
+                {
+                    continue;
                 }
-                (m, v)
-            })
-            .collect();
-        for (oi, &o) in cc.outputs.iter().enumerate() {
-            if ckt.flat.is_supply[o as usize]
-                || rep.loop_of[o as usize].is_some_and(|l| rep.loops[l].storage() || rep.loops[l].oscillator)
-            {
-                continue;
-            }
-            let mut all_z = [true; 2];
-            let mut data: [BTreeSet<u32>; 2] = [BTreeSet::new(), BTreeSet::new()];
-            for (r, &(m, v)) in fixed.iter().enumerate() {
-                for row in 0..1usize << ni {
-                    if row & m != v {
-                        continue;
-                    }
-                    let a = t.vals[row * no + oi];
-                    if a != Val::Z {
-                        all_z[r] = false;
-                    }
-                    for jj in 0..ni {
-                        if m >> jj & 1 == 1 || row >> jj & 1 == 1 {
+                let mut all_z = [true; 2];
+                let mut data: [BTreeSet<u32>; 2] = [BTreeSet::new(), BTreeSet::new()];
+                for (r, &(m, v)) in fixed.iter().enumerate() {
+                    for row in 0..1usize << ni {
+                        if row & m != v {
                             continue;
                         }
-                        let b = t.vals[(row | 1 << jj) * no + oi];
-                        if matches!((a, b), (Val::Zero, Val::One) | (Val::One, Val::Zero)) {
-                            data[r].insert(cc.inputs[jj]);
+                        let a = t.vals[row * no + oi];
+                        if a != Val::Z {
+                            all_z[r] = false;
+                        }
+                        for jj in 0..ni {
+                            if m >> jj & 1 == 1 || row >> jj & 1 == 1 {
+                                continue;
+                            }
+                            let b = t.vals[(row | 1 << jj) * no + oi];
+                            if matches!((a, b), (Val::Zero, Val::One) | (Val::One, Val::Zero)) {
+                                data[r].insert(cc.inputs[jj]);
+                            }
                         }
                     }
                 }
-            }
-            for h in 0..2 {
-                if all_z[h] && !all_z[1 - h] && !data[1 - h].is_empty() {
-                    out.push(DynLatch {
-                        net: o,
-                        root,
-                        transparent_when: h == 0,
-                        ctrl: list.iter().map(|x| x.0).collect(),
-                        data: data[1 - h].iter().copied().collect(),
-                    });
+                for h in 0..2 {
+                    if all_z[h] && !all_z[1 - h] && !data[1 - h].is_empty() {
+                        found[oi] = true;
+                        out.push(DynLatch {
+                            net: o,
+                            root,
+                            transparent_when: h == 0,
+                            ctrl: list.iter().map(|x| x.0).collect(),
+                            data: data[1 - h].iter().copied().collect(),
+                        });
+                    }
                 }
             }
         }
@@ -2299,6 +2305,13 @@ fn resp_key(ckt: &Circuit, rep: &Report, c: usize, root: usize) -> Option<RespKe
             ties.push((jj as u8, kk as u8));
         }
     }
+    for &(a, b) in &ckt.ext_inv {
+        if let (Some(jj), Some(kk)) = (cc.inputs.iter().position(|&x| x == a), cc.inputs.iter().position(|&x| x == b)) {
+            if !ties.contains(&(jj as u8, kk as u8)) {
+                ties.push((jj as u8, kk as u8));
+            }
+        }
+    }
     let selfs = cc
         .inputs
         .iter()
@@ -2515,6 +2528,33 @@ fn clock_condition(rep: &Report, clk_inputs: &[u32]) -> Option<(usize, Vec<(u32,
         })
         .collect();
     Some((root, list))
+}
+
+/// [`clock_condition`] for every root of the clock inputs, most inputs first
+/// (then root index).
+fn clock_conditions(rep: &Report, clk_inputs: &[u32]) -> Vec<(usize, Vec<(u32, bool)>)> {
+    let mut cnt: HashMap<usize, usize> = HashMap::default();
+    for i in clk_inputs {
+        let c = rep.clocks[i];
+        if c.root != MULTI && c.phase.is_some() {
+            *cnt.entry(c.root).or_default() += 1;
+        }
+    }
+    let mut roots: Vec<(usize, usize)> = cnt.into_iter().collect();
+    roots.sort_unstable_by_key(|&(r, c)| (usize::MAX - c, r));
+    roots
+        .into_iter()
+        .map(|(root, _)| {
+            let list = clk_inputs
+                .iter()
+                .filter_map(|i| {
+                    let c = rep.clocks[i];
+                    (c.root == root).then_some(()).and(c.phase).map(|p| (*i, p))
+                })
+                .collect();
+            (root, list)
+        })
+        .collect()
 }
 
 fn assign(list: &[(u32, bool)], r: bool) -> Vec<(u32, bool)> {
