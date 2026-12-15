@@ -129,7 +129,7 @@ jobs:
           printf 'commit %s\ntarget RHEL 8+ (glibc 2.28), built on %s\n' "$GITHUB_SHA" "$(cat /etc/redhat-release)" > dist/mls-rhel8-x86_64/VERSION
           cp gui/target/release/mlsgui latchfind/target/release/latchfind pulsefind/target/release/pulsefind amsplan/target/release/amsplan amsplan/target/release/mlsweb skillview/target/release/skillview dist/mls-rhel8-x86_64/
           cp -r skillview/skill dist/mls-rhel8-x86_64/skill
-          cp -r READ_THIS AGENTS.md dist/mls-rhel8-x86_64/
+          cp -r READ_THIS AGENTS.md CLAUDE.md dist/mls-rhel8-x86_64/
           cp skillview/README.md dist/mls-rhel8-x86_64/README-skillview.md
           cp -r amsplan/env/example dist/mls-rhel8-x86_64/env
           cp amsplan/env/README.md dist/mls-rhel8-x86_64/env/

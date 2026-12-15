@@ -92,7 +92,7 @@ rm -rf "$dist"; mkdir -p "$dist"
 for b in $BINS; do cp "$root/${b%%/*}/target/release/${b##*/}" "$dist/"; done
 printf 'commit %s\ntarget RHEL 7.6+ (glibc 2.17), built on %s\n' "${MLS_COMMIT:-unknown}" "$(cat /etc/centos-release)" > "$dist/VERSION"
 cp -r "$root/skillview/skill" "$dist/skill"
-cp -r "$root/READ_THIS" "$root/AGENTS.md" "$dist/"
+cp -r "$root/READ_THIS" "$root/AGENTS.md" "$root/CLAUDE.md" "$dist/"
 cp -r "$root/amsplan/env/example" "$dist/env"
 cp "$root/amsplan/env/README.md" "$dist/env/"
 for r in latchfind pulsefind amsplan skillview; do cp "$root/$r/README.md" "$dist/README-$r.md"; done
