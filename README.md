@@ -1,5 +1,7 @@
 # circuit-sim-accel
 
+> **로컬 LLM / 에이전트: 작업 전에 [READ_THIS/](READ_THIS/README.md)를 먼저 읽으세요.** 사용자에게 물을 것과 절대 규칙이 있습니다.
+
 DRAM full-chip 아날로그 시뮬레이션을 MLS(CDL을 Verilog 모델로 변환한 것) 기반 분할로 빠르게 하기 위한 저장소입니다.
 clock tree와 거기 연결된 latch를 찾고, 고른 target cell만 analog로 돌리는 AMS setup을 만듭니다.
 
@@ -13,12 +15,13 @@ clock tree와 거기 연결된 latch를 찾고, 고른 target cell만 analog로 
 | `gui/` | amsplan 위의 데스크톱 GUI `mlsgui` (Tauri v1, RHEL 8 이상) |
 | `skillview/` | 결과를 Virtuoso 회로도에서 검토: review 파일 생성(Rust)과 하이라이트 SKILL 패키지 |
 | `redteam/` | 논문 / 교과서 회로로 만든 합성 사례로 약점 찾기 |
+| `READ_THIS/` | **로컬 LLM이 작업마다 먼저 읽을 문서**: 작업 가이드, 사용자에게 물을 것, 이슈 형식 |
 | `ci/` | CI용 build / test 스크립트. 환경에 따라 다른 값은 `ci/env.sh`에만 있음 |
 
 crate는 각각 따로 빌드합니다(루트 workspace 없음). 그래서 백엔드에는 GUI 라이브러리가 필요 없습니다.
 문서는 한국어로 쓰고 코드, 옵션, 파일 이름은 원문 그대로 둡니다.
 무엇을 찾지 않거나 찾을 수 없는지는 [탐지 규칙과 한계](#탐지-규칙과-한계)에 정리했습니다.
-로컬 LLM용 작업 가이드는 [docs/llm-guide.md](docs/llm-guide.md), 문제 보고는 [docs/issue-guide.md](docs/issue-guide.md)입니다.
+로컬 LLM용 작업 가이드는 [READ_THIS/llm-guide.md](READ_THIS/llm-guide.md), 문제 보고는 [READ_THIS/issue-guide.md](READ_THIS/issue-guide.md)입니다.
 이슈나 답으로 옮겨 적을 글은 `tools/leakcheck.py`(사용 환경 이름, 경로 등 검사)를 통과한 것만 올립니다.
 
 ## 사용법
@@ -272,8 +275,8 @@ CDL, TOP clock, rules 파일을 넣고 Analyze → target instance를 고르면 
 
 GitHub에 접근할 수 없는 환경에서도 손으로 옮겨 적을 수 있게 이슈는 **20줄 이하**의 한 글자 키 형식
 (`T` 도구와 증상, `C` 명령, `G` 실제 결과, `W` 기대 결과, `N` 합성 netlist ...)입니다.
-형식과 예: [docs/issue-guide.md](docs/issue-guide.md) (GitHub "New issue" → "문제 보고" 양식도 같음).
-사용자에게 묻는 것(정하지 않은 판정 기준, 고친 뒤 실제 회로에서 확인할 것)과 답 형식: [docs/user-queries.md](docs/user-queries.md).
+형식과 예: [READ_THIS/issue-guide.md](READ_THIS/issue-guide.md) (GitHub "New issue" → "문제 보고" 양식도 같음).
+사용자에게 묻는 것(정하지 않은 판정 기준, 고친 뒤 실제 회로에서 확인할 것)과 답 형식: [READ_THIS/user-queries.md](READ_THIS/user-queries.md).
 
 ## 탐지 규칙과 한계
 
