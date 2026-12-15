@@ -361,6 +361,8 @@ pulsefind는 `from_data_net`, `size_limited`, `unclassified_odd_loop`, `free_osc
 
 ### 놓침 (확인된 버그, 수정 예정)
 
+- 2026-12-15 성능 회귀(#96) 때문에 latch 분석을 2026-12-09 동작으로 되돌렸습니다. 그 뒤에 고쳤던 `--hier` 대 flat 차이
+  (무작위 계층에서 flat만 찾는 latch)가 다시 있습니다. 자세한 목록은 `latchfind/README.md`의 `--hier` 절.
 - `blackbox`로 둔 차동 수신기의 출력이 flop의 D(pass gate)로 다시 들어가고, 그 flop의 clock이 같은 출력에서 나오는 경우
   (DQS write leveling): black box 출력 net이 pass gate를 통해 홀수 loop에 묶여 `OSC`로 보이고, 그 net을 ctrl로 쓰는 latch를
   놓칩니다 (합성 DDR3 `blackbox = RXAMP`: latch 2개, flat과 `--hier` 모두). 수신기를 black box로 두지 않으면 찾습니다. 2026-12-08 확인.
