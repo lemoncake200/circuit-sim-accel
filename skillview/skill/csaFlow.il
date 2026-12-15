@@ -41,9 +41,11 @@ procedure(csaFlowStatus(msg)
   when(csaFlowStatusFn errset(funcall(csaFlowStatusFn msg)))
   msg)
 
-procedure(csaQ(s)
+procedure(csaQ(s @rest more)
   ;; single-quote a value for the generated sh script; values holding a quote
-  ;; are refused instead of escaped (paths and net names never need one)
+  ;; are refused instead of escaped (paths and net names never need one).
+  ;; Several pieces are joined first: csaQ(dir "/x.sh") = csaQ(strcat(dir "/x.sh")).
+  when(more s = apply('strcat cons(s more)))
   when(rexMatchp("'" s)
     error("csa: value with a single quote is not supported: %s\n" s))
   strcat("'" s "'"))
@@ -228,6 +230,8 @@ procedure(csaExportCdl(@optional lib cell view)
         "# CDL export with si, written by csaFlow.il; re-run by hand: sh cdl.sh"
         strcat("CSA_SI=" csaQ(csaSiCmd) "; export CSA_SI")
         strcat("CSA_CDSLIB=" csaQ(csaAbs(or(csaCdsLib "cds.lib"))) "; export CSA_CDSLIB")
+        strcat("CSA_BASIC=" csaQ(cond((stringp(csaBasicLib) csaBasicLib) (csaBasicLib "auto") (t ""))) "; export CSA_BASIC")
+        strcat("CSA_NETLISTING_MODE=" csaQ(or(csaNetlistingMode "")) "; export CSA_NETLISTING_MODE")
         strcat("exec /bin/sh " csaQ(strcat(csaSkillDir "/csaCdlOut.sh")) " " csaQ(sidir) " " csaQ(out)))))
     csaFlowSpawn("cdl" dir script 'csaFlowCdlDone)
     csaFlowJob->out = out
