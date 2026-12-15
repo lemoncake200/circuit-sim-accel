@@ -105,6 +105,16 @@ csaWriteReview = nil
 ;; File > Export > CDL writes on your installation and adjust.
 csaSiCmd = "si"           ; command (may include a path / wrapper)
 csaCdsLib = nil           ; nil = cds.lib in Virtuoso's working directory
+;; Cadence `basic` library (si needs basic / nlpglobals). When the site
+;; cds.lib chain does not define it, batch si stops ("basic" / "nlpglobals"
+;; not found). Then set t (the standard place under the Virtuoso install,
+;; found from `cds_root virtuoso` or $CDSHOME) or the library path: si gets a
+;; wrapper cds.lib in the run directory (INCLUDE the site cds.lib, then
+;; DEFINE basic). nil = use the site cds.lib as is.
+csaBasicLib = nil         ; nil | t | "/path/to/basic"
+;; CDS_Netlisting_Mode for the si run when the environment does not set it
+;; (CDL netlisting expects "Analog"). nil = leave the environment as it is.
+csaNetlistingMode = "Analog"
 csaSiViewList = list("auCdl" "schematic")
 csaSiStopList = list("auCdl")
 ;; Extra si.env lines, written as is (site CDL options), e.g.

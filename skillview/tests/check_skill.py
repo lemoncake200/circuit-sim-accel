@@ -46,7 +46,7 @@ ipcBeginProcess ipcIsAliveProcess ipcKillProcess view
 """.split())
 
 # Globals the user sets before loading the package (csaInit.il).
-USER_SET = {"csaSkillDir"}
+USER_SET = {"csaSkillDir", "csaSiteFile"}
 
 
 def strip(src):

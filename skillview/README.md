@@ -43,6 +43,7 @@ Virtuoso 호출은 모두 `errset()`으로 감싸 틀려도 중단 대신 메시
 | `hiCreateStringField(?editable nil)`, `hiCreateListBoxField(?multipleSelect t)`, `get(form 'field)`, `field->choices` / `field->value` 대입 | 흐름 form, review form | 근거 없음 | keyword 이름. form이 안 떠도 CIW 명령은 모두 동작함 |
 | `hiDisplayAppDBox(?name ?dboxBanner ?dboxText ?buttonLayout 'Close)` | review form의 오류 창 | 포럼 예제 | keyword 이름. 실패해도 CIW와 form의 Status 줄에 같은 문구가 나옴 |
 | `si RUNDIR -batch -command netlist -cdslib FILE`과 `si.env` 키 (`simLibName` 등) | 흐름 A (CDL export) | 근거 없음 | File > Export > CDL이 쓰는 si.env와 비교. 다르면 `csaSiEnvExtra` 또는 `csaCdlCommandFn` |
+| `cds_root virtuoso`, `$CDSHOME/tools/dfII/etc/cdslib/basic`, cds.lib `INCLUDE` / `DEFINE` | 흐름 A, `csaBasicLib = t` | 흔한 설치 구조 | basic 위치가 다르면 `csaBasicLib`에 경로를 직접 줌 |
 
 확인 방법 (IC23.1):
 
@@ -119,6 +120,16 @@ csaForm()                 ; 목록 + 버튼 form (선택 사항)
 
 사용 환경에 맞출 부분은 모두 이 파일에 있습니다 (`csaReview.il`은 바꾸지 않는 것이 목표).
 
+한 파일로 설정하기: `skill/csaSite.example.il`을 패키지 밖에 복사해 채우고(업데이트 때 패키지 안 파일은 바뀜), `.cdsinit`에서
+다음처럼 읽습니다. `csaSiteFile`은 `csaConfig.il` 바로 뒤에 읽으므로 거기 쓴 값이 이깁니다. release tarball이면 `csaBinDir`를
+비워 둬도 `skill/` 위 디렉터리의 바이너리를 씁니다.
+
+```
+csaSkillDir = "/path/to/mls-rhel8-x86_64/skill"
+csaSiteFile = "/path/to/my_csaSite.il"
+load(strcat(csaSkillDir "/csaInit.il"))
+```
+
 - `csaTopLib`, `csaTopCell`, `csaTopView`: CDL top에 해당하는 회로도 (`nil`이면 `csaLoad` 때 현재 창). review 파일의 top 이름과 다르면 경고.
 - `csaViews`: 내려갈 때 시도할 view 순서 (`"schematic"`, `"cmos_sch"`).
 - `csaInstPrefixes`: netlister가 붙이는 instance 접두사 (`I0` -> `XI0`, `M0` -> `MM0`). 그대로 먼저 찾고, 없으면 첫 글자가 목록에 있을 때 떼고 찾음.
@@ -171,6 +182,10 @@ csaProbe()                                   ; D: csaProbeFn에 행 목록을 �
   (`csaWriteReview = t`, `skillview -o`)은 전체를 flatten하므로 작은 블록에서만 켭니다.
 - 정의 없는 cell이 있으면 backend가 멈춥니다 (exit 3, Status 줄과 log에 안내). rules를 보충하거나 Extra options에 `--allow-undefined`.
 - 경로에 공백과 작은따옴표는 쓰지 않습니다 (쓰면 바로 오류).
+- A에서 batch `si`가 `basic` / `nlpglobals`를 못 찾고 멈추면 사이트 cds.lib에 Cadence `basic` library가 없는 것입니다.
+  `csaBasicLib = t`(설치 안 표준 위치) 또는 경로를 주면 실행 디렉터리에 사이트 cds.lib를 `INCLUDE`하고 `DEFINE basic`을 더한
+  cds.lib를 만들어 씁니다. 실패 log에 그 이름이 있으면 `cdl.log`에 이 안내가 나옵니다.
+- A는 환경에 `CDS_Netlisting_Mode`가 없으면 `Analog`로 두고 `si`를 실행합니다 (`csaNetlistingMode`, `nil`이면 건드리지 않음).
 
 ### margin point 파일 (`skillview --margins`)
 

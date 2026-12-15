@@ -77,11 +77,24 @@ for sh in $shells; do
 # args: RUNDIR -batch -command netlist -cdslib FILE
 [ "$2 $3 $4" = "-batch -command netlist" ] || { echo "bad args: $*"; exit 9; }
 cat "$FAKE_SRC" > "$1/TOP.cdl"
+echo "cdslib=$6 mode=${CDS_Netlisting_Mode:-}" > "$1/fake_si.args"
 SI
     chmod +x "$tmp/fake_si"
     FAKE_SRC=$n/t_hier.cdl CSA_SI=$tmp/fake_si CSA_CDSLIB=/dev/null \
         $sh "$skill/csaCdlOut.sh" "$d/si" "$d/TOP.cdl" > "$d.log" 2>&1 || { cat "$d.log"; fail "csaCdlOut.sh"; }
     cmp -s "$d/TOP.cdl" "$n/t_hier.cdl" || fail "CDL copy"
+    grep -q "cdslib=/dev/null mode=Analog" "$d/si/fake_si.args" || fail "default si args: $(cat "$d/si/fake_si.args")"
+    # CSA_BASIC: wrapper cds.lib (site cds.lib, then basic); netlisting mode kept from the environment
+    mkdir -p "$tmp/basic"
+    FAKE_SRC=$n/t_hier.cdl CSA_SI=$tmp/fake_si CSA_CDSLIB=$tmp/site.lib CSA_BASIC=$tmp/basic CDS_Netlisting_Mode=Digital \
+        $sh "$skill/csaCdlOut.sh" "$d/si" "$d/TOP.cdl" > "$d.log" 2>&1 || { cat "$d.log"; fail "csaCdlOut.sh CSA_BASIC"; }
+    grep -q "cdslib=$d/si/cds.lib mode=Digital" "$d/si/fake_si.args" || fail "CSA_BASIC si args: $(cat "$d/si/fake_si.args")"
+    [ "$(sed -n 2,3p "$d/si/cds.lib")" = "INCLUDE $tmp/site.lib
+DEFINE basic $tmp/basic" ] || { cat "$d/si/cds.lib"; fail "wrapper cds.lib"; }
+    # CSA_NETLISTING_MODE empty: not set
+    FAKE_SRC=$n/t_hier.cdl CSA_SI=$tmp/fake_si CSA_NETLISTING_MODE= \
+        $sh "$skill/csaCdlOut.sh" "$d/si" "$d/TOP.cdl" > "$d.log" 2>&1 || { cat "$d.log"; fail "csaCdlOut.sh no mode"; }
+    grep -q "cdslib= mode=$" "$d/si/fake_si.args" || fail "no-mode si args: $(cat "$d/si/fake_si.args")"
     # si that writes nothing -> exit 4
     set +e
     CSA_SI=true $sh "$skill/csaCdlOut.sh" "$d/si" "$d/x.cdl" > "$d.log" 2>&1
