@@ -134,6 +134,22 @@ XL1 D QB G GB VDD VSS TGLAT
 - **선택지**: A. 쓰지 않음. B. 쓰임 (어느 회로, 대략 몇 곳인지 `X:`에). C. 모름.
 - **물을 때**: 사용자가 결과에 없는 latch를 말했는데 위 회로에 해당할 때.
 
+## K4. 3114f43 이후 `--hier` 시간 / RSS 증가, latch 감소, round limit (#96)
+
+- **배경**: 신고: 같은 netlist / rules / root에서 eb3dd33 → 727fdc8, 시간 6.5배, peak RSS 4.2배, latch -5%(27만 소자 큰
+  master 한 곳에 몰림), `did not settle ... (round limit)` 경고 542 level. 큰 master의 summary reach pairs 15배.
+- **지금 (합성 회로로 확인한 것)**: reach pairs 증가는 3114f43(#116)의 CCC 모양 cache key 수정에서 옴. 수정 전에는 모양이
+  같고 입력 하나가 자기 net인지만 다른 CCC 둘이 cache를 같이 써서, 나중 것이 앞 것의 영향 edge를 받았음(실행 순서에 따라
+  edge가 빠짐). 합성 DDR3의 sense amp strip에서 빠졌던 `SANEN → bit line` 경로가 생겨 reach pairs가 1.5~2배. 합성 칩
+  (DDR3 64 / 512Mb, stress, chip, black box 포함)에서는 latch 출력이 같고 시간 / RSS는 +10~20%로, 신고만큼 늘지 않음.
+  round limit 경고도 나오지 않음. 그래서 무엇이 시간과 round를 늘리고 latch를 줄이는지 모름.
+- **모을 것**: 신고와 같은 netlist / rules / root로, 가장 빨리 끝나는 조합(예: CK 경로 root 2개, full top)으로:
+  1. eb3dd33와 지금 버전을 각각 `--hier --timing --profile old.jsonl` / `--profile new.jsonl`로 돌림 (cache는 새로).
+  2. `python3 latchfind/benches/profile_report.py old.jsonl --compare new.jsonl --top 10` 출력 전부 (이름 없음).
+  3. 지금 버전 stderr에서 `did not settle` 줄의 level 수, `repeats an earlier state (a cycle)` 줄 수.
+  4. 줄어든 latch의 `class`별, `review` 코드별 개수 (old / new).
+- **물을 때**: `did not settle ... (round limit)` 경고가 나올 때, 버전을 바꾼 뒤 시간 / RSS가 크게 늘거나 latch 수가 줄었을 때.
+
 ## 정리된 항목 (다시 묻지 않음, 번호도 다시 쓰지 않음)
 
 - Q6 sense amp latch의 data net: 지금대로 (margin point 대조가 instance 경로 기준이라 바꿀 필요 없음, #96).
