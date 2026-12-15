@@ -2,12 +2,19 @@
 """Summary of a `--profile` file (latchfind / pulsefind --hier).
 
   profile_report.py run.profile.jsonl [--top N]
+  profile_report.py old.profile.jsonl --compare new.profile.jsonl [--top N]
 
 Prints where the time and memory went: the run totals, the levels with the
 most own time and the largest RSS growth, the masters analyzed in the most
 clock contexts, and size distributions (ports, own devices, closed children,
 summary port pairs). Everything is counts; masters are numbered as in the
 profile (no names).
+
+--compare: two runs of the same netlist, rules and clocks with two versions
+(for a regression report). Masters are matched by number (the same netlist
+numbers them the same way). Prints the run totals side by side and the
+masters whose summary reach pairs, contexts, own time or unconverged levels
+changed most.
 """
 import json
 import sys
@@ -17,17 +24,75 @@ args = [a for a in sys.argv[1:] if not a.startswith("--")]
 top = 15
 if "--top" in sys.argv:
     top = int(sys.argv[sys.argv.index("--top") + 1])
-masters, levels, run = {}, [], None
-for line in open(args[0]):
-    r = json.loads(line)
-    if r["k"] == "master":
-        masters[r["id"]] = r
-    elif r["k"] == "level":
-        levels.append(r)
-    else:
-        run = r
+    args.remove(sys.argv[sys.argv.index("--top") + 1])
+
+
+def load(path):
+    masters, levels, run = {}, [], None
+    for line in open(path):
+        r = json.loads(line)
+        if r["k"] == "master":
+            masters[r["id"]] = r
+        elif r["k"] == "level":
+            levels.append(r)
+        else:
+            run = r
+    return masters, levels, run
+
+
+def compare(old, new):
+    (mo, lo, ro), (mn, ln, rn) = load(old), load(new)
+    if len(mo) != len(mn):
+        print(f"warning: {len(mo)} vs {len(mn)} masters: not the same netlist? numbers may not match")
+    print("run totals (old -> new):")
+    for k in ["levels", "max_devices", "max_nets", "opened", "unconverged", "peak_mb"]:
+        if ro and rn and k in ro:
+            print(f"  {k:<12} {ro[k]:>12} -> {rn[k]:>12}")
+    if ro and rn:
+        print("  step seconds: " + ", ".join(f"{s} {a:.1f}->{b:.1f}" for s, a, b in zip(steps, ro["phase_s"], rn["phase_s"])))
+
+    def per(levels):
+        d = {}
+        for r in levels:
+            e = d.setdefault(r["id"], {"own_s": 0.0, "levels": 0, "unconv": 0, "rounds": 0, "edges": 0})
+            e["own_s"] += r["own_s"]
+            e["levels"] += 1
+            e["unconv"] += r["unconverged"]
+            e["rounds"] = max(e["rounds"], r["rounds"])
+            e["edges"] = max(e["edges"], r["edges"])
+        return d
+
+    po, pn = per(lo), per(ln)
+    rows = []
+    for i in sorted(set(mo) | set(mn)):
+        a, b = mo.get(i, {}), mn.get(i, {})
+        x, y = po.get(i, {}), pn.get(i, {})
+        rows.append((i, a, b, x, y))
+
+    def show(title, key):
+        sel = [r for r in rows if key(r) != 0]
+        sel.sort(key=lambda r: -abs(key(r)))
+        print(f"\n{title} (top {top} of {len(sel)}):")
+        for i, a, b, x, y in sel[:top]:
+            print(f"  master {i:>5}: ports {b.get('ports', a.get('ports'))}, own devices {b.get('devices', a.get('devices'))}, "
+                  f"subtree {b.get('subtree', a.get('subtree'))} | reach {a.get('reach', 0)} -> {b.get('reach', 0)}, "
+                  f"contexts {x.get('levels', 0)} -> {y.get('levels', 0)}, own {x.get('own_s', 0):.1f} -> {y.get('own_s', 0):.1f} s, "
+                  f"max rounds {x.get('rounds', 0)} -> {y.get('rounds', 0)}, unconverged {x.get('unconv', 0)} -> {y.get('unconv', 0)}")
+
+    show("reach pairs changed", lambda r: r[2].get("reach", 0) - r[1].get("reach", 0))
+    show("own time changed", lambda r: round(r[4].get("own_s", 0) - r[3].get("own_s", 0), 1))
+    show("contexts changed", lambda r: r[4].get("levels", 0) - r[3].get("levels", 0))
+    show("unconverged levels changed", lambda r: r[4].get("unconv", 0) - r[3].get("unconv", 0))
+
 
 steps = ["flatten", "build", "analyze", "opens", "children", "finish", "hook"]
+if "--compare" in sys.argv:
+    if len(args) != 2:
+        sys.exit("usage: profile_report.py old.profile.jsonl --compare new.profile.jsonl [--top N]")
+    compare(args[0], args[1])
+    sys.exit(0)
+masters, levels, run = load(args[0])
+
 if run:
     print(f"run: {run['masters']} masters, {run['levels']} levels analyzed, largest level {run['max_devices']} devices / "
           f"{run['max_nets']} nets, {run['opened']} expanded, {run['unconverged']} unconverged, peak RSS {run['peak_mb']} MB")
