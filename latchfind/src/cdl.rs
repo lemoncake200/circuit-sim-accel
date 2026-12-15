@@ -103,6 +103,9 @@ pub struct Flat {
     pub std_cells: Vec<(String, String, String)>,
     /// Names of nets merged away by `Rt` shorts -> the surviving net id.
     pub aliases: FxHashMap<String, u32>,
+    /// A cell analyzed alone below the run's top (`--hier`): its ports join
+    /// nets of the parent, so a black box inside may be what drives one.
+    pub sub_level: bool,
 }
 
 /// Answer of the `flatten_with` predicate for one instance.

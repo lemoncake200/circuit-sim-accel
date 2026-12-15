@@ -112,8 +112,8 @@ rail_low  = VBBN                   # 둘 다 맞으면 값 모름
     전에는 칩 전체에서 값 모름인 supply 16개를 모두 나열했습니다.
 - `blackbox`: 내용을 보지 않고 port끼리 도달 관계만 남깁니다. amsplan의 영역 탐색도 여기서 멈춥니다. clock이 들어가는
   black box의 port 중 그 층에서 구동하는 것이 없는 net은 `BBOX_<net>` root가 되고 그 뒤 latch는 `blackbox_clock` 저신뢰 후보입니다.
-  "구동"은 그 층에서 MOS channel이 닿는 것을 셉니다. 그래서 flop의 D처럼 pass gate가 읽기만 하는 net과 `--hier`에서 cell의
-  port인 net은 root가 되지 않아 그 뒤 latch를 놓칩니다 (놓침 버그). 2026-12-15 성능 회귀 때문에 되돌린 상태입니다(#96).
+  "구동"은 supply까지 MOS channel(직렬 stack 포함)이나 저항으로 이어지는 것만 셉니다: flop의 D처럼 pass gate가 읽기만 하는 net,
+  `--hier`에서 cell의 port인 net도 root가 됩니다 (2026-12-08 전에는 둘 다 root가 안 되어 그 뒤 latch를 놓침).
 - `cell 이름 = ...`: 정의가 없거나 믿을 수 없는 cell이 무엇인지 사용자가 직접 씁니다. 도구가 정해 둔 모양은 없고 셋 중 하나입니다
   (2026-12-05 사용자 결정).
   - boolean 식 `(P1 P2 ..) OUT = 식; OUT2 = 식`: 괄호 안에 instance 줄 순서대로 pin을 모두 쓰고(개수가 줄과 같아야 함) 출력마다 식을 씁니다.
@@ -362,8 +362,7 @@ pulsefind는 `from_data_net`, `size_limited`, `unclassified_odd_loop`, `free_osc
 ### 놓침 (확인된 버그, 수정 예정)
 
 - 2026-12-15 성능 회귀(#96) 때문에 latch 분석을 2026-12-09 동작으로 되돌렸습니다. 그 뒤에 고쳤던 `--hier` 대 flat 차이
-  (무작위 계층에서 flat만 찾는 latch)와 black box 출력이 flop D / cell port인 경우의 놓침이 다시 있습니다. 자세한 목록은
-  `latchfind/README.md`의 `--hier` 절.
+  (무작위 계층에서 flat만 찾는 latch)가 다시 있습니다. 자세한 목록은 `latchfind/README.md`의 `--hier` 절.
 - `blackbox`로 둔 차동 수신기의 출력이 flop의 D(pass gate)로 다시 들어가고, 그 flop의 clock이 같은 출력에서 나오는 경우
   (DQS write leveling): black box 출력 net이 pass gate를 통해 홀수 loop에 묶여 `OSC`로 보이고, 그 net을 ctrl로 쓰는 latch를
   놓칩니다 (합성 DDR3 `blackbox = RXAMP`: latch 2개, flat과 `--hier` 모두). 수신기를 black box로 두지 않으면 찾습니다. 2026-12-08 확인.

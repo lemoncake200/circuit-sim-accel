@@ -120,3 +120,27 @@ fn black_box_drives_a_cell_port() {
     assert_eq!(flat.len(), 1, "{flat:?}");
     assert_eq!(hier, flat);
 }
+
+/// A black-boxed receiver whose output is also a flop's D (write leveling:
+/// the receiver output passes through the flop's input pass gate, which
+/// only reads it): still undriven here, a BBOX root.
+const BOX_D: &str = "\
+.SUBCKT RX inp inn y VDD VSS
+MN1 y inp VSS VSS nch
+MP1 y inn VDD VDD pch
+.ENDS
+.SUBCKT TOP DT DC D Q W VDD VSS
+XR DT DC ICK VDD VSS RX
+XI ICK ckb VDD VSS INV
+XL D Q ckb ICK VDD VSS TGLAT
+XF ICK W DT VDD VSS DFF
+.ENDS
+";
+
+#[test]
+fn black_box_output_read_by_a_pass_gate() {
+    let (flat, hier) = both(BOX_D, "blackbox = RX", "TOP", &["DT:DC"]);
+    let has_xl = |v: &Vec<Vec<String>>| v.iter().any(|s| s.iter().any(|n| n.starts_with("XL/")));
+    assert!(has_xl(&flat), "{flat:?}");
+    assert!(has_xl(&hier), "{hier:?}");
+}

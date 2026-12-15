@@ -143,10 +143,10 @@ latch 목록 (`tests/hier.rs`, `redteam/tests/redteam.rs`의 `hier_matches_full`
 
 2026-12-15 되돌림(#96): 큰 칩에서 #115 / #116 뒤 `--hier` 시간과 메모리가 크게 늘고 미수렴 층이 생겼다는 보고가 있어, latch 분석을
 2026-12-09 동작(eb3dd33)으로 되돌렸습니다. 되돌린 것: clock 전파 순서 의존 제거와 stub pass 소자 CCC 경계(#115), 묶인 port / cell 너머
-반전 쌍 / 두 root dynamic latch / CCC 모양 key(#116), black box root를 pass gate만 읽는 net과 cell port까지 넓힌 것(#114의 일부).
-그래서 이 수정들이 고친 `--hier` 대 flat 차이(무작위 계층에서 flat만 찾는 latch)와 black box 뒤 latch 놓침이 다시 있습니다. pulsefind
-`--hier`의 속도 개선(#114, #117), 입력 이름 해석, 패닉 수정(#113)은 그대로입니다. 합성 칩(DDR3 64 / 512 Mb, stress, gen_chip,
-black box)에서 latch 출력이 eb3dd33과 바이트 단위로 같습니다. 되돌린 수정은 회귀 원인을 확인한 뒤 하나씩 다시 넣습니다.
+반전 쌍 / 두 root dynamic latch / CCC 모양 key(#116). 그래서 이 수정들이 고친 `--hier` 대 flat 차이(무작위 계층에서 flat만 찾는
+latch)가 다시 있습니다. 그대로 둔 것: black box root 수정(#114: black box로 둔 clock buffer 뒤 latch 전체를 놓치던 것, latch를
+더하기만 함), pulsefind `--hier`의 속도 개선(#114, #117), 입력 이름 해석, 패닉 수정(#113). 합성 칩(DDR3 64 / 512 Mb, stress,
+gen_chip)에서 latch 출력이 eb3dd33과 바이트 단위로 같습니다. 되돌린 수정은 회귀 원인을 확인한 뒤 하나씩 다시 넣습니다.
 
 다른 분석을 얹는 hook (`hier::LevelHook`, `Hier::run_hooked`, pulsefind `--hier`가 사용): 층마다 파생 root(pulse 출력 등)를 받아 seed하고
 다시 분석합니다. hook은 파생 root를 뺀 분석 `search`, 넣은 분석 `rep`, data에서 만든 root 표시 `from_data`, `ctrl_only()`면 latch 제어 입력으로

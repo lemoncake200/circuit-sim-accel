@@ -143,8 +143,8 @@ XL1 D QB G GB VDD VSS TGLAT
   edge가 빠짐). 합성 DDR3의 sense amp strip에서 빠졌던 `SANEN → bit line` 경로가 생겨 reach pairs가 1.5~2배. 합성 칩
   (DDR3 64 / 512Mb, stress, chip, black box 포함)에서는 latch 출력이 같고 시간 / RSS는 +10~20%로, 신고만큼 늘지 않음.
   round limit 경고도 나오지 않음. 그래서 무엇이 시간과 round를 늘리고 latch를 줄이는지 모름.
-  2026-12-15: 사용자 결정으로 latch 분석을 eb3dd33 동작으로 되돌림 (#115, #116, #114의 black box root 확장). 합성 칩에서는
-  eb3dd33과 latch 출력이 바이트 단위로 같음. 큰 칩에서도 같은지는 아직 모름.
+  2026-12-15: 사용자 결정으로 latch 분석을 eb3dd33 동작으로 되돌림 (#115, #116). black box root 수정(#114)은 남김(latch를
+  더하기만 함). 합성 칩에서는 black box가 없으면 eb3dd33과 latch 출력이 바이트 단위로 같음. 큰 칩에서도 같은지는 아직 모름.
 - **모을 것**:
   0. 먼저 되돌린 지금 버전으로 신고했던 실행(같은 netlist / rules / root)을 다시 돌려, eb3dd33와 시간 / peak RSS / latch 수가
      같은지, `did not settle` 경고가 없는지 알려 주세요. 다르면 아래 1~4도 모아 주세요.

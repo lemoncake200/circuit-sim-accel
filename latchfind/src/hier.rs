@@ -1273,6 +1273,8 @@ impl<'a> Hier<'a> {
                     Open::Yes
                 }
             }, port_sup)?;
+            let mut flat = flat;
+            flat.sub_level = self.depth > 1;
             flattens += 1;
             lap(&mut ph, 0, &mut tp);
             self.stats.max_devices = self.stats.max_devices.max(flat.devices.len());
