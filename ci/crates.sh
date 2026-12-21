@@ -8,6 +8,11 @@
 #                                  # ~5-10x faster and the release binaries in
 #                                  # target/release are built by the same pass
 #
+# Without rustup (only a rustc / cargo of the right version on PATH), the
+# `+toolchain` argument is left out and the version is checked instead.
+# Offline: put the crates in vendor/ (ci/vendor.sh) and the [source] lines it
+# prints into .cargo/config.toml, or point ~/.cargo/config.toml at a proxy.
+#
 # Crates are found by their Cargo.toml (no root workspace on purpose: the GUI
 # must not make the backend depend on WebKitGTK). `--locked` is used when the
 # crate has a committed Cargo.lock, so CI uses exactly what was tested.
@@ -23,12 +28,22 @@ case $profile in
     *) echo "unknown profile '$profile' (dev or release)"; exit 2 ;;
 esac
 
+if command -v rustup >/dev/null 2>&1; then
+    tc="+$RUST_VERSION"
+else
+    tc=""
+    have=$(rustc --version 2>/dev/null | awk '{print $2}')
+    if [ "$have" != "$RUST_VERSION" ]; then
+        echo "warning: no rustup, and rustc is '${have:-missing}', not $RUST_VERSION"
+    fi
+fi
+
 is_gui() {
     for g in $GUI_CRATES; do [ "$1" = "$g" ] && return 0; done
     return 1
 }
 
-crates=$(cd "$root" && find . -name Cargo.toml -not -path '*/target*' -not -path './.git/*' \
+crates=$(cd "$root" && find . -name Cargo.toml -not -path '*/target*' -not -path './.git/*' -not -path './vendor/*' \
     | sed 's|^\./||; s|/\{0,1\}Cargo.toml$||' | sort)
 [ -n "$crates" ] || { echo "no crates found"; exit 1; }
 
@@ -38,8 +53,8 @@ for c in $crates; do
     [ "$which" = all ] || [ "$which" = "$kind" ] || continue
     dir="$root/$c"
     lock=""; [ -f "$dir/Cargo.lock" ] && lock="--locked"
-    echo "::group::$c ($kind) cargo +$RUST_VERSION build/test $rel $lock"
-    if (cd "$dir" && cargo "+$RUST_VERSION" build $rel $lock --all-targets && cargo "+$RUST_VERSION" test $rel $lock); then
+    echo "::group::$c ($kind) cargo $tc build/test $rel $lock"
+    if (cd "$dir" && cargo $tc build $rel $lock --all-targets && cargo $tc test $rel $lock); then
         echo "::endgroup::"
     else
         echo "::endgroup::"; echo "::error::$c failed"; status=1

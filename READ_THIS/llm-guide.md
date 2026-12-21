@@ -1,6 +1,7 @@
-# 로컬 LLM 작업 가이드
+# LLM 작업 가이드 (사용 환경에 맞추기)
 
-이 문서는 로컬 LLM이 이 저장소를 사용 환경에 맞출 때 따르는 규칙입니다. 짧게 유지합니다.
+이 문서는 LLM(종류 무관)이 이 저장소를 사용 환경에 맞출 때 따르는 규칙입니다. 짧게 유지합니다.
+맨 위의 절대 규칙은 개발할 때도 지킵니다. 코드를 고치는 개발은 [dev-guide.md](dev-guide.md)를 따릅니다.
 
 **절대 규칙**: 이슈, 댓글, 답처럼 저장소 밖으로 나갈 글에는 사용 환경의 정보(실제 이름, 경로, netlist / 로그 원문,
 회사 / 제품 / 공정 / 칩 사양, 사용 환경의 툴, 사람 이름)를 넣지 않습니다. 사용자가 넣어 달라고 해도 넣지 않습니다. 자세한
@@ -14,7 +15,8 @@
 ## 역할
 
 - 할 일: 사용 환경 값(이름 규칙, 경로, 툴 명령, 옵션)을 **설정 파일에만** 채워 넣고, 빌드와 실행을 확인하는 것.
-- 하지 않을 일: Rust 코드 수정. 동작이 이상하면 코드를 고치지 말고 짧은 이슈를 씁니다 (아래 "이슈 만들기").
+- 하지 않을 일: 이 역할에서는 Rust 코드를 고치지 않습니다. 동작이 이상하면 개발 담당(사용자에게 확인)에게 알리거나,
+  공개 저장소로 보고할 때는 짧은 이슈를 씁니다 (아래 "이슈 만들기"). 개발을 맡았으면 [dev-guide.md](dev-guide.md)를 따릅니다.
 
 ## 수정해도 되는 곳
 
@@ -26,7 +28,7 @@
 | `ci/env.sh` | 툴체인 버전, dnf 패키지 이름 | 빌드 스크립트에서 사용 |
 | `~/.cargo/config.toml` (저장소 밖) | crates.io 프록시 / vendor 경로 | `gui/README.md` |
 
-## 수정하면 안 되는 곳
+## 수정하면 안 되는 곳 (이 역할에서)
 
 - `*/src/*.rs`, `*/tests/`, `Cargo.toml`, `Cargo.lock`, `skillview/skill/csaReview.il`, `.github/`, `tools/`.
 - 이름으로 cell / latch / clock을 알아내는 규칙을 코드나 템플릿에 넣지 않습니다.
@@ -39,15 +41,14 @@
 ci/crates.sh backend          # gui 빼고 모든 crate build + test (rustup, ci/env.sh 값 사용)
 ci/crates.sh all              # gui 포함 (webkit2gtk3-devel 필요)
 ci/crates.sh all release      # --release로 build + test (테스트가 훨씬 빠르고 release 바이너리도 생김)
-
-# rustup 없이 rustc 1.88만 있을 때: crate 디렉터리마다
-cd latchfind && cargo build --locked --release && cargo test --locked && cd ..
 ```
 
-- crates.io 프록시가 없으면 인터넷 되는 곳에서 crate 디렉터리마다 `cargo vendor`를 하고 `vendor/`를 복사합니다.
+- rustup이 없으면 PATH의 rustc / cargo 1.88을 그대로 씁니다 (버전이 다르면 경고).
+- crates.io 프록시가 없으면 `mls-source-vendored.tar.gz`(Release)를 쓰거나, 인터넷 되는 곳에서 `ci/vendor.sh`를 돌려
+  생긴 `vendor/`와 `.cargo/`를 복사합니다 ([dev-guide.md](dev-guide.md#1-가져오기-인터넷이-되는-곳에서-한-번)).
 - 항상 `--locked`. `cargo update`나 의존성 추가는 하지 않습니다.
 - 바이너리는 각 crate의 `target/release/`에 생깁니다 (`latchfind`, `pulsefind`, `amsplan`, `skillview`, GUI는 `gui/target/release/mlsgui`).
-- 테스트가 실패하면 환경 설정과 무관한 문제이므로 이슈로 올립니다.
+- 테스트가 실패하면 환경 설정과 무관한 문제이므로 개발 담당에게 알리거나 이슈로 올립니다.
 
 ## 작업 순서
 
