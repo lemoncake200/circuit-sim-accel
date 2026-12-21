@@ -271,7 +271,7 @@ S.push({
     { at: 0, html: "<code>--clock CK</code>에서 시작합니다. 이 net이 root입니다." },
     { at: 1.5, html: "gate(CCC)마다 같은 root의 clock 입력을 함께 움직입니다. inverter 출력 <code>N1</code>은 CK와 반대로 토글하므로 clock (위상 −)." },
     { at: 4, html: "NAND의 다른 입력 <code>EN</code>은 <b>가능한 모든 값</b>으로 고정해 봅니다. EN = 0이면 <code>G</code>가 1로 고정되지만, EN = 1에서 토글하므로 G는 clock입니다. gated clock은 clock (조건은 따지지 않음)." },
-    { at: 9, html: "판정 기준은 gate 모양이 아니라 <b>입력</b>입니다. 아래 inverter도 위와 같은 inverter지만, 입력 <code>DIN</code>이 CK에서 오지 않는 data net이라 출력 <code>D1</code>도 clock이 아닙니다 (위 inverter는 입력이 CK라서 N1이 clock). 어디서 clock 아닌 입력이 처음 섞였는지(<code>src</code> = G)도 함께 넘깁니다 (5번 장면의 \"입력이 clock뿐\" 판정에 씀)." },
+    { at: 9, html: "clock은 CK에서 이어진 길로만 퍼집니다. 아래 NAND는 입력이 모두 data 핀(<code>DIN</code>, <code>A</code>)이고 CK에서 오는 입력이 없으므로, 출력 <code>D1</code>이 토글해도 clock이 아닙니다. gate 종류와는 상관없이 입력에 clock이 있는지만 봅니다. 어디서 clock 아닌 입력이 처음 섞였는지(<code>src</code> = G)도 함께 넘깁니다 (5번 장면의 \"입력이 clock뿐\" 판정에 씀)." },
     { at: 12, html: "clock은 저장 구조에서도 멈추지 않습니다. MOS source / drain 한쪽에 위상을 아는 clock이 있으면 gate 값과 상관없이 다른 쪽도 같은 위상의 clock입니다." },
   ],
   draw(t) {
@@ -300,17 +300,20 @@ S.push({
     s += txt(668, 138, "EN = 1 → G = CK 토글", { size: 14, mono: true, fill: EN(t) === 1 ? V.ink : V.muted, bold: EN(t) === 1 });
     s += txt(668, 176, "하나라도 토글 → clock", { size: 14, bold: true, fill: V.res, op: fade(t, 6.5) });
     s += "</g>";
-    const din = tt => pick([1, 0, 0, 1, 1, 1, 0, 1], tt, 1.7), dd = fade(t, 9);
+    const din = tt => pick([1, 0, 0, 1, 1, 1, 0, 1], tt, 1.7), da = tt => pick([1, 1, 0, 1, 0, 0, 1, 1], tt, 2.3), dd = fade(t, 9);
+    const d1 = tt => (din(tt - d) === 1 && da(tt - d) === 1) ? 0 : 1;
     s += `<g${op(0.3 + 0.7 * dd)}>`;
-    s += txt(60, 305, "DIN", { anchor: "end", bold: true, mono: true });
-    s += wire([[70, 300], [130, 300]], din(t), 3.5) + inv(130, 300) + wire([[176, 300], [280, 300]], 1 - din(t - d), 3.5) + txt(288, 305, "D1", { mono: true });
-    s += "</g>" + tag(40, 340, "입력 DIN이 clock 아님 → D1도 아님", V.off, dd) + tag(40, 255, "CK와 연결 없음 (data)", V.off, dd);
+    s += rect(22, 262, 54, 76, { stroke: V.off, dash: "5 4", fill: "transparent" }) + txt(49, 256, "data 핀", { anchor: "middle", size: 12, fill: V.muted });
+    s += txt(49, 285, "DIN", { anchor: "middle", bold: true, mono: true, size: 13 }) + txt(49, 325, "A", { anchor: "middle", bold: true, mono: true, size: 13 });
+    s += wire([[76, 280], [170, 280], [170, 290], [200, 290]], din(t), 3.5) + wire([[76, 320], [170, 320], [170, 310], [200, 310]], da(t), 3.5);
+    s += nand(200, 300) + wire([[254, 300], [330, 300]], d1(t), 3.5) + txt(338, 305, "D1", { mono: true, bold: true });
+    s += "</g>" + tag(90, 350, "CK에서 오는 입력 없음 → D1 clock 아님", V.off, dd);
     const sd = fade(t, 12);
-    s += `<g${op(sd)}>` + rect(410, 270, 46, 34, { stroke: V.lo, sw: 2 }) + txt(433, 292, "N", { anchor: "middle", bold: true, fill: V.lo });
-    s += wire([[370, 287], [410, 287]], ck(t), 3.5) + wire([[456, 287], [520, 287]], ck(t - d), 3.5);
-    s += txt(362, 292, "CK", { anchor: "end", mono: true, size: 12 }) + txt(526, 292, "W", { mono: true, size: 12 });
-    s += wire([[433, 304], [433, 328]], null, 1.5, { color: V.ink }) + txt(433, 346, "gate 값 무관", { anchor: "middle", size: 12, fill: V.muted });
-    s += tag(480, 256, "W도 CK +", V.tag, sd) + "</g>";
+    s += `<g${op(sd)}>` + rect(480, 270, 46, 34, { stroke: V.lo, sw: 2 }) + txt(503, 292, "N", { anchor: "middle", bold: true, fill: V.lo });
+    s += wire([[440, 287], [480, 287]], ck(t), 3.5) + wire([[526, 287], [590, 287]], ck(t - d), 3.5);
+    s += txt(432, 292, "CK", { anchor: "end", mono: true, size: 12 }) + txt(596, 292, "W", { mono: true, size: 12 });
+    s += wire([[503, 304], [503, 328]], null, 1.5, { color: V.ink }) + txt(503, 346, "gate 값 무관", { anchor: "middle", size: 12, fill: V.muted });
+    s += tag(540, 256, "W도 CK +", V.tag, sd) + "</g>";
     s += wave(700, 262, 220, 18, ck, t, "CK");
     s += wave(700, 300, 220, 18, EN, t, "EN", { color: V.muted });
     s += wave(700, 338, 220, 18, g, t, "G");
