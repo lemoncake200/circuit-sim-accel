@@ -65,6 +65,13 @@ jobs:
           # the same chip given the way users give it (names, files, black boxes, mistakes)
           python3 latchfind/benches/usage_matrix.py $d/c --latchfind latchfind/target/debug/latchfind \
             --pulsefind pulsefind/target/debug/pulsefind
+      - name: latchfind --hier vs flat on random hierarchies (new misses fail; known ones in hier_fuzz_known.txt)
+        run: |
+          f=$(mktemp)
+          python3 latchfind/benches/hier_fuzz.py --latchfind latchfind/target/debug/latchfind > $f \
+            || { grep -E 'MISS|FAILED' $f; tail -1 $f; exit 1; }
+          grep 'now clean' $f || true
+          tail -1 $f
       - name: SKILL static checks, Virtuoso flow scripts (no Virtuoso)
         run: skillview/tests/flow.sh target/debug
 
@@ -184,12 +191,19 @@ jobs:
       GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # full history for the git bundle in mls-source-vendored
       - name: Source package (git archive of this commit, no vendored crates)
         run: |
           mkdir -p pkg src-pkg
           git archive --prefix=mls-source/ HEAD | tar -x -C src-pkg
           printf 'commit %s\nsource of this commit (git archive); crates are fetched by cargo (--locked)\n' "$GITHUB_SHA" > src-pkg/mls-source/VERSION
           tar -C src-pkg -czf pkg/mls-source.tar.gz mls-source
+      - name: Source package with vendored backend crates and git history (offline development)
+        run: |
+          . ci/env.sh
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          ci/vendor.sh backend pkg/mls-source-vendored.tar.gz
       - name: Download packages from this run
         run: |
           gh run download "$GITHUB_RUN_ID" -n mls-rhel8-x86_64 -D pkg
@@ -207,6 +221,7 @@ jobs:
           | \`mls-rhel8-x86_64.tar.gz\` | RHEL 8 이상 (glibc 2.28) | mlsgui, latchfind, pulsefind, amsplan, mlsweb, skillview, SKILL 패키지, 예제 env |
           | \`mls-rhel7-x86_64.tar.gz\` | RHEL 7.6 (glibc 2.17), 임시 | latchfind, pulsefind, amsplan, mlsweb, skillview, SKILL 패키지, 예제 env (Tauri 창 없음) |
           | \`mls-source.tar.gz\` | 소스 | 이 commit의 저장소 전체 (git archive). crate는 빌드할 때 프록시로 받음 (\`--locked\`) |
+          | \`mls-source-vendored.tar.gz\` | 소스 (오프라인 개발) | 위 + 백엔드 의존 crate(\`vendor/\`, \`.cargo/config.toml\`) + git 이력(\`mls-repo.bundle\`). READ_THIS/dev-guide.md 참고 |
 
           압축을 풀면 같은 이름의 디렉터리가 생기고, 그 안의 \`VERSION\`에 commit이 있습니다 (이슈의 \`V:\` 줄에 씁니다).
           EOF

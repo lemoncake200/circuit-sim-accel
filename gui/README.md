@@ -63,7 +63,8 @@ cargo +1.88.0 build --locked --release
 
 - `Cargo.lock`은 rustc 1.88 기준으로 resolve되어 커밋되어 있습니다 (`CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo +1.88.0 generate-lockfile`). 항상 `--locked`.
 - 프록시: `~/.cargo/config.toml`에 `[source.crates-io] replace-with = "mirror"`와 `[source.mirror] registry = "sparse+https://..."`,
-  또는 접근 가능한 머신에서 `cargo vendor`한 `vendor/`를 복사합니다. 저장소에 registry를 하드코딩하지 않았습니다.
+  또는 접근 가능한 머신에서 `ci/vendor.sh all`(GUI 포함, 약 900 MB: 대부분 Windows용 crate)로 만든 `vendor/`와 `.cargo/`를 복사합니다.
+  저장소에 registry를 하드코딩하지 않았습니다.
 
 ## 사이트별 부분의 위치
 

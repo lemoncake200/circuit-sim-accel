@@ -39,6 +39,7 @@ crate는 각각 따로 빌드합니다(루트 workspace 없음). 그래서 백�
 | `mls-rhel8-x86_64.tar.gz` | RHEL 8 이상: `mlsgui`, `latchfind`, `pulsefind`, `amsplan`, `mlsweb`, `skillview`, SKILL 패키지 `skill/`, 예제 환경 `env/` |
 | `mls-rhel7-x86_64.tar.gz` | RHEL 7.6 (임시): 위에서 `mlsgui`만 없음 |
 | `mls-source.tar.gz` | 같은 commit의 소스 (`git archive`). crate는 vendor하지 않음: 빌드할 때 crates.io 프록시로 받음 |
+| `mls-source-vendored.tar.gz` | 소스 + 백엔드 의존 crate(`vendor/`, `.cargo/config.toml`) + git 이력(`mls-repo.bundle`). 인터넷 / 프록시 없이 빌드하고 개발을 이어갈 때 ([READ_THIS/dev-guide.md](READ_THIS/dev-guide.md)) |
 
 압축을 푼 디렉터리의 `VERSION`에 commit이 있습니다 (이슈의 `V:` 줄에 앞 7자). 같은 파일이 Actions 실행 페이지 artifact로도 30일 남습니다.
 
@@ -52,7 +53,9 @@ ci/crates.sh backend release                                # 같은 일을 --re
 ```
 
 - 항상 `--locked`. rustup 없이 rustc 1.88만 있으면 `+1.88.0`을 뺍니다.
-- crates.io는 `~/.cargo/config.toml`의 프록시로 받거나, crate마다 `cargo vendor`한 `vendor/`를 복사합니다 ([gui/README.md](gui/README.md)). `latchfind`의 의존성은 `regex` 하나입니다.
+- crates.io는 `~/.cargo/config.toml`의 프록시로 받거나, `ci/vendor.sh`(백엔드, `all`이면 GUI 포함)로 만든 `vendor/`와 `.cargo/`를 씁니다
+  ([gui/README.md](gui/README.md)). `latchfind`의 의존성은 `regex` 하나입니다. rustup이 없으면 PATH의 rustc 1.88을 그대로 씁니다.
+- 개발을 이어갈 때(테스트, CI를 손으로 `ci/local-ci.sh`, 변경 전후 비교 `tools/regress.py`): [READ_THIS/dev-guide.md](READ_THIS/dev-guide.md).
 
 #### RHEL 7.6 (임시 지원)
 
@@ -443,7 +446,7 @@ latchfind / pulsefind / amsplan은 같은 reader(`latchfind/src/cdl.rs`)를 씁�
 - **el7**: CentOS 7.6.1810(glibc 2.17, gcc 4.8.5, vault.centos.org 7.6 저장소)에서 `gui/`를 뺀 crate를 release로 build + test,
   `GLIBC_2.17`보다 새 symbol이 없는지 검사, `mls-rhel7-x86_64` artifact. JavaScript action이 CentOS 7 컨테이너에서 돌지 않아
   host에서 `ci/el7.sh`가 `docker run`을 합니다.
-- **release**: 세 job이 통과하면 두 패키지와 `mls-source.tar.gz`를 GitHub Release로 올립니다. `main` push마다 `latest`를 다시 만들고,
+- **release**: 세 job이 통과하면 두 패키지, `mls-source.tar.gz`, `mls-source-vendored.tar.gz`(`ci/vendor.sh`)를 GitHub Release로 올립니다. `main` push마다 `latest`를 다시 만들고,
   `v*` 태그 push(`git tag v0.2.0 && git push origin v0.2.0`)는 고정 release를 만듭니다. pull request에서는 돌지 않습니다.
 
 backend job은 작은 합성 DDR3 칩으로 두 가지를 돌립니다: 정답 파일 비교(`check_truth.py --strict`)와 **실사용 입력 매트릭스**
@@ -451,8 +454,11 @@ backend job은 작은 합성 DDR3 칩으로 두 가지를 돌립니다: 정답 �
 맞는지 봅니다: 소문자 / `[n]` / port를 지나는 경로 / cell 안 net 경로로 준 `--clock`, `--top`으로 준 하위 block과 full chip,
 CRLF / BOM / tab / 소문자 netlist / 두 파일 / `.INCLUDE`, `--cache` 두 번, clock 경로 cell의 `blackbox`, flat과 `--hier`,
 잘못된 입력 13가지(종료 코드와 메시지, panic 없음), 차동 쌍을 따로 준 경우의 hint. 새 이슈 유형은 여기에 한 줄씩 더합니다.
+이어서 무작위 계층 900개에서 `--hier`가 flat이 찾은 storage를 모두 찾는지 봅니다(`latchfind/benches/hier_fuzz.py`). `hier_fuzz_known.txt`에
+없는 새 차이가 생기면 실패합니다.
 직접 돌리기: `python3 latchfind/benches/gen_ddr3.py --out /tmp/c --rows 64 --mat-bl 16 --mat-wl 64` 후
 `python3 latchfind/benches/usage_matrix.py /tmp/c --latchfind latchfind/target/release/latchfind --pulsefind pulsefind/target/release/pulsefind`.
 
 `dnf` / `yum`은 미러 오류에 대비해 3번까지 다시 시도하고, Rocky 8은 mirrorlist 대신 `dl.rockylinux.org`를 씁니다.
-대상 머신에서 같은 스크립트를 직접 돌릴 수 있습니다: `ci/crates.sh all`, `ci/gui-smoke.sh gui/target/release/mlsgui`. 툴체인 버전과 패키지 이름은 `ci/env.sh`.
+대상 머신에서 같은 스크립트를 직접 돌릴 수 있습니다: `ci/crates.sh all`, `ci/gui-smoke.sh gui/target/release/mlsgui`.
+GitHub 없이 backend job 전체를 손으로 돌리려면 `ci/local-ci.sh` (`gui`를 붙이면 el8의 GUI 단계까지). 툴체인 버전과 패키지 이름은 `ci/env.sh`.

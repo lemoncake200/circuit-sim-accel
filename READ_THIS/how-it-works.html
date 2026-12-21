@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>clock tree / latch / pulse를 찾는 방법</title>
+<!-- 파일 하나로 동작합니다 (외부 파일, 인터넷 불필요). 브라우저로 여세요. 예제 이름은 모두 가상의 이름입니다. -->
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --ink: #1f2328; --muted: #656d76; --line: #d0d7de;
+    --hi: #d9480f; --lo: #1971c2; --x: #9c36b5; --off: #adb5bd; --ok: #2f9e44; --accent: #0b7285;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.55 "Noto Sans KR", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; }
+  header { padding: 14px 22px 4px; }
+  header h1 { font-size: 19px; margin: 0; }
+  header p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+  main { max-width: 1180px; margin: 0 auto; padding: 8px 22px 22px; }
+  .stage { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .stage h2 { margin: 0; padding: 12px 16px 0; font-size: 17px; }
+  svg { display: block; width: 100%; height: auto; }
+  .text { padding: 4px 18px 12px; }
+  .text ul { margin: 6px 0; padding-left: 20px; }
+  .text li { margin: 3px 0; }
+  .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 12px 0; }
+  button { font: inherit; padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; }
+  button:hover { background: #f0f3f6; }
+  .dots { display: flex; gap: 5px; margin-left: 8px; flex-wrap: wrap; }
+  .dot { width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--line); background: #fff; font-size: 12px; padding: 0; }
+  .dot.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .legend { display: flex; gap: 14px; font-size: 13px; color: var(--muted); margin-left: auto; flex-wrap: wrap; }
+  .sw { display: inline-block; width: 18px; height: 4px; vertical-align: middle; margin-right: 4px; border-radius: 2px; }
+  code { background: #eef1f4; padding: 0 4px; border-radius: 4px; font-size: 13px; }
+  .note { color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>clock tree, latch, pulse를 찾는 방법 (latchfind / pulsefind)</h1>
+  <p>추상화한 그림입니다. 실제 판정은 CDL 토폴로지만으로 하고(시뮬레이션 없음), 규칙은 저장소 README의 R1~R8입니다. ← → 키로 넘깁니다.</p>
+</header>
+<main>
+  <div class="controls">
+    <button id="prev">◀ 이전</button>
+    <button id="play">⏸ 멈춤</button>
+    <button id="next">다음 ▶</button>
+    <button id="restart">↺ 처음부터</button>
+    <div class="dots" id="dots"></div>
+    <div class="legend">
+      <span><span class="sw" style="background:var(--hi)"></span>1</span>
+      <span><span class="sw" style="background:var(--lo)"></span>0</span>
+      <span><span class="sw" style="background:var(--x)"></span>X (모름 / 싸움)</span>
+      <span><span class="sw" style="background:var(--off)"></span>clock 아님 / 꺼짐</span>
+    </div>
+  </div>
+  <div class="stage">
+    <h2 id="title"></h2>
+    <svg id="svg" viewBox="0 0 960 430" role="img" aria-label="animation"></svg>
+    <div class="text" id="text"></div>
+  </div>
+  <p class="note">자세한 규칙: <code>README.md</code>의 "탐지 규칙과 한계", 내부 동작: <code>latchfind/README.md</code> "처리 단계", <code>pulsefind/README.md</code> "흐름", 코드 지도: <code>READ_THIS/architecture.md</code>.</p>
+</main>
+<script>
+"use strict";
+// ---------------------------------------------------------------- helpers
+const C = { hi: "#d9480f", lo: "#1971c2", x: "#9c36b5", off: "#adb5bd", ink: "#1f2328", muted: "#656d76",
+            ok: "#2f9e44", acc: "#0b7285", line: "#d0d7de", warn: "#e67700", soft: "#e7f5ff" };
+const col = v => v === 1 ? C.hi : v === 0 ? C.lo : v === "x" ? C.x : C.off;
+const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const clamp = (a, lo, hi) => Math.max(lo, Math.min(hi, a));
+const fade = (t, t0, d = 0.6) => clamp((t - t0) / d, 0, 1);       // 0 -> 1 from t0
+const ck = t => (Math.floor(t) % 2 === 0 ? 1 : 0);                 // clock, half period 1 s
+const ckAt = t => (t < 0 ? 1 : ck(t));
+function txt(x, y, s, o = {}) {
+  return `<text x="${x}" y="${y}" font-size="${o.size || 14}" fill="${o.fill || C.ink}" text-anchor="${o.anchor || "start"}"` +
+    ` font-weight="${o.bold ? 700 : 400}" opacity="${o.op === undefined ? 1 : o.op}"` +
+    `${o.mono ? ' font-family="ui-monospace,Consolas,monospace"' : ""}>${esc(s)}</text>`;
+}
+function wire(pts, v, w = 3, o = {}) {
+  return `<polyline points="${pts.map(p => p.join(",")).join(" ")}" fill="none" stroke="${o.color || col(v)}"` +
+    ` stroke-width="${w}" stroke-linejoin="round" opacity="${o.op === undefined ? 1 : o.op}"${o.dash ? ` stroke-dasharray="${o.dash}"` : ""}/>`;
+}
+function box(x, y, w, h, o = {}) {
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${o.r === undefined ? 6 : o.r}" fill="${o.fill || "#fff"}"` +
+    ` stroke="${o.stroke || C.ink}" stroke-width="${o.sw || 1.5}" opacity="${o.op === undefined ? 1 : o.op}"${o.dash ? ` stroke-dasharray="${o.dash}"` : ""}/>`;
+}
+function circ(x, y, r, o = {}) {
+  return `<circle cx="${x}" cy="${y}" r="${r}" fill="${o.fill || "#fff"}" stroke="${o.stroke || C.ink}" stroke-width="${o.sw || 1.5}" opacity="${o.op === undefined ? 1 : o.op}"/>`;
+}
+// inverter pointing right: input (x, y), output (x + 46, y)
+function inv(x, y, o = {}) {
+  const s = o.stroke || C.ink;
+  return `<path d="M${x},${y - 14} L${x + 34},${y} L${x},${y + 14} Z" fill="#fff" stroke="${s}" stroke-width="1.5"/>` +
+    circ(x + 39, y, 5, { stroke: s });
+}
+// NAND2: inputs (x, y-10) (x, y+10), output (x + 54, y)
+function nand(x, y, o = {}) {
+  const s = o.stroke || C.ink;
+  return `<path d="M${x},${y - 20} L${x + 26},${y - 20} A20,20 0 0 1 ${x + 26},${y + 20} L${x},${y + 20} Z" fill="#fff" stroke="${s}" stroke-width="1.5"/>` +
+    circ(x + 49, y, 5, { stroke: s });
+}
+// transmission gate (abstract switch) centred at (x, y), horizontal
+function tg(x, y, on, label) {
+  const c = on ? C.ok : C.off;
+  return box(x - 22, y - 13, 44, 26, { stroke: c, sw: 2, fill: on ? "#ebfbee" : "#f8f9fa" }) +
+    txt(x, y + 5, "TG", { anchor: "middle", size: 12, fill: c, bold: true }) +
+    (label ? txt(x, y - 19, label, { anchor: "middle", size: 12, fill: C.muted }) : "");
+}
+function tag(x, y, s, color, op = 1) {
+  let w = 12;
+  for (const ch of s) w += ch.charCodeAt(0) > 0x1100 ? 13.5 : 7.4;
+  return `<g opacity="${op}">` + box(x, y - 13, w, 20, { r: 10, fill: color, stroke: color }) +
+    txt(x + w / 2, y + 2, s, { anchor: "middle", size: 12, fill: "#fff", bold: true }) + "</g>";
+}
+// waveform of fn over [t - span, t], newest at the right
+function wave(x, y, w, h, fn, t, label, o = {}) {
+  const span = o.span || 4, n = 240, pts = [];
+  let prev = null;
+  for (let i = 0; i <= n; i++) {
+    const tt = t - span + (span * i) / n, v = fn(tt);
+    const yy = v === 1 ? y : v === 0 ? y + h : y + h / 2;
+    const xx = x + (w * i) / n;
+    if (prev !== null && prev !== yy) pts.push([xx, prev]);
+    pts.push([xx, yy]);
+    prev = yy;
+  }
+  return txt(x - 10, y + h / 2 + 5, label, { anchor: "end", size: 13, fill: o.lc || C.ink, mono: true }) +
+    wire([[x, y + h + 4], [x + w, y + h + 4]], null, 1, { color: C.line }) +
+    wire(pts, null, 2.2, { color: o.color || C.acc });
+}
+function arrow(x1, y1, x2, y2, color = C.muted, w = 1.6, op = 1) {
+  const a = Math.atan2(y2 - y1, x2 - x1), L = 9;
+  const p1 = [x2 - L * Math.cos(a - 0.4), y2 - L * Math.sin(a - 0.4)], p2 = [x2 - L * Math.cos(a + 0.4), y2 - L * Math.sin(a + 0.4)];
+  return `<g opacity="${op}"><line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${color}" stroke-width="${w}"/>` +
+    `<path d="M${x2},${y2} L${p1[0]},${p1[1]} L${p2[0]},${p2[1]} Z" fill="${color}"/></g>`;
+}
+const pick = (arr, t, dt) => arr[((Math.floor(t / dt) % arr.length) + arr.length) % arr.length];
+
+// ---------------------------------------------------------------- scenes
+const scenes = [];
+
+// 0. overview
+scenes.push({
+  title: "0. 전체 흐름",
+  len: 10,
+  text: `<ul>
+    <li>입력은 트랜지스터 레벨 CDL, rules 파일(정규식: supply, nmos / pmos 모델 ...), TOP clock net 이름(<code>--clock CK</code>)뿐입니다. 이름으로 추측하지 않습니다.</li>
+    <li><b>latchfind</b>: 트랜지스터를 묶고(CCC) → clock을 전파하고 → loop를 찾고 → clock이 들어가는 저장 loop를 latch로 냅니다.</li>
+    <li><b>pulsefind</b>: 같은 분석 위에서 pulse 생성기를 찾아 새 root로 넣고 다시 전파해, pulse가 제어하는 latch까지 냅니다.</li>
+    <li>불확실하면 버리지 않고 review 코드를 붙인 후보로 냅니다 (놓침보다 과검출).</li></ul>`,
+  draw(t) {
+    const steps = ["CDL 읽기", "CCC와 진리표", "clock 전파", "loop 찾기", "latch 판정", "pulse 찾기", "결과 (JSONL)"];
+    const sub = ["rules: V* = supply\nnmos / pmos", "같은 세기 switch\n싸움 = X", "--clock에서\n토글이 지나는 곳", "짝수 = 저장\n홀수 = 발진", "clock이 들어가는\n저장 loop", "pulsefind:\n파생 root", "ctrl, data,\nstorage, out"];
+    let s = "";
+    const x0 = 30, w = 118, gap = 15, y = 90;
+    const k = Math.min(steps.length, Math.floor(t / 1.1) + 1);
+    for (let i = 0; i < steps.length; i++) {
+      const x = x0 + i * (w + gap), on = i < k, pf = i === 5;
+      s += box(x, y, w, 70, { stroke: on ? (pf ? C.warn : C.acc) : C.line, sw: on ? 2.2 : 1.2, fill: on ? (pf ? "#fff4e6" : "#e3fafc") : "#fff" });
+      s += txt(x + w / 2, y + 28, steps[i], { anchor: "middle", bold: true, size: 14, op: on ? 1 : 0.4 });
+      sub[i].split("\n").forEach((line, j) => { s += txt(x + w / 2, y + 48 + j * 15, line, { anchor: "middle", size: 11.5, fill: C.muted, op: on ? 1 : 0.4 }); });
+      if (i < steps.length - 1) s += arrow(x + w + 1, y + 35, x + w + gap - 1, y + 35, on ? C.ink : C.line);
+    }
+    // pulsefind loop back
+    const xp = x0 + 5 * (w + gap), xc = x0 + 2 * (w + gap);
+    const lp = fade(t, 6.6);
+    s += `<path d="M${xp + w / 2},${y + 72} C${xp + w / 2},${y + 150} ${xc + w / 2},${y + 150} ${xc + w / 2},${y + 76}" fill="none" stroke="${C.warn}" stroke-width="2" stroke-dasharray="6 4" opacity="${lp}"/>`;
+    s += arrow(xc + w / 2, y + 90, xc + w / 2, y + 74, C.warn, 2, lp);
+    s += txt((xp + xc + w) / 2, y + 170, "pulse 출력을 새 root(PULSE0 ...)로 넣고 다시 전파", { anchor: "middle", size: 13, fill: C.warn, op: lp });
+    // moving token
+    const p = (t % 10) / 7.7;
+    if (p <= 1) {
+      const tx = x0 + w / 2 + p * 6 * (w + gap);
+      s += circ(tx, y - 22, 7, { fill: C.hi, stroke: C.hi });
+    }
+    s += txt(480, 330, "--hier: 이 과정을 subckt마다 자기 층에서, clock 문맥마다 한 번 하고 instance마다 재사용 (7번 장면)", { anchor: "middle", size: 14, fill: C.muted });
+    return s;
+  }
+});
+
+// 1. read + CCC
+scenes.push({
+  title: "1. 읽기: 트랜지스터를 CCC로 묶고 진리표를 만든다",
+  len: 11,
+  text: `<ul>
+    <li>원래 이름이 <code>supply =</code>(기본 <code>V.*</code>)에 맞는 net은 예외 없이 supply입니다. high / low는 PMOS / NMOS의 bulk(없으면 source) 쓰임으로만 정하고, 정할 수 없으면 X(값 모름, 추측 안 함).</li>
+    <li>P / N은 <code>nmos</code> / <code>pmos</code> 모델 이름 정규식으로만. 모든 MOS는 같은 세기의 switch이고(크기 안 씀), 서로 다른 값이 싸우면 X.</li>
+    <li>source / drain으로 이어진 소자 묶음이 CCC(channel-connected component)입니다. 입력 14개까지 모든 입력 값에서 출력(0 / 1 / X / Z)을 계산해 진리표를 만들고, 입력 → 출력의 부호 있는 edge(같은 방향 / 반전)를 얻습니다.</li></ul>`,
+  draw(t) {
+    let s = "";
+    const g1 = fade(t, 2.5), g2 = fade(t, 5), g3 = fade(t, 7.5);
+    // rails
+    s += wire([[60, 70], [900, 70]], 1, 3) + txt(30, 75, "VDD", { size: 13, bold: true, fill: C.hi, anchor: "middle" });
+    s += wire([[60, 330], [900, 330]], 0, 3) + txt(30, 335, "VSS", { size: 13, bold: true, fill: C.lo, anchor: "middle" });
+    s += txt(905, 92, "V* = supply, PMOS bulk → high", { size: 11.5, fill: C.muted, anchor: "end" });
+    s += txt(905, 352, "NMOS bulk → low", { size: 11.5, fill: C.muted, anchor: "end" });
+    const mos = (x, y, p, gname) =>
+      box(x - 16, y - 18, 32, 36, { stroke: p ? C.hi : C.lo, sw: 2, fill: p ? "#fff4e6" : "#e7f5ff" }) +
+      txt(x, y + 5, p ? "P" : "N", { anchor: "middle", bold: true, fill: p ? C.hi : C.lo }) +
+      wire([[x - 40, y], [x - 16, y]], null, 1.5, { color: C.ink }) + txt(x - 44, y + 4, gname, { anchor: "end", size: 12, mono: true });
+    // inverter: P at (200,140) N at (200,260), out Y
+    s += wire([[200, 70], [200, 122]], null, 1.5, { color: C.ink }) + wire([[200, 158], [200, 242]], null, 1.5, { color: C.ink }) + wire([[200, 278], [200, 330]], null, 1.5, { color: C.ink });
+    s += mos(200, 140, true, "A") + mos(200, 260, false, "A");
+    s += wire([[200, 200], [270, 200]], null, 1.5, { color: C.ink }) + txt(276, 205, "Y", { mono: true });
+    // nand2: P1 (470,140) P2 (560,140) parallel; N1 (515,235) N2 (515,290) series
+    s += wire([[470, 70], [470, 122]], null, 1.5, { color: C.ink }) + wire([[560, 70], [560, 122]], null, 1.5, { color: C.ink });
+    s += wire([[470, 158], [470, 190], [560, 190], [560, 158]], null, 1.5, { color: C.ink });
+    s += wire([[515, 190], [515, 217]], null, 1.5, { color: C.ink }) + wire([[515, 253], [515, 272]], null, 1.5, { color: C.ink }) + wire([[515, 308], [515, 330]], null, 1.5, { color: C.ink });
+    s += mos(470, 140, true, "Y") + mos(560, 140, true, "B") + mos(515, 235, false, "Y") + mos(515, 290, false, "B");
+    s += wire([[560, 190], [620, 190]], null, 1.5, { color: C.ink }) + txt(626, 195, "Z", { mono: true });
+    // CCC boxes
+    s += box(130, 108, 120, 190, { stroke: C.acc, sw: 2.5, dash: "7 5", fill: "none", op: g1 }) + txt(190, 102, "CCC 1", { anchor: "middle", bold: true, fill: C.acc, op: g1 });
+    s += box(405, 108, 190, 220, { stroke: C.acc, sw: 2.5, dash: "7 5", fill: "none", op: g1 }) + txt(500, 102, "CCC 2", { anchor: "middle", bold: true, fill: C.acc, op: g1 });
+    s += txt(400, 395, "gate는 CCC의 입력, channel로 이어진 net은 CCC 안 (Y는 CCC 1의 출력이자 CCC 2의 입력)", { anchor: "middle", size: 13, fill: C.muted, op: g1 });
+    // truth table
+    const rows = [["0", "0", "1"], ["0", "1", "1"], ["1", "0", "1"], ["1", "1", "0"]];
+    s += `<g opacity="${g2}">` + box(690, 110, 200, 150, { stroke: C.line });
+    s += txt(790, 132, "CCC 2 진리표", { anchor: "middle", bold: true, size: 13 });
+    s += txt(730, 155, "Y", { anchor: "middle", mono: true, bold: true }) + txt(790, 155, "B", { anchor: "middle", mono: true, bold: true }) + txt(850, 155, "Z", { anchor: "middle", mono: true, bold: true });
+    rows.forEach((r, i) => {
+      const hl = Math.floor(t * 1.2) % 4 === i;
+      if (hl) s += box(700, 160 + i * 23, 180, 22, { fill: C.soft, stroke: C.soft, r: 3 });
+      r.forEach((v, j) => { s += txt(730 + j * 60, 176 + i * 23, v, { anchor: "middle", mono: true, fill: j === 2 ? col(+v) : C.ink, bold: j === 2 }); });
+    });
+    s += "</g>";
+    s += `<g opacity="${g3}">` + txt(790, 290, "edge: Y → Z 반전, B → Z 반전", { anchor: "middle", size: 13, bold: true, fill: C.acc });
+    s += txt(790, 310, "edge: A → Y 반전 (CCC 1)", { anchor: "middle", size: 13, bold: true, fill: C.acc }) + "</g>";
+    return s;
+  }
+});
+
+// 2. clock propagation
+scenes.push({
+  title: "2. clock 전파: 토글이 지나가는 net이 clock",
+  len: 16,
+  text: `<ul>
+    <li><code>--clock CK</code>에서 시작합니다. gate(CCC)마다 같은 root의 clock 입력을 함께 움직이고, 나머지 입력을 <b>가능한 모든 값</b>으로 고정해 봅니다. 어느 값에서든 출력이 0과 1을 오가면 그 출력도 그 root의 clock입니다 (위상 + / − 기록).</li>
+    <li>그래서 enable로 gate된 clock도 clock입니다 (조건은 따지지 않음). 위의 <code>EN</code>이 0이면 <code>G</code>가 1로 고정되지만, <code>EN = 1</code>에서 토글하므로 clock.</li>
+    <li>clock이 지나지 않는 data 경로(<code>DIN</code>)는 clock이 아닙니다. 어디서 clock 아닌 입력이 처음 섞였는지(<code>src</code>)도 함께 넘겨, 입력이 "한 root의 clock뿐"인 단을 알아봅니다 (5번 장면).</li>
+    <li>clock은 저장 구조에서도 멈추지 않습니다. MOS의 source / drain 한쪽에 위상을 아는 clock이 있으면 다른 쪽도 같은 위상의 clock입니다.</li></ul>`,
+  draw(t) {
+    let s = "";
+    const d = 0.12;
+    const EN = tt => (Math.floor(tt / 4) % 2);
+    const vCK = ckAt(t);
+    const n1 = tt => 1 - ckAt(tt - d);
+    const g = tt => (n1(tt - d) === 1 && EN(tt - d) === 1) ? 0 : 1;
+    const ckout = tt => 1 - g(tt - d);
+    const reach = k => fade(t, 0.8 + k * 1.3, 0.4);
+    // wires
+    s += txt(52, 125, "CK", { anchor: "end", bold: true, mono: true });
+    s += wire([[60, 120], [120, 120]], vCK, 4);
+    s += inv(120, 120);
+    s += wire([[164, 120], [250, 120], [250, 110], [290, 110]], reach(1) ? n1(t) : null, 4);
+    s += txt(205, 110, "N1", { anchor: "middle", mono: true, size: 13 });
+    s += txt(185, 185, "EN", { anchor: "end", bold: true, mono: true });
+    s += wire([[192, 180], [250, 180], [250, 130], [290, 130]], EN(t), 3);
+    s += nand(290, 120);
+    s += wire([[344, 120], [440, 120]], reach(2) ? g(t) : null, 4);
+    s += txt(392, 110, "G", { anchor: "middle", mono: true, size: 13 });
+    s += inv(440, 120);
+    s += wire([[484, 120], [560, 120]], reach(3) ? ckout(t) : null, 4);
+    s += txt(566, 125, "CKO", { mono: true, bold: true });
+    // tags
+    s += tag(60, 84, "root CK", C.hi, 1);
+    s += tag(170, 84, "CK −", C.acc, reach(1));
+    s += tag(355, 84, "CK + (EN=1일 때 토글)", C.acc, reach(2));
+    s += tag(500, 84, "CK −", C.acc, reach(3));
+    // data path
+    const din = tt => pick([1, 0, 0, 1, 1, 1, 0, 1], tt, 1.7);
+    s += txt(52, 285, "DIN", { anchor: "end", bold: true, mono: true });
+    s += wire([[60, 280], [120, 280]], din(t), 3);
+    s += inv(120, 280);
+    s += wire([[164, 280], [260, 280]], 1 - din(t - d), 3);
+    s += txt(266, 285, "D1", { mono: true });
+    s += tag(300, 285, "clock 아님", C.off, fade(t, 4.5));
+    // EN explanation
+    const e = fade(t, 5);
+    s += `<g opacity="${e}">` + box(620, 60, 310, 150, { stroke: C.line });
+    s += txt(635, 85, "G = NAND(N1, EN), 다른 입력 EN을 고정", { size: 13, bold: true });
+    s += txt(635, 112, "EN = 0 → G = 1 고정", { size: 13, mono: true, fill: EN(t) === 0 ? C.ink : C.muted });
+    s += txt(635, 136, "EN = 1 → G = CK (0 ↔ 1)", { size: 13, mono: true, fill: EN(t) === 1 ? C.ink : C.muted });
+    s += txt(635, 166, "토글하는 값이 하나라도 있으면 → clock", { size: 13, bold: true, fill: C.acc });
+    s += txt(635, 190, "(gated clock = clock, src = G)", { size: 12, fill: C.muted }) + "</g>";
+    // waves
+    s += wave(640, 260, 280, 22, ckAt, t, "CK");
+    s += wave(640, 300, 280, 22, EN, t, "EN", { color: C.muted });
+    s += wave(640, 340, 280, 22, g, t, "G");
+    s += wave(640, 380, 280, 22, ckout, t, "CKO");
+    return s;
+  }
+});
+
+// 3. loops
+scenes.push({
+  title: "3. loop 찾기: 반전 횟수가 짝수면 저장, 홀수면 발진",
+  len: 12,
+  text: `<ul>
+    <li>CCC edge로 만든 net 그래프의 강하게 연결된 부분(SCC)이 loop입니다.</li>
+    <li>loop를 한 바퀴 돌 때 반전이 짝수 번인 cycle이 있으면 <b>저장 후보</b>(값을 기억할 수 있음), 홀수 번뿐이면 clock 없이 돌 때 <b>발진기</b>입니다.</li>
+    <li>발진기(ring oscillator, VCO)는 경고에 나열하고 root로 쓰지 않습니다. clock 원천이면 그 net을 <code>--clock</code>에 줍니다 (pulsefind는 clock이 닿지 않는 자유 발진기를 <code>FREEOSCk</code> 후보 root로 씀).</li>
+    <li>clock이 들어가는 홀수 loop가 안정되면(스스로 reset하는 sense amp, one-shot) clock을 위상 모름으로 넘기고 그 안의 latch에 <code>self_timed_loop</code>를 붙입니다.</li></ul>`,
+  draw(t) {
+    let s = "";
+    const node = (x, y, n, c) => circ(x, y, 22, { stroke: c, sw: 2.5 }) + txt(x, y + 5, n, { anchor: "middle", mono: true, bold: true });
+    const edge = (a, b, neg, c) => {
+      const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy), ux = dx / L, uy = dy / L;
+      const x1 = a[0] + ux * 26, y1 = a[1] + uy * 26, x2 = b[0] - ux * 26, y2 = b[1] - uy * 26;
+      const mx = (x1 + x2) / 2 - uy * 12, my = (y1 + y2) / 2 + ux * 12;
+      return arrow(x1, y1, x2, y2, c, 2) + txt(mx, my + 4, neg ? "−" : "+", { anchor: "middle", bold: true, size: 15, fill: c });
+    };
+    // even loop: two nets cross coupled
+    const A = [170, 160], B = [330, 160];
+    const ce = C.ok;
+    s += node(A[0], A[1], "S", ce) + node(B[0], B[1], "SB", ce);
+    s += `<path d="M${A[0] + 20},${A[1] - 12} Q250,95 ${B[0] - 20},${B[1] - 12}" fill="none" stroke="${ce}" stroke-width="2"/>`;
+    s += `<path d="M${B[0] - 20},${B[1] + 12} Q250,225 ${A[0] + 20},${A[1] + 12}" fill="none" stroke="${ce}" stroke-width="2"/>`;
+    s += txt(250, 112, "−", { anchor: "middle", bold: true, fill: ce, size: 16 }) + txt(250, 220, "−", { anchor: "middle", bold: true, fill: ce, size: 16 });
+    // token on even loop
+    const p = (t % 3) / 3;
+    const ang = p * 2 * Math.PI;
+    s += circ(250 + 80 * Math.cos(ang + Math.PI), 160 + 55 * Math.sin(ang + Math.PI), 7, { fill: C.hi, stroke: C.hi });
+    s += txt(250, 270, "반전 " + (p < 0.5 ? 1 : 2) + "번 / 한 바퀴 2번 = 짝수", { anchor: "middle", size: 14 });
+    s += tag(180, 305, "저장 후보 (bistable)", C.ok, fade(t, 3));
+    // odd loop: ring of 3
+    const R = [[640, 100], [760, 220], [520, 220]], names = ["R1", "R2", "R3"], co = C.warn;
+    R.forEach((r, i) => { s += node(r[0], r[1], names[i], co); });
+    for (let i = 0; i < 3; i++) s += edge(R[i], R[(i + 1) % 3], true, co);
+    const q = (t % 4.5) / 4.5, seg = Math.floor(q * 3), f = q * 3 - seg;
+    const a = R[seg], b = R[(seg + 1) % 3];
+    s += circ(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, 7, { fill: C.hi, stroke: C.hi });
+    s += txt(640, 290, "반전 3번 = 홀수: 값이 계속 뒤집힘", { anchor: "middle", size: 14 });
+    s += tag(560, 325, "발진기: 경고, root 아님", C.warn, fade(t, 5));
+    s += txt(480, 400, "loop마다 parity: 짝수 / 홀수 / 혼합(둘 다) → 짝수 cycle이 있으면 저장 후보", { anchor: "middle", size: 13, fill: C.muted });
+    return s;
+  }
+});
+
+// 4. latch
+scenes.push({
+  title: "4. latch: clock이 들어가는 저장 loop",
+  len: 12,
+  text: `<ul>
+    <li>저장 후보 loop에 clock이 들어가면 latch이고, 그 clock이 <b>ctrl</b>입니다. 들어오는 clock을 0과 1로 고정했을 때 남는 loop가 저장 core입니다.</li>
+    <li>CK = 1: 앞 TG가 열려 <code>D</code>가 저장 net을 정함(transparent). CK = 0: 되먹임 TG가 열려 loop가 닫힘(hold). 이런 latch는 <code>TransparentLatch</code>, 위상은 <code>transparent_when</code>.</li>
+    <li>출력 레코드: <code>ctrl</code>(net, root, 반전), <code>data</code>(clock 아닌 입력), <code>storage</code>(loop net), <code>out</code>(loop 밖으로 나가는 net), <code>review</code>(불확실한 이유).</li>
+    <li>loop 없이 charge로 값을 갖는 동적 latch(동적 TG, C2MOS, TSPC)도 찾습니다: 한 위상에서 떠 있고 다른 위상에서 data를 따르는 net.</li></ul>`,
+  draw(t) {
+    let s = "";
+    const D = tt => pick([1, 0, 0, 1, 1, 0, 1, 0, 0, 1], tt, 0.7);
+    const S = tt => (ck(tt) === 1 ? D(tt) : D(Math.floor(tt) - 0.001));
+    const c = ck(t), sv = S(t);
+    // D -> TG1 -> S -> INV -> SB -> INV -> F -> TG2 -> S
+    s += txt(52, 155, "D", { anchor: "end", bold: true, mono: true });
+    s += wire([[60, 150], [158, 150]], D(t), 3.5);
+    s += tg(180, 150, c === 1, "ctrl CK");
+    s += wire([[202, 150], [300, 150]], c === 1 ? D(t) : null, 3.5, { op: c === 1 ? 1 : 0.35 });
+    // storage loop
+    s += wire([[300, 150], [340, 150]], sv, 4);
+    s += inv(340, 150);
+    s += wire([[384, 150], [470, 150]], 1 - sv, 4);
+    s += txt(425, 140, "SB", { anchor: "middle", mono: true, size: 13 });
+    s += txt(300, 140, "S", { anchor: "middle", mono: true, size: 13 });
+    s += wire([[470, 150], [470, 250], [430, 250]], 1 - sv, 4);
+    s += `<path d="M430,236 L396,250 L430,264 Z" fill="#fff" stroke="${C.ink}" stroke-width="1.5"/>` + circ(391, 250, 5);
+    s += wire([[386, 250], [348, 250]], sv, 4, { op: c === 0 ? 1 : 0.5 });
+    s += tg(326, 250, c === 0, "ctrl CKB");
+    s += wire([[304, 250], [300, 250], [300, 150]], c === 0 ? sv : null, 4, { op: c === 0 ? 1 : 0.35 });
+    // out
+    s += wire([[470, 150], [540, 150]], 1 - sv, 3);
+    s += inv(540, 150);
+    s += wire([[584, 150], [630, 150]], sv, 3);
+    s += txt(636, 155, "Q", { mono: true, bold: true });
+    // loop highlight when holding
+    s += box(285, 120, 205, 160, { stroke: c === 0 ? C.ok : C.line, sw: c === 0 ? 3 : 1.5, dash: "8 5", fill: "none" });
+    s += txt(388, 302, c === 0 ? "hold: loop가 닫힘 (core)" : "transparent: D가 S를 정함", { anchor: "middle", bold: true, fill: c === 0 ? C.ok : C.hi });
+    s += txt(52, 335, "CK", { anchor: "end", bold: true, mono: true }) + wire([[60, 330], [200, 330]], c, 3) + tag(70, 362, "root CK", C.hi);
+    // record
+    const r = fade(t, 3.5);
+    s += `<g opacity="${r}">` + box(680, 70, 250, 220, { stroke: C.acc, sw: 2 });
+    s += txt(805, 95, "latch 레코드", { anchor: "middle", bold: true, fill: C.acc });
+    const lines = ["class   TransparentLatch", "ctrl    CK (root CK, +)", "        CKB (root CK, −)", "transparent_when  1", "data    D", "storage S, SB", "out     Q", "review  []"];
+    lines.forEach((l, i) => { s += txt(695, 122 + i * 21, l, { size: 12.5, mono: true }); });
+    s += "</g>";
+    s += wave(700, 330, 220, 20, ck, t, "CK");
+    s += wave(700, 370, 220, 20, D, t, "D", { color: C.muted });
+    s += wave(700, 405, 220, 18, S, t, "S");
+    return s;
+  }
+});
+
+// 5. pass stage and divider
+scenes.push({
+  title: "5. 지나가는 단과 분주기: loop를 clock으로 돌려 본다",
+  len: 12,
+  text: `<ul>
+    <li>clock이 들어가는 loop는 그 root의 clock을 함께 움직이며 상태가 반복될 때까지(최대 256주기) 돌려 봅니다. 다른 입력은 가능한 모든 값(12개까지).</li>
+    <li><b>지나가는 단</b>: 입력이 한 root의 clock뿐이고 출력이 반주기마다 따라가면 latch가 아니라 clock이 지나갑니다 (level shifter, SR pulse 생성기). level shifter와 latch를 구별하려 하지 않습니다: LS는 clock이 입력으로만 들어갈 뿐입니다.</li>
+    <li><b>분주기</b>: 2주기 이상으로 반복하면 latch이면서 출력이 새 root <code>DIVn</code>이 됩니다 (D = QB flop, Johnson counter, FIFO pointer ring).</li>
+    <li>한도를 넘어 판정하지 못한 loop는 clock을 위상 모름으로 넘기고 <code>undecided_loop</code> 후보로 냅니다 (멈추지 않음).</li></ul>`,
+  draw(t) {
+    let s = "";
+    const ls = tt => ckAt(tt - 0.1);
+    const div = tt => (tt < 0 ? 0 : Math.floor((tt + 2) / 2) % 2);
+    // LS
+    s += box(70, 70, 180, 120, { stroke: C.ink });
+    s += txt(160, 100, "level shifter", { anchor: "middle", bold: true });
+    s += txt(160, 122, "(교차 결합 쌍)", { anchor: "middle", size: 12, fill: C.muted });
+    s += wire([[20, 140], [70, 140]], ckAt(t), 3.5) + txt(18, 132, "CK", { mono: true, size: 12 });
+    s += wire([[20, 170], [70, 170]], 1 - ckAt(t), 3.5) + txt(18, 186, "CKB", { mono: true, size: 12 });
+    s += wire([[250, 140], [330, 140]], ls(t), 3.5) + txt(336, 145, "OUT", { mono: true });
+    s += tag(80, 225, "입력이 CK뿐 + 따라감 → 지나가는 단", C.acc, fade(t, 2.5));
+    s += tag(80, 255, "OUT = CK (+), latch 아님", C.acc, fade(t, 3.5));
+    // divider flop
+    s += box(560, 70, 150, 120, { stroke: C.ink });
+    s += txt(635, 100, "flop", { anchor: "middle", bold: true });
+    s += txt(575, 135, "D", { mono: true }) + txt(695, 135, "Q", { mono: true, anchor: "end" }) + txt(695, 172, "QB", { mono: true, anchor: "end" });
+    s += wire([[500, 180], [560, 180]], ckAt(t), 3.5) + txt(498, 172, "CK", { mono: true, size: 12, anchor: "end" });
+    s += wire([[710, 130], [790, 130]], div(t), 3.5) + txt(796, 135, "Q", { mono: true });
+    s += wire([[710, 168], [740, 168], [740, 220], [530, 220], [530, 130], [560, 130]], 1 - div(t), 3);
+    s += txt(635, 238, "D = QB", { anchor: "middle", size: 12, fill: C.muted });
+    s += tag(560, 270, "2주기마다 반복 → 분주기", C.warn, fade(t, 4.5));
+    s += tag(560, 300, "latch + 새 root DIV0", C.warn, fade(t, 5.5));
+    // waves
+    s += wave(130, 330, 300, 20, ckAt, t, "CK");
+    s += wave(130, 375, 300, 20, ls, t, "OUT");
+    s += wave(580, 330, 300, 20, ckAt, t, "CK");
+    s += wave(580, 375, 300, 20, div, t, "Q (DIV0)", { color: C.warn });
+    return s;
+  }
+});
+
+// 6. pulse
+scenes.push({
+  title: "6. pulse 찾기 (pulsefind): 극성이 다른 두 경로가 다시 만나는 곳",
+  len: 14,
+  text: `<ul>
+    <li>clock 성격의 net(stem)이 반전 횟수가 다른 두 경로로 갈라졌다가 한 gate에서 다시 만나고, 그 출력의 정상 상태가 stem과 무관하면 edge에서만 pulse가 나옵니다 (chop, edge detector).</li>
+    <li>폭과 시작은 시간(ps)이 아니라 단(stage) 수입니다 (unit delay 평가). 모양에 대한 특례는 없고, pulse가 나오면 폭과 상관없이 새 root(<code>PULSE0</code> ...)입니다.</li>
+    <li>스스로 reset하는 홀수 loop(one-shot)도 pulse root(<code>ONESHOTk</code>). 한도 때문에 정할 수 없으면 <code>PULSEUk</code> 등 후보 root로 냅니다 (놓침보다 과검출).</li>
+    <li>파생 root를 넣고 clock 전파를 다시 해, <b>latch를 제어하는 pulse</b>만 결과에 냅니다 (<code>--all-findings</code>면 전부).</li></ul>`,
+  draw(t) {
+    let s = "";
+    const d = 0.13;
+    const A = ckAt;
+    const B = tt => 1 - ckAt(tt - 3 * d - 0.06);
+    const P = tt => (A(tt - 0.03) === 1 && B(tt) === 1 ? 0 : 1);
+    s += txt(52, 125, "CK", { anchor: "end", bold: true, mono: true });
+    s += wire([[60, 120], [100, 120], [100, 80], [430, 80], [430, 110], [460, 110]], A(t), 3.5);
+    s += wire([[100, 120], [100, 160], [130, 160]], A(t), 3.5);
+    s += inv(130, 160);
+    s += wire([[174, 160], [210, 160]], 1 - ckAt(t - d), 3);
+    s += inv(210, 160);
+    s += wire([[254, 160], [290, 160]], ckAt(t - 2 * d), 3);
+    s += inv(290, 160);
+    s += wire([[334, 160], [430, 160], [430, 130], [460, 130]], B(t), 3.5);
+    s += txt(370, 178, "B (3단 지연, 반전)", { anchor: "middle", size: 12, fill: C.muted });
+    s += txt(270, 72, "A = CK (반전 0번)", { anchor: "middle", size: 12, fill: C.muted });
+    s += nand(460, 120);
+    s += wire([[514, 120], [600, 120]], P(t), 4);
+    s += txt(557, 110, "P", { anchor: "middle", mono: true, bold: true });
+    const f1 = fade(t, 3), f2 = fade(t, 6.5);
+    s += tag(470, 60, "극성 다름 + 재수렴 → pulse", C.warn, f1);
+    s += tag(540, 150, "새 root PULSE0", C.warn, fade(t, 4.5));
+    // latch controlled by pulse
+    s += `<g opacity="${f2}">`;
+    s += wire([[600, 120], [700, 120], [700, 205]], P(t), 3.5);
+    s += box(640, 205, 200, 80, { stroke: C.acc, sw: 2 });
+    s += txt(740, 238, "TG latch", { anchor: "middle", bold: true });
+    s += txt(740, 260, "ctrl = P (PULSE0)", { anchor: "middle", size: 12.5, mono: true, fill: C.acc });
+    s += wire([[580, 250], [640, 250]], pick([1, 0, 1, 1, 0], t, 0.9), 3) + txt(575, 255, "DIN", { mono: true, anchor: "end", size: 12 });
+    s += wire([[840, 245], [900, 245]], null, 3) + txt(905, 250, "Q", { mono: true });
+    s += tag(650, 315, "pulse로 제어되는 latch → 결과에 포함", C.ok);
+    s += "</g>";
+    s += wave(110, 250, 360, 20, A, t, "CK", { span: 4 });
+    s += wave(110, 300, 360, 20, B, t, "B", { span: 4 });
+    s += wave(110, 350, 360, 20, P, t, "P", { span: 4, color: C.warn });
+    s += txt(290, 400, "CK 상승 edge마다 B가 바뀌기 전 3단 동안만 P = 0 (폭 = 3단)", { anchor: "middle", size: 13, fill: C.muted });
+    return s;
+  }
+});
+
+// 7. --hier
+scenes.push({
+  title: "7. --hier: subckt마다 자기 층만, clock 문맥마다 한 번",
+  len: 16,
+  text: `<ul>
+    <li>full chip은 같은 블록이 수없이 반복됩니다. 펼치지 않고, 각 master를 자기 층만(자식은 닫힌 상자) 만들어 부모가 port에서 보는 clock(root, 위상)을 seed로 줍니다. 이것이 <b>문맥</b>이고, (master, 문맥)마다 한 번 분석해 모든 instance가 결과를 같이 씁니다.</li>
+    <li>clock이 닿지 않는 자식(cell array, data path)은 분석하지 않습니다. 메모리는 펼친 크기가 아니라 가장 큰 한 층에 비례합니다.</li>
+    <li>위로: 자식 안에서 만든 clock(분주기, pulse)이 port로 나오면 부모에 seed하고 바뀌지 않을 때까지 부모를 다시 분석합니다.</li>
+    <li>경계를 넘는 구조(갈라진 CCC, 경계를 지나는 loop)는 작은 자식(소자 256개 이하)을 부모 층에 펼쳐 봅니다. 목표: flat과 같은 latch.</li></ul>`,
+  draw(t) {
+    let s = "";
+    const st = Math.floor(t / 2);   // step
+    const nodeB = (x, y, w, label, o = {}) =>
+      box(x, y, w, 40, { stroke: o.stroke || C.ink, sw: o.sw || 1.5, fill: o.fill || "#fff", op: o.op }) +
+      txt(x + w / 2, y + 25, label, { anchor: "middle", size: 13, mono: true, bold: !!o.bold, fill: o.tc || C.ink, op: o.op === undefined ? 1 : o.op });
+    // tree
+    s += nodeB(420, 30, 120, "TOP", { bold: true, stroke: st >= 0 ? C.acc : C.ink, sw: 2 });
+    const banks = [120, 300, 480, 660];
+    banks.forEach((x, i) => {
+      const done = st >= 2;
+      s += wire([[480, 70], [x + 60, 120]], null, 1.3, { color: C.line });
+      s += nodeB(x, 120, 120, "XB" + i + ": BANK", { stroke: st >= 1 ? C.acc : C.ink, sw: st >= 1 ? 2 : 1.5, fill: done && i > 0 ? "#ebfbee" : (st >= 1 && i === 0 ? "#e3fafc" : "#fff") });
+      if (done && i > 0) s += txt(x + 112, 116, "재사용", { size: 11.5, fill: C.ok, anchor: "end", bold: true });
+      // children: CTRL (clock) and MAT x2 (no clock)
+      s += wire([[x + 60, 160], [x + 25, 220]], null, 1.2, { color: C.line }) + wire([[x + 60, 160], [x + 95, 220]], null, 1.2, { color: C.line });
+      s += nodeB(x - 5, 220, 62, "CTRL", { stroke: st >= 3 && i === 0 ? C.acc : C.ink, fill: st >= 3 && i === 0 ? "#e3fafc" : (st >= 4 && i > 0 ? "#ebfbee" : "#fff") });
+      s += nodeB(x + 63, 220, 62, "MAT", { stroke: C.off, tc: C.off, fill: "#f8f9fa" });
+    });
+    // context seed arrows
+    if (st >= 1) s += tag(560, 95, "문맥: CK 포트 = CK +", C.hi, fade(t, 2));
+    if (st >= 3) s += tag(125, 290, "CTRL 문맥 하나 → 한 번 분석", C.acc, fade(t, 6));
+    if (st >= 4) s += tag(125, 320, "MAT: clock이 닿지 않음 → 분석 안 함", C.off, fade(t, 8));
+    if (st >= 5) {
+      s += tag(520, 290, "CTRL 안 분주기 → DIV root가 port로 올라감", C.warn, fade(t, 10));
+      const y = 220 - 80 * fade(t, 10.5, 1.5);
+      s += circ(150, y + 20, 7, { fill: C.warn, stroke: C.warn });
+    }
+    if (st >= 6) s += tag(520, 320, "부모(BANK)를 그 root와 함께 다시 분석", C.warn, fade(t, 12));
+    // counter
+    s += box(780, 30, 160, 70, { stroke: C.line });
+    s += txt(860, 55, "분석 횟수", { anchor: "middle", size: 13, fill: C.muted });
+    const n = (st >= 0 ? 1 : 0) + (st >= 1 ? 1 : 0) + (st >= 3 ? 1 : 0) + (st >= 6 ? 1 : 0);
+    s += txt(860, 85, n + " 번 (instance 13개)", { anchor: "middle", size: 15, bold: true });
+    s += txt(480, 400, "flat은 모든 instance를 펼침 / --hier는 (master, 문맥)마다 한 번: 같은 latch를 찾는 것이 목표 (hier_fuzz.py, hier_matches_full)", { anchor: "middle", size: 12.5, fill: C.muted });
+    return s;
+  }
+});
+
+// 8. review
+scenes.push({
+  title: "8. 넓게 찾고, latch에 닿는 것만, 불확실하면 후보로",
+  len: 12,
+  text: `<ul>
+    <li>원칙: clock / pulse를 가능한 넓게 찾고, latch에 닿는 것만 남깁니다. 놓친 latch는 아무도 알아챌 수 없으므로 <b>놓침보다 과검출</b>입니다.</li>
+    <li>판정할 수 없는 구조라도 clock이 닿으면 버리지 않고 latch 레코드로 내며 <code>review</code>에 이유를 붙입니다.</li>
+    <li>값 모름 supply(X)는 추측하지 않습니다. 결과가 그 값에 달린 supply만 <code>[rail]</code> 줄로 묻고, 사용자가 <code>rail_high</code> / <code>rail_low</code>로 줍니다.</li>
+    <li>정의 없는 cell은 분석 전에 멈추고 묻습니다 (추측해서 읽으면 clock이 끊겨 조용히 놓침).</li></ul>`,
+  draw(t) {
+    let s = "";
+    const items = [
+      ["TG latch, CK", "", C.ok], ["pulse가 제어하는 latch", "", C.ok], ["너무 큰 loop", "undecided_loop", C.warn],
+      ["스스로 reset하는 sense amp", "self_timed_loop", C.warn], ["값 모름 supply가 gate에", "unknown_rail", C.warn],
+      ["black box 뒤 clock", "blackbox_clock", C.warn], ["표 없는 CCC의 교차 쌍", "opaque_ccc", C.warn],
+      ["charge로 저장", "dynamic_storage", C.warn], ["다른 clock을 sampling", "samples_clock", C.warn],
+    ];
+    s += box(40, 50, 250, 330, { stroke: C.line }) + txt(165, 75, "clock / pulse가 닿는 저장 구조", { anchor: "middle", bold: true, size: 13 });
+    s += box(560, 50, 380, 310, { stroke: C.acc, sw: 2 }) + txt(750, 75, "결과 (latch 레코드)", { anchor: "middle", bold: true, fill: C.acc });
+    s += box(560, 370, 380, 40, { stroke: C.line, dash: "6 4" }) + txt(750, 395, "버림: 없음", { anchor: "middle", fill: C.muted });
+    items.forEach((it, i) => {
+      const t0 = 0.6 + i * 1.0, p = clamp((t - t0) / 1.2, 0, 1);
+      const y0 = 105 + i * 30, y1 = 105 + i * 30;
+      const x = 55 + (575 - 55) * p, y = y0 + (y1 - y0) * p;
+      s += txt(x, y, it[0], { size: 12.5 });
+      if (p >= 1 && it[1]) s += tag(x + 200, y - 4, it[1], it[2]);
+      if (p >= 1 && !it[1]) s += tag(x + 200, y - 4, "확정", C.ok);
+    });
+    return s;
+  }
+});
+
+// ---------------------------------------------------------------- player
+const svg = document.getElementById("svg"), title = document.getElementById("title"), textEl = document.getElementById("text");
+const dots = document.getElementById("dots"), playBtn = document.getElementById("play");
+let cur = 0, t0 = performance.now(), paused = false, pausedAt = 0;
+scenes.forEach((sc, i) => {
+  const b = document.createElement("button");
+  b.className = "dot"; b.textContent = i; b.title = sc.title;
+  b.onclick = () => go(i);
+  dots.appendChild(b);
+});
+function go(i) {
+  cur = (i + scenes.length) % scenes.length;
+  t0 = performance.now(); pausedAt = 0;
+  title.textContent = scenes[cur].title;
+  textEl.innerHTML = scenes[cur].text;
+  [...dots.children].forEach((d, k) => d.classList.toggle("on", k === cur));
+  render();
+}
+function now() { return paused ? pausedAt : (performance.now() - t0) / 1000; }
+function render() {
+  const sc = scenes[cur];
+  const t = now() % sc.len;
+  svg.innerHTML = sc.draw(t);
+}
+function loop() { if (!paused) render(); requestAnimationFrame(loop); }
+document.getElementById("prev").onclick = () => go(cur - 1);
+document.getElementById("next").onclick = () => go(cur + 1);
+document.getElementById("restart").onclick = () => go(cur);
+playBtn.onclick = () => {
+  if (paused) { t0 = performance.now() - pausedAt * 1000; paused = false; playBtn.textContent = "⏸ 멈춤"; }
+  else { pausedAt = now(); paused = true; playBtn.textContent = "▶ 재생"; }
+};
+document.addEventListener("keydown", e => {
+  if (e.key === "ArrowRight") go(cur + 1);
+  else if (e.key === "ArrowLeft") go(cur - 1);
+  else if (e.key === " ") { e.preventDefault(); playBtn.click(); }
+});
+go(0);
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
